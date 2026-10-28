@@ -656,18 +656,9 @@ impl<
 
     /// Update particle properties and uniform grid
     fn update(&mut self) {
-        // remove irrelevant particles: particles below threshold
-        // (NOTE: Removed particles must not be connected via spring
-        let mut id = 0;
-        while id < self.fluid.len() {
-            if self.fluid.position[id][2] < self.parameters.disable_particles_below {
-                self.fluid.disable(id);
-            } else {
-                id += 1;
-            }
-        }
-        // truncate arrays
-        self.fluid.drop_inactive();
+        // drop irrelevant particles, i.e. particles below threshold
+        self.fluid
+            .drop_samples_below(self.parameters.disable_particles_below);
         // set new cfl time step conditionally
         #[cfg(any(feature = "logging", feature = "cfl_time_step"))]
         let max_speed = self.calc_max_speed();

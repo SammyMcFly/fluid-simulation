@@ -163,7 +163,7 @@ impl Fluid {
         self.position.len()
     }
 
-    pub fn disable(&mut self, id: usize) {
+    fn disable(&mut self, id: usize) {
         assert!(id < self.num_active);
         self.num_active -= 1;
         self.swap(id, self.num_active);
@@ -194,7 +194,7 @@ impl Fluid {
         }
     }
 
-    pub fn drop_inactive(&mut self) {
+    fn drop_inactive(&mut self) {
         self.fluid_id.truncate(self.num_active);
         self.position.truncate(self.num_active);
         self.velocity.truncate(self.num_active);
@@ -214,6 +214,19 @@ impl Fluid {
         for slot in &mut self.solver_velocity_slots {
             slot.truncate(self.num_active);
         }
+    }
+
+    pub fn drop_samples_below(&mut self, threshold: f64) {
+        let mut id = 0;
+        while id < self.len() {
+            if self.position[id][2] < threshold {
+                self.disable(id);
+            } else {
+                id += 1;
+            }
+        }
+        // truncate arrays
+        self.drop_inactive();
     }
 
     pub fn rebuild_neighbor_list(
