@@ -34,14 +34,13 @@ impl PressureSolver for SESPHwSplitting {
         &mut self,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
-        neighbor_list: &NeighborList,
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
         self.resize_scratch(fluid.len());
         // perform splitting step conditionally
         set_pred_vel_by_applying_acc(fluid, params, false);
-        self.calc_predicted_density::<K>(fluid, boundary, neighbor_list, params);
+        self.calc_predicted_density::<K>(fluid, boundary, params);
         // compute pressure
         {
             for_each_mut!(
@@ -62,16 +61,7 @@ impl PressureSolver for SESPHwSplitting {
             );
         }
         // add pressure acceleration (compute from pressure)
-        add_pressure_acceleration::<K>(
-            None,
-            fluid,
-            boundary,
-            neighbor_list,
-            params,
-            false,
-            false,
-            true,
-        );
+        add_pressure_acceleration::<K>(None, fluid, boundary, params, false, false, true);
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
@@ -91,7 +81,6 @@ impl SESPHwSplitting {
         &mut self,
         fluid: &mut Fluid,
         boundary: &impl BoundaryHandling,
-        neighbor_list: &NeighborList,
         params: &SystemParameters,
     ) {
         for_each_mut!(
@@ -100,7 +89,7 @@ impl SESPHwSplitting {
                 pos_now = fluid.position,
                 vel_pred = fluid.solver_velocity_slots[0],
                 mass = fluid.mass,
-                neighbors = neighbor_list,
+                neighbors = fluid.neighbor_list,
                 boundary = boundary,
             ],
             |id, density_pred| {
@@ -439,12 +428,7 @@ mod tests {
         let neighbor_list = NeighborList::new(fluid.len());
         let boundary = VolumeMapBoundary::default();
 
-        solver.calc_predicted_density::<CubicBSpline3D>(
-            &mut fluid,
-            &boundary,
-            &neighbor_list,
-            &params,
-        );
+        solver.calc_predicted_density::<CubicBSpline3D>(&mut fluid, &boundary, &params);
 
         assert_eq!(solver.density_pred[0], 0.0);
     }
@@ -468,12 +452,7 @@ mod tests {
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let boundary = VolumeMapBoundary::default();
 
-        solver.calc_predicted_density::<CubicBSpline3D>(
-            &mut fluid,
-            &boundary,
-            &neighbor_list,
-            &params,
-        );
+        solver.calc_predicted_density::<CubicBSpline3D>(&mut fluid, &boundary, &params);
 
         let mut expected = 0.0;
         for &j in neighbor_list.get_neighbors(0) {
@@ -513,12 +492,7 @@ mod tests {
             ..Default::default()
         });
 
-        solver.calc_predicted_density::<CubicBSpline3D>(
-            &mut fluid,
-            &boundary,
-            &neighbor_list,
-            &params,
-        );
+        solver.calc_predicted_density::<CubicBSpline3D>(&mut fluid, &boundary, &params);
 
         let r_vec = vector(&boundary_pos, &fluid.position[0]);
         let expected = boundary_vol
@@ -555,7 +529,6 @@ mod tests {
         solver.solve_and_add_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             &mut properties,
         );
@@ -588,7 +561,6 @@ mod tests {
         solver.solve_and_add_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             &mut properties,
         );
@@ -648,7 +620,6 @@ mod tests {
         solver.solve_and_add_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             &mut properties,
         );

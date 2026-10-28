@@ -54,7 +54,6 @@ impl PressureSolver for IISPHwOST {
         &mut self,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
-        neighbor_list: &NeighborList,
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
@@ -65,14 +64,12 @@ impl PressureSolver for IISPHwOST {
             // set predicted velocity by applying non-pressure acceleration
             set_pred_vel_by_applying_acc(fluid, params, false);
             // set source term
-            self.inner
-                .set_source_term_vde::<K>(fluid, boundary, neighbor_list, params);
+            self.inner.set_source_term_vde::<K>(fluid, boundary, params);
             // self.set_source_term_vp(false);
             // solve pressure equation system
             self.inner.resolve_pressure_globally::<K>(
                 fluid,
                 boundary,
-                neighbor_list,
                 params,
                 false,
                 TerminationCondition::AfterIteration(3),
@@ -80,16 +77,7 @@ impl PressureSolver for IISPHwOST {
                 true,
             );
             // set acceleration to pressure acceleration with pressure from EQS1
-            add_pressure_acceleration::<K>(
-                None,
-                fluid,
-                boundary,
-                neighbor_list,
-                params,
-                false,
-                true,
-                true,
-            );
+            add_pressure_acceleration::<K>(None, fluid, boundary, params, false, true, true);
         }
         // println!("pressure acc eq1: {}", self.particles[200].acc());
         // set predicted velocity and positions
@@ -112,28 +100,18 @@ impl PressureSolver for IISPHwOST {
         {
             // set source term
             self.inner
-                .set_source_term_vp::<K>(fluid, boundary, neighbor_list, params, false);
+                .set_source_term_vp::<K>(fluid, boundary, params, false);
             // solve pressure equation system
             self.inner.resolve_pressure_globally::<K>(
                 fluid,
                 boundary,
-                neighbor_list,
                 params,
                 false,
                 TerminationCondition::TargetDensityError(self.inner.target_density_error),
                 true,
             );
             // set acceleration to pressure acceleration with pressure from EQS2
-            add_pressure_acceleration::<K>(
-                None,
-                fluid,
-                boundary,
-                neighbor_list,
-                params,
-                false,
-                true,
-                true,
-            );
+            add_pressure_acceleration::<K>(None, fluid, boundary, params, false, true, true);
         }
         // write new positions and resampled velocities to predicted velocity and position field of each particle
         {
@@ -144,7 +122,7 @@ impl PressureSolver for IISPHwOST {
                     vel_pred = fluid.solver_velocity_slots[0],
                     acceleration = fluid.acceleration,
                     volume = fluid.volume,
-                    neighbors = neighbor_list,
+                    neighbors = fluid.neighbor_list,
                     boundary = boundary,
                 ],
                 |id, id_position_pred, id_pressure_acc_f| {
@@ -554,7 +532,6 @@ mod tests {
         solver.solve_and_add_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             &mut properties,
         );
@@ -624,7 +601,6 @@ mod tests {
         solver.solve_and_add_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             &mut properties,
         );
@@ -670,7 +646,6 @@ mod tests {
         solver.solve_and_add_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             &mut properties,
         );

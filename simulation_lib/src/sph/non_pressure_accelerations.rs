@@ -106,7 +106,6 @@ pub fn add_gravity_acceleration<B: BoundaryHandling>(
 pub fn add_viscosity_acceleration<K: KernelFn>(
     fluid: &mut Fluid,
     boundary: &mut impl BoundaryHandling,
-    neighbors: &NeighborList,
     params: &SystemParameters,
 ) {
     let forces_onto_boundary: Vec<ForceOntoBoundary> = for_each_collect_mut!(
@@ -116,7 +115,7 @@ pub fn add_viscosity_acceleration<K: KernelFn>(
             vel_now = fluid.velocity,
             mass = fluid.mass,
             volume = fluid.volume,
-            neighbors = neighbors,
+            neighbors = fluid.neighbor_list,
             boundary = boundary
         ],
         |id, id_acceleration, local_forces| {
@@ -709,12 +708,7 @@ mod tests {
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let mut boundary = VolumeMapBoundary::default();
-        add_viscosity_acceleration::<CubicBSpline3D>(
-            &mut fluid,
-            &mut boundary,
-            &neighbor_list,
-            &params,
-        );
+        add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
 
         for id in 0..3 {
             let mut expected = Vector3::zeros();
@@ -751,12 +745,7 @@ mod tests {
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let mut boundary = VolumeMapBoundary::default();
-        add_viscosity_acceleration::<CubicBSpline3D>(
-            &mut fluid,
-            &mut boundary,
-            &neighbor_list,
-            &params,
-        );
+        add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
 
         assert!(fluid.acceleration[0].norm() < 1e-12);
         assert!(fluid.acceleration[1].norm() < 1e-12);
@@ -781,12 +770,7 @@ mod tests {
 
             let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
             let mut boundary = VolumeMapBoundary::default();
-            add_viscosity_acceleration::<CubicBSpline3D>(
-                &mut fluid,
-                &mut boundary,
-                &neighbor_list,
-                &params,
-            );
+            add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
             fluid.acceleration[0]
         };
 
@@ -807,12 +791,7 @@ mod tests {
 
         let neighbor_list = NeighborList::new(fluid.len()); // no fluid neighbors registered
         let mut boundary = VolumeMapBoundary::default();
-        add_viscosity_acceleration::<CubicBSpline3D>(
-            &mut fluid,
-            &mut boundary,
-            &neighbor_list,
-            &params,
-        );
+        add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
 
         assert_eq!(fluid.acceleration[0], Vector3::zeros());
     }
@@ -850,12 +829,7 @@ mod tests {
             ..Default::default()
         });
 
-        add_viscosity_acceleration::<CubicBSpline3D>(
-            &mut fluid,
-            &mut boundary,
-            &neighbor_list,
-            &params,
-        );
+        add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
 
         let r_vec = vector(&boundary_pos, &fluid.position[0]);
         let expected = params.boundary_viscosity
@@ -903,12 +877,7 @@ mod tests {
             ..Default::default()
         });
 
-        add_viscosity_acceleration::<CubicBSpline3D>(
-            &mut fluid,
-            &mut boundary,
-            &neighbor_list,
-            &params,
-        );
+        add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
 
         // Force felt by the fluid particle (boundary-only, since
         // fluid_viscosity == 0.0 here). Newton's third law demands the
@@ -962,12 +931,7 @@ mod tests {
             ..Default::default()
         });
 
-        add_viscosity_acceleration::<CubicBSpline3D>(
-            &mut fluid,
-            &mut boundary,
-            &neighbor_list,
-            &params,
-        );
+        add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
 
         assert!(
             fluid.acceleration[0].x.abs() > 1e-12,

@@ -31,6 +31,7 @@ pub struct IISPH {
     s_f: Vec<f64>,
     a_ff: Vec<f64>,
     pub pressure_acc_f: Vec<Vector3<f64>>,
+
     pub last_solver_iterations: u32,
     pub predicted_density_error: f64,
 }
@@ -56,7 +57,6 @@ impl PressureSolver for IISPH {
         &mut self,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
-        neighbor_list: &NeighborList,
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
@@ -67,14 +67,13 @@ impl PressureSolver for IISPH {
             // set predicted velocity by applying non-pressure acceleration
             set_pred_vel_by_applying_acc(fluid, params, false);
             // set source term
-            Self::set_source_term_vp::<K>(self, fluid, boundary, neighbor_list, params, false);
+            Self::set_source_term_vp::<K>(self, fluid, boundary, params, false);
             // self.set_source_term_vde();
             // println!("s_f: {}", self.particles[200].s_f);
             // solve pressure equation system
             self.resolve_pressure_globally::<K>(
                 fluid,
                 boundary,
-                neighbor_list,
                 params,
                 false,
                 // TerminationCondition::AfterIteration(params.solver_iterations),
@@ -83,16 +82,7 @@ impl PressureSolver for IISPH {
             );
         }
         // add pressure acceleration (compute from pressure)
-        add_pressure_acceleration::<K>(
-            None,
-            fluid,
-            boundary,
-            neighbor_list,
-            params,
-            false,
-            false,
-            true,
-        );
+        add_pressure_acceleration::<K>(None, fluid, boundary, params, false, false, true);
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
@@ -118,7 +108,6 @@ impl IISPH {
         &mut self,
         fluid: &Fluid,
         boundary: &impl BoundaryHandling,
-        neighbor_list: &NeighborList,
         params: &SystemParameters,
     ) {
         // compute source term s_f of pressure linear equation system
@@ -128,7 +117,7 @@ impl IISPH {
                 pos_now = fluid.position,
                 vel_pred = fluid.solver_velocity_slots[0],
                 volume = fluid.volume,
-                neighbors = neighbor_list,
+                neighbors = fluid.neighbor_list,
                 boundary = boundary
             ],
             |id, id_s_f| {
@@ -176,7 +165,6 @@ impl IISPH {
         &mut self,
         fluid: &Fluid,
         boundary: &impl BoundaryHandling,
-        neighbor_list: &NeighborList,
         params: &SystemParameters,
         with_pred_positions: bool,
     ) {
@@ -188,7 +176,7 @@ impl IISPH {
                 pos_pred = fluid.solver_position_slots[0],
                 vel_pred = fluid.solver_velocity_slots[0],
                 volume = fluid.volume,
-                neighbors = neighbor_list,
+                neighbors = fluid.neighbor_list,
                 boundary = boundary
             ],
             |id, id_s_f| {
@@ -255,7 +243,6 @@ impl IISPH {
         &mut self,
         fluid: &mut Fluid,
         boundary: &impl BoundaryHandling,
-        neighbor_list: &NeighborList,
         params: &SystemParameters,
         with_pred_positions: bool,
     ) {
@@ -267,7 +254,7 @@ impl IISPH {
                 pos_pred = fluid.solver_position_slots[0],
                 mass = fluid.mass,
                 volume = fluid.volume,
-                neighbors = neighbor_list,
+                neighbors = fluid.neighbor_list,
                 boundary = boundary,
             ],
             |id, id_a_ff| {
@@ -402,7 +389,6 @@ impl IISPH {
         &mut self,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
-        neighbor_list: &NeighborList,
         params: &SystemParameters,
         with_pred_positions: bool,
         termination_condition: TerminationCondition,
@@ -412,7 +398,7 @@ impl IISPH {
             return;
         }
         // compute diagonal element A_ff
-        self.set_diagonal_element::<K>(fluid, boundary, neighbor_list, params, with_pred_positions);
+        self.set_diagonal_element::<K>(fluid, boundary, params, with_pred_positions);
         // Set initial guess
         self.initialize(fluid, clamp_pressure);
         // Solve linear equation system until a sufficiently accurate result is obtained
@@ -428,7 +414,6 @@ impl IISPH {
                 Some(&mut self.pressure_acc_f),
                 fluid,
                 boundary,
-                neighbor_list,
                 params,
                 with_pred_positions,
                 true,
@@ -444,7 +429,7 @@ impl IISPH {
                     pos_pred = fluid.solver_position_slots[0],
                     pressure_acc_f = self.pressure_acc_f,
                     volume = fluid.volume,
-                    neighbors = neighbor_list,
+                    neighbors = fluid.neighbor_list,
                     boundary = boundary,
                     s_f = self.s_f,
                     a_ff = self.a_ff,
@@ -735,7 +720,7 @@ mod tests {
         // test focused on the fluid-neighbor term in isolation.
         let boundary = VolumeMapBoundary::default();
 
-        solver.set_source_term_vde::<CubicBSpline3D>(&fluid, &boundary, &neighbor_list, &params);
+        solver.set_source_term_vde::<CubicBSpline3D>(&fluid, &boundary, &params);
 
         // No neighbors, no boundary -> source term is exactly zero.
         assert_eq!(solver.s_f[0], 0.0);
@@ -761,7 +746,7 @@ mod tests {
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let boundary = VolumeMapBoundary::default();
 
-        solver.set_source_term_vde::<CubicBSpline3D>(&fluid, &boundary, &neighbor_list, &params);
+        solver.set_source_term_vde::<CubicBSpline3D>(&fluid, &boundary, &params);
 
         let mut expected = 0.0;
         for &j in neighbor_list.get_neighbors(0) {
@@ -795,13 +780,7 @@ mod tests {
         let neighbor_list = NeighborList::new(fluid.len());
         let boundary = VolumeMapBoundary::default();
 
-        solver.set_source_term_vp::<CubicBSpline3D>(
-            &fluid,
-            &boundary,
-            &neighbor_list,
-            &params,
-            false,
-        );
+        solver.set_source_term_vp::<CubicBSpline3D>(&fluid, &boundary, &params, false);
 
         // No neighbors and zero vel_pred -> only the `1 - rest_volume/volume`
         // term remains.
@@ -832,13 +811,7 @@ mod tests {
         assert!(!neighbor_list.get_neighbors(0).is_empty());
         let boundary = VolumeMapBoundary::default();
 
-        solver.set_source_term_vp::<CubicBSpline3D>(
-            &fluid,
-            &boundary,
-            &neighbor_list,
-            &params,
-            true,
-        );
+        solver.set_source_term_vp::<CubicBSpline3D>(&fluid, &boundary, &params, true);
 
         // Since volume == rest_volume exactly, the baseline term is 0, so
         // any nonzero result must come from the (position_pred-based)
@@ -867,13 +840,7 @@ mod tests {
         let neighbor_list = NeighborList::new(fluid.len());
         let boundary = VolumeMapBoundary::default();
 
-        solver.set_diagonal_element::<CubicBSpline3D>(
-            &mut fluid,
-            &boundary,
-            &neighbor_list,
-            &params,
-            false,
-        );
+        solver.set_diagonal_element::<CubicBSpline3D>(&mut fluid, &boundary, &params, false);
 
         assert_eq!(solver.a_ff[0], 0.0);
     }
@@ -998,13 +965,7 @@ mod tests {
         }]);
         let neighbor_list = NeighborList::new(fluid.len());
 
-        solver.set_diagonal_element::<CubicBSpline3D>(
-            &mut fluid,
-            &boundary,
-            &neighbor_list,
-            &params,
-            false,
-        );
+        solver.set_diagonal_element::<CubicBSpline3D>(&mut fluid, &boundary, &params, false);
 
         let r_vec = vector(&boundary_pos, &fluid.position[0]);
         let sum_boundary = boundary_vol * CubicBSpline3D::kernel_gradient(&r_vec, h);

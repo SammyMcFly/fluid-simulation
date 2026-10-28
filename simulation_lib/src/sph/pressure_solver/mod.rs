@@ -66,7 +66,6 @@ pub trait PressureSolver: Send + Sync + Clone {
         &mut self,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
-        neighbors: &NeighborList,
         params: &SystemParameters,
         properties: &mut CurrentSystemProperties,
     );
@@ -122,7 +121,6 @@ fn add_pressure_acceleration<K: KernelFn>(
     custom_target: Option<&mut Vec<Vector3<f64>>>,
     fluid: &mut Fluid,
     boundary: &mut impl BoundaryHandling,
-    neighbors: &NeighborList,
     params: &SystemParameters,
     with_pred_positions: bool,
     overwrite: bool,
@@ -146,7 +144,7 @@ fn add_pressure_acceleration<K: KernelFn>(
             mass = fluid.mass,
             volume = fluid.volume,
             pressure = fluid.pressure,
-            neighbors = neighbors,
+            neighbors = fluid.neighbor_list,
             boundary = boundary,
         ],
         |id, target_acceleration, local_forces| {
@@ -561,7 +559,6 @@ mod tests {
             None,
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             false, // with_pred_positions
             false, // overwrite
@@ -602,7 +599,6 @@ mod tests {
             None,
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             false,
             true, // overwrite
@@ -648,7 +644,6 @@ mod tests {
             None,
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             true, // with_pred_positions
             true,
@@ -697,7 +692,6 @@ mod tests {
             None,
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             false,
             true,
@@ -752,7 +746,6 @@ mod tests {
             None,
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             false,
             true,
@@ -807,7 +800,6 @@ mod tests {
             Some(&mut custom_target),
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             false,
             true,
@@ -863,7 +855,6 @@ mod tests {
             Some(&mut custom_target),
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             false,
             true,
@@ -913,7 +904,6 @@ mod tests {
             None,
             &mut fluid,
             &mut boundary,
-            &neighbor_list,
             &params,
             true, // with_pred_positions — irrelevant here since both are equal
             true,

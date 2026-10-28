@@ -32,7 +32,6 @@ impl PressureSolver for SESPH {
         &mut self,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
-        neighbor_list: &NeighborList,
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
@@ -54,16 +53,7 @@ impl PressureSolver for SESPH {
             );
         }
         // add pressure acceleration (compute from pressure)
-        add_pressure_acceleration::<K>(
-            None,
-            fluid,
-            boundary,
-            neighbor_list,
-            params,
-            false,
-            false,
-            true,
-        );
+        add_pressure_acceleration::<K>(None, fluid, boundary, params, false, false, true);
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {

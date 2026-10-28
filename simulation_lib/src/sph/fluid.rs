@@ -8,6 +8,7 @@ use splashsurf_lib::nalgebra::Vector3 as SurfVector3;
 use splashsurf_lib::{SpatialDecomposition, SurfaceReconstruction, reconstruct_surface};
 use std::collections::BTreeMap;
 
+use crate::neighbor_search::NeighborList;
 use crate::utilities::{
     sampling::sample_volume_shifted,
     triangle_mesh::{RenderMesh, RenderVertex},
@@ -25,6 +26,9 @@ pub trait Len {
 #[derive(Debug, Clone, Default)]
 pub struct Fluid {
     num_active: usize,
+    /// List of fluid neighbors
+    pub neighbor_list: NeighborList,
+
     pub fluid_id: Vec<u32>,
     pub position: Vec<Point3<f64>>,
     pub velocity: Vec<Vector3<f64>>,
@@ -88,6 +92,7 @@ impl Fluid {
         let len = position.len();
         let fluid = Self {
             num_active: len,
+            neighbor_list: NeighborList::new(0),
             fluid_id: vec![fluid_id; len],
             position,
             velocity: vec![Vector3::zeros(); len],
@@ -129,8 +134,10 @@ impl Fluid {
     }
 
     fn extend(&mut self, other: Self) {
+        let new_len = self.len() + other.len();
         assert_eq!(self.num_active, self.total_len());
         self.num_active += other.num_active;
+        self.neighbor_list = NeighborList::new(new_len);
         self.fluid_id.extend(other.fluid_id);
         self.position.extend(other.position);
         self.velocity.extend(other.velocity);
@@ -376,6 +383,7 @@ impl From<FluidCheckpoint> for Fluid {
         let len = fluid_checkpoint.position.len();
         Self {
             num_active: len,
+            neighbor_list: NeighborList::new(len),
             fluid_id: fluid_checkpoint.fluid_id,
             position: fluid_checkpoint.position,
             velocity: fluid_checkpoint.velocity,
@@ -469,6 +477,7 @@ mod tests {
         let len = positions.len();
         Fluid {
             num_active,
+            neighbor_list: NeighborList::new(len),
             fluid_id: vec![0; len],
             position: positions,
             velocity: vec![Vector3::zeros(); len],

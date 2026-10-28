@@ -86,8 +86,6 @@ pub struct System<
     properties: CurrentSystemProperties,
     /// Collection of all fluid samples
     fluid: Fluid,
-    /// List of fluid neighbors
-    fluid_neighbor_list: NeighborList,
     /// Collection of all boundary (not moving) samples
     boundary: B,
     _kernel_fn: std::marker::PhantomData<K>,
@@ -387,10 +385,8 @@ impl<
 > System<K, I, P, N, B>
 {
     pub fn new_boxed(constructor: setup::SystemConstructor<K, I, P, N, B>) -> Box<dyn SPHSystem> {
-        let len = constructor.fluid.len();
         let mut system = Self {
             fluid: constructor.fluid,
-            fluid_neighbor_list: NeighborList::new(len),
             boundary: constructor.boundary,
             time_steps_propagated: constructor.initial_time_steps_propagated,
             parameters: constructor.system_parameters,
@@ -643,12 +639,7 @@ impl<
             self.parameters.gravity_mode,
         );
         // add viscosity acceleration
-        add_viscosity_acceleration::<K>(
-            &mut self.fluid,
-            &mut self.boundary,
-            &self.fluid_neighbor_list,
-            &self.parameters,
-        );
+        add_viscosity_acceleration::<K>(&mut self.fluid, &mut self.boundary, &self.parameters);
     }
 
     /// Calculate acceleration at current time
@@ -664,7 +655,6 @@ impl<
         self.pressure_solver.solve_and_add_acceleration::<K>(
             &mut self.fluid,
             &mut self.boundary,
-            &self.fluid_neighbor_list,
             &self.parameters,
             &mut self.properties,
         );
@@ -702,7 +692,7 @@ impl<
             self.parameters.kernel_support_radius,
             &self.fluid.position,
             &self.fluid.position,
-            &mut self.fluid_neighbor_list,
+            &mut self.fluid.neighbor_list,
         );
         self.boundary.find_boundary_samples(
             &mut self.neighbor_search,
@@ -714,7 +704,7 @@ impl<
         get_volume::<K>(
             &mut self.fluid.volume,
             &self.fluid.position,
-            &self.fluid_neighbor_list,
+            &self.fluid.neighbor_list,
             &self.fluid.position,
             &self.boundary,
             &self.parameters,
