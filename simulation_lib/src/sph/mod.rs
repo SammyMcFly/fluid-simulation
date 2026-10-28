@@ -630,8 +630,13 @@ impl<
     //     Ok(())
     // }
 
-    /// Calculate non-pressure accelerations and add them to each particles acceleration
-    fn add_non_pressure_acceleration(&mut self) {
+    /// Calculate acceleration at current time
+    ///
+    /// Supports: Gravity, viscosity and pressure acceleration
+    // #[cfg(feature = "local_pressure")]
+    fn calc_acceleration(&mut self) {
+        // reset acceleration
+        reset_acceleration(&mut self.fluid);
         // add gravity acceleration
         add_gravity_acceleration(
             &mut self.fluid,
@@ -640,17 +645,6 @@ impl<
         );
         // add viscosity acceleration
         add_viscosity_acceleration::<K>(&mut self.fluid, &mut self.boundary, &self.parameters);
-    }
-
-    /// Calculate acceleration at current time
-    ///
-    /// Supports: Gravity, viscosity and pressure acceleration
-    // #[cfg(feature = "local_pressure")]
-    fn calc_acceleration(&mut self) {
-        // reset acceleration
-        reset_acceleration(&mut self.fluid);
-        // add non-pressure acceleration
-        self.add_non_pressure_acceleration();
         // compute pressure
         self.pressure_solver.solve_and_add_acceleration::<K>(
             &mut self.fluid,
