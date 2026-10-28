@@ -46,7 +46,7 @@ fn find_boundary_samples_on_empty_does_not_panic() {
     let mut vm = VolumeMapBoundary::new();
     let mut ns = SpatialHashing::new(1.0);
     let positions = vec![Point3::new(0., 0., 0.)];
-    vm.find_boundary_samples(&mut ns, 1.0, &positions, 0.1);
+    vm.rebuild_neighbor_list(&mut ns, 1.0, &positions, 0.1);
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn add_static_boundary_builds_usable_signed_distance_and_volume_fields() {
 
     let mut neighbor_search = SpatialHashing::new(kernel_support_radius);
     let fluid_positions = vec![Point3::new(0.1, 0.0, 0.0)]; // at the cube's surface
-    boundary.find_boundary_samples(
+    boundary.rebuild_neighbor_list(
         &mut neighbor_search,
         kernel_support_radius,
         &fluid_positions,

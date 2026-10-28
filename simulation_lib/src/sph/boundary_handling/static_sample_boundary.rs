@@ -154,7 +154,7 @@ impl BoundaryHandling for StaticSampleBoundary {
         }
     }
 
-    fn find_boundary_samples(
+    fn rebuild_neighbor_list(
         &mut self,
         neighbor_search: &mut impl NeighborSearch,
         search_range: f64,
@@ -163,7 +163,12 @@ impl BoundaryHandling for StaticSampleBoundary {
     ) {
         for b in &mut self.boundaries {
             let (boundary_position, neighbor_list) = b.position_and_boundary_neighbor_list_mut();
-            neighbor_search.find_samples(search_range, positions, boundary_position, neighbor_list);
+            neighbor_search.rebuild_neighbor_list(
+                search_range,
+                positions,
+                boundary_position,
+                neighbor_list,
+            );
         }
     }
 
@@ -360,7 +365,7 @@ impl BoundaryType {
         self.update_positions_and_velocities();
 
         let mut boundary_boundary_neighbor_list = NeighborList::new(self.len());
-        neighbor_search.find_samples(
+        neighbor_search.rebuild_neighbor_list(
             kernel_support_radius,
             self.positions(),
             self.positions(),

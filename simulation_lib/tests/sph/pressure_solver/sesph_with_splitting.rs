@@ -152,7 +152,7 @@ fn with_solver_slots(mut fluid: Fluid) -> Fluid {
 fn build_fluid_neighbor_list(positions: &[Point3<f64>], radius: f64) -> NeighborList {
     let mut ns = SpatialHashing::new(radius);
     let mut neighbor_list = NeighborList::new(positions.len());
-    ns.find_samples(radius, positions, positions, &mut neighbor_list);
+    ns.rebuild_neighbor_list(radius, positions, positions, &mut neighbor_list);
     neighbor_list
 }
 
@@ -244,7 +244,7 @@ impl BoundaryHandling for MockBoundary {
         unimplemented!("not exercised by SESPHwSplitting tests")
     }
     fn initialize<K: KernelFn>(&mut self, _n: &mut impl NeighborSearch, _k: f64, _w: f64) {}
-    fn find_boundary_samples(
+    fn rebuild_neighbor_list(
         &mut self,
         _n: &mut impl NeighborSearch,
         _r: f64,

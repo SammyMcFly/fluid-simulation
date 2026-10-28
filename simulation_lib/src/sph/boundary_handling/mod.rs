@@ -66,7 +66,7 @@ pub trait BoundaryHandling: Send + Sync + Clone {
         boundary_rest_volume_weighting: f64,
     );
 
-    fn find_boundary_samples(
+    fn rebuild_neighbor_list(
         &mut self,
         neighbor_search: &mut impl NeighborSearch,
         search_range: f64,

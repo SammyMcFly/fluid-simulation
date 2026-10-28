@@ -124,10 +124,9 @@ impl NeighborSearch for SpatialHashing {
         }
     }
 
-    /// Perform neighbor search for all fluid particles
-    ///
-    /// Adds fluid neighbors and boundary neighbors as neighbors
-    fn find_samples(
+    /// Find neighboring samples in 'sample_positions' for 'positions' and
+    /// write indices of 'sample_positions' into 'neighbor_list'.
+    fn rebuild_neighbor_list(
         &mut self,
         search_range: f64,
         positions: &[Point3<f64>],

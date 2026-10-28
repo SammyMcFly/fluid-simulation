@@ -22,7 +22,7 @@ fn find_neighbors_empty_positions() {
     let fluid_pos: Vec<Point3<f64>> = vec![];
     let mut fluid_nbrs = NeighborList::new(0);
 
-    sh.find_samples(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
     // Should not panic
 }
 
@@ -38,8 +38,8 @@ fn find_neighbors_single_particle_no_boundary() {
     // independent invocations of `find_samples`, each with its own output
     // `NeighborList` — unlike the old (stale) API this file previously
     // assumed, there is no single call that produces both at once.
-    sh.find_samples(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
-    sh.find_samples(2.0, &fluid_pos, &boundary_pos, &mut boundary_nbrs);
+    sh.rebuild_neighbor_list(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(2.0, &fluid_pos, &boundary_pos, &mut boundary_nbrs);
 
     // Finds itself (self is always within range 0 of itself)
     assert_eq!(fluid_nbrs.get_neighbors(0), &[0]);
@@ -52,7 +52,7 @@ fn find_neighbors_two_close_particles() {
     let fluid_pos = vec![pos(0.0, 0.0, 0.0), pos(0.5, 0.0, 0.0)];
     let mut fluid_nbrs = NeighborList::new(2);
 
-    sh.find_samples(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
 
     assert!(sorted_neighbors(&fluid_nbrs, 0).contains(&1));
     assert!(sorted_neighbors(&fluid_nbrs, 1).contains(&0));
@@ -64,7 +64,7 @@ fn find_neighbors_two_far_particles() {
     let fluid_pos = vec![pos(0.0, 0.0, 0.0), pos(100.0, 0.0, 0.0)];
     let mut fluid_nbrs = NeighborList::new(2);
 
-    sh.find_samples(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
 
     // Each only finds itself
     assert_eq!(fluid_nbrs.get_neighbors(0), &[0]);
@@ -78,7 +78,7 @@ fn find_neighbors_boundary_particles_found() {
     let boundary_pos = vec![pos(0.5, 0.0, 0.0), pos(100.0, 0.0, 0.0)];
     let mut boundary_nbrs = NeighborList::new(1);
 
-    sh.find_samples(2.0, &fluid_pos, &boundary_pos, &mut boundary_nbrs);
+    sh.rebuild_neighbor_list(2.0, &fluid_pos, &boundary_pos, &mut boundary_nbrs);
 
     // Boundary particle 0 is close, particle 1 is far
     let b_nbrs = sorted_neighbors(&boundary_nbrs, 0);
@@ -92,7 +92,7 @@ fn find_neighbors_symmetry() {
     let fluid_pos = vec![pos(0.0, 0.0, 0.0), pos(1.0, 0.0, 0.0), pos(0.0, 1.0, 0.0)];
     let mut fluid_nbrs = NeighborList::new(3);
 
-    sh.find_samples(1.5, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(1.5, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
 
     // If i is neighbor of j, then j is neighbor of i
     for i in 0..3 {
@@ -121,7 +121,7 @@ fn find_neighbors_cluster() {
     ];
     let mut fluid_nbrs = NeighborList::new(4);
 
-    sh.find_samples(1.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(1.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
 
     // Every particle should be neighbor of every other
     for i in 0..4 {
@@ -146,7 +146,7 @@ fn find_neighbors_two_separate_clusters() {
     ];
     let mut fluid_nbrs = NeighborList::new(4);
 
-    sh.find_samples(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
 
     // Cluster A particles are neighbors of each other
     assert!(sorted_neighbors(&fluid_nbrs, 0).contains(&1));
@@ -168,11 +168,11 @@ fn find_neighbors_respects_range_parameter() {
     let mut fluid_nbrs = NeighborList::new(2);
 
     // Range = 1.0 → distance 1.5 is out of range
-    sh.find_samples(1.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(1.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
     assert!(!fluid_nbrs.get_neighbors(0).contains(&1));
 
     // Range = 2.0 → distance 1.5 is within range
-    sh.find_samples(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
     assert!(fluid_nbrs.get_neighbors(0).contains(&1));
 }
 
@@ -183,7 +183,7 @@ fn find_neighbors_diagonal_3d() {
     let fluid_pos = vec![pos(0.0, 0.0, 0.0), pos(0.5, 0.5, 0.5)];
     let mut fluid_nbrs = NeighborList::new(2);
 
-    sh.find_samples(1.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(1.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
 
     assert!(fluid_nbrs.get_neighbors(0).contains(&1));
     assert!(fluid_nbrs.get_neighbors(1).contains(&0));
@@ -199,7 +199,7 @@ fn find_neighbors_duplicate_positions() {
     let fluid_pos = vec![pos(1.0, 1.0, 1.0), pos(1.0, 1.0, 1.0)];
     let mut fluid_nbrs = NeighborList::new(2);
 
-    sh.find_samples(0.5, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(0.5, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
 
     assert!(fluid_nbrs.get_neighbors(0).contains(&1));
     assert!(fluid_nbrs.get_neighbors(1).contains(&0));
@@ -212,7 +212,7 @@ fn find_neighbors_across_cell_boundary() {
     let fluid_pos = vec![pos(0.9, 0.0, 0.0), pos(1.1, 0.0, 0.0)];
     let mut fluid_nbrs = NeighborList::new(2);
 
-    sh.find_samples(1.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(1.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
 
     // Distance = 0.2, should be neighbors
     assert!(fluid_nbrs.get_neighbors(0).contains(&1));
@@ -226,14 +226,14 @@ fn find_neighbors_called_multiple_times() {
 
     // First call: close particles
     let fluid_pos_1 = vec![pos(0.0, 0.0, 0.0), pos(0.5, 0.0, 0.0)];
-    sh.find_samples(2.0, &fluid_pos_1, &fluid_pos_1, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(2.0, &fluid_pos_1, &fluid_pos_1, &mut fluid_nbrs);
     assert!(fluid_nbrs.get_neighbors(0).contains(&1));
 
     // Second call: particles moved apart. `find_samples` (via `rebuild`)
     // must fully replace stale data from the previous call, not merely add
     // to it.
     let fluid_pos_2 = vec![pos(0.0, 0.0, 0.0), pos(100.0, 0.0, 0.0)];
-    sh.find_samples(2.0, &fluid_pos_2, &fluid_pos_2, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(2.0, &fluid_pos_2, &fluid_pos_2, &mut fluid_nbrs);
     assert!(!fluid_nbrs.get_neighbors(0).contains(&1));
 }
 
@@ -248,7 +248,7 @@ fn find_neighbors_particle_count_grows_between_calls() {
     let mut nl = NeighborList::new(2);
 
     let small = vec![pos(0.0, 0.0, 0.0), pos(0.5, 0.0, 0.0)];
-    sh.find_samples(1.0, &small, &small, &mut nl);
+    sh.rebuild_neighbor_list(1.0, &small, &small, &mut nl);
     assert!(nl.get_neighbors(0).contains(&1));
 
     let grown = vec![
@@ -257,7 +257,7 @@ fn find_neighbors_particle_count_grows_between_calls() {
         pos(0.3, 0.0, 0.0),
         pos(100.0, 0.0, 0.0),
     ];
-    sh.find_samples(1.0, &grown, &grown, &mut nl);
+    sh.rebuild_neighbor_list(1.0, &grown, &grown, &mut nl);
 
     assert!(sorted_neighbors(&nl, 0).contains(&2));
     assert_eq!(nl.get_neighbors(3), &[3]); // far particle only finds itself
@@ -278,10 +278,10 @@ fn find_neighbors_particle_count_shrinks_between_calls() {
         pos(0.3, 0.0, 0.0),
         pos(100.0, 0.0, 0.0),
     ];
-    sh.find_samples(1.0, &large, &large, &mut nl);
+    sh.rebuild_neighbor_list(1.0, &large, &large, &mut nl);
 
     let shrunk = vec![pos(0.0, 0.0, 0.0), pos(0.5, 0.0, 0.0)];
-    sh.find_samples(1.0, &shrunk, &shrunk, &mut nl);
+    sh.rebuild_neighbor_list(1.0, &shrunk, &shrunk, &mut nl);
 
     assert!(nl.get_neighbors(0).contains(&1));
     assert!(nl.get_neighbors(1).contains(&0));
@@ -294,11 +294,11 @@ fn find_neighbors_large_cell_size() {
     let mut fluid_nbrs = NeighborList::new(2);
 
     // Range < distance → not neighbors even though in same cell
-    sh.find_samples(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(2.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
     assert!(!fluid_nbrs.get_neighbors(0).contains(&1));
 
     // Range > distance → neighbors
-    sh.find_samples(6.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(6.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
     assert!(fluid_nbrs.get_neighbors(0).contains(&1));
 }
 
@@ -316,7 +316,7 @@ fn find_neighbors_cell_size_independent_of_query_range() {
     let fluid_pos = vec![pos(0.0, 0.0, 0.0), pos(0.5, 0.0, 0.0)];
     let mut fluid_nbrs = NeighborList::new(2);
 
-    sh.find_samples(1.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
+    sh.rebuild_neighbor_list(1.0, &fluid_pos, &fluid_pos, &mut fluid_nbrs);
 
     assert!(fluid_nbrs.get_neighbors(0).contains(&1));
     assert!(fluid_nbrs.get_neighbors(1).contains(&0));

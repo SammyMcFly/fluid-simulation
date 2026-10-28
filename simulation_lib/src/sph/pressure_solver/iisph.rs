@@ -665,7 +665,7 @@ mod tests {
     fn build_fluid_neighbor_list(positions: &[Point3<f64>], radius: f64) -> NeighborList {
         let mut ns = SpatialHashing::new(radius);
         let mut nl = NeighborList::new(positions.len());
-        ns.find_samples(radius, positions, positions, &mut nl);
+        ns.rebuild_neighbor_list(radius, positions, positions, &mut nl);
         nl
     }
 
@@ -918,7 +918,7 @@ mod tests {
                 unimplemented!("not exercised by iisph tests")
             }
             fn initialize<K: KernelFn>(&mut self, _n: &mut impl NeighborSearch, _k: f64, _w: f64) {}
-            fn find_boundary_samples(
+            fn rebuild_neighbor_list(
                 &mut self,
                 _n: &mut impl NeighborSearch,
                 _r: f64,

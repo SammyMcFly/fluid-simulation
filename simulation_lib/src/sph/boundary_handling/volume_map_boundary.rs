@@ -1256,7 +1256,7 @@ impl BoundaryHandling for VolumeMapBoundary {
     ) {
     }
 
-    fn find_boundary_samples(
+    fn rebuild_neighbor_list(
         &mut self,
         _neighbor_search: &mut impl NeighborSearch,
         search_range: f64,
@@ -2978,7 +2978,7 @@ mod tests {
         let mut ns = crate::neighbor_search::SpatialHashing::new(within_range);
         let positions = vec![Point3::new(0.1, 0.0, 0.0)];
 
-        vm.find_boundary_samples(&mut ns, within_range, &positions, rest_density_grid_spacing);
+        vm.rebuild_neighbor_list(&mut ns, within_range, &positions, rest_density_grid_spacing);
 
         let boundary = &vm.boundaries[0];
         let n_normal = boundary.boundary_neighbor_list().len();
@@ -3105,7 +3105,7 @@ mod tests {
         let mut ns = crate::neighbor_search::SpatialHashing::new(within_range);
         let positions = vec![Point3::new(0.1, 0.0, 0.0)];
 
-        vm.find_boundary_samples(&mut ns, within_range, &positions, rest_density_grid_spacing);
+        vm.rebuild_neighbor_list(&mut ns, within_range, &positions, rest_density_grid_spacing);
 
         let boundary = &vm.boundaries[0];
         let n_normal = boundary.boundary_neighbor_list().len();

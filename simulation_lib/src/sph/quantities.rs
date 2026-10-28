@@ -400,7 +400,7 @@ mod tests {
     ) -> NeighborList {
         let mut ns = SpatialHashing::new(support_radius);
         let mut neighbor_list = NeighborList::new(eval_positions.len());
-        ns.find_samples(
+        ns.rebuild_neighbor_list(
             support_radius,
             eval_positions,
             sample_positions,

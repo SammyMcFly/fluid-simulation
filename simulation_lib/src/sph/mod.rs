@@ -246,13 +246,13 @@ impl<
             .iter()
             .map(|pos| Point3::new(pos[0] as f64, pos[1] as f64, pos[2] as f64))
             .collect();
-        self.neighbor_search.find_samples(
+        self.neighbor_search.rebuild_neighbor_list(
             self.parameters.kernel_support_radius,
             positions,
             &self.fluid.position,
             &mut neighbor_list,
         );
-        self.boundary.find_boundary_samples(
+        self.boundary.rebuild_neighbor_list(
             &mut self.neighbor_search,
             self.parameters.kernel_support_radius,
             positions,
@@ -682,13 +682,11 @@ impl<
             );
         }
         // update neighbors of fluid particles
-        self.neighbor_search.find_samples(
+        self.fluid.rebuild_neighbor_list(
+            &mut self.neighbor_search,
             self.parameters.kernel_support_radius,
-            &self.fluid.position,
-            &self.fluid.position,
-            &mut self.fluid.neighbor_list,
         );
-        self.boundary.find_boundary_samples(
+        self.boundary.rebuild_neighbor_list(
             &mut self.neighbor_search,
             self.parameters.kernel_support_radius,
             &self.fluid.position,

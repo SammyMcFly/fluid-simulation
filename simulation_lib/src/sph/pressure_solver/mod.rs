@@ -304,7 +304,7 @@ mod tests {
     fn build_fluid_neighbor_list(positions: &[Point3<f64>], radius: f64) -> NeighborList {
         let mut ns = SpatialHashing::new(radius);
         let mut neighbor_list = NeighborList::new(positions.len());
-        ns.find_samples(radius, positions, positions, &mut neighbor_list);
+        ns.rebuild_neighbor_list(radius, positions, positions, &mut neighbor_list);
         neighbor_list
     }
 
@@ -411,7 +411,7 @@ mod tests {
         ) {
         }
 
-        fn find_boundary_samples(
+        fn rebuild_neighbor_list(
             &mut self,
             _neighbor_search: &mut impl NeighborSearch,
             _within_range: f64,

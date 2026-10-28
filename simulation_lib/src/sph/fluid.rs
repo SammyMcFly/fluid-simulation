@@ -8,7 +8,7 @@ use splashsurf_lib::nalgebra::Vector3 as SurfVector3;
 use splashsurf_lib::{SpatialDecomposition, SurfaceReconstruction, reconstruct_surface};
 use std::collections::BTreeMap;
 
-use crate::neighbor_search::NeighborList;
+use crate::neighbor_search::{NeighborList, NeighborSearch};
 use crate::utilities::{
     sampling::sample_volume_shifted,
     triangle_mesh::{RenderMesh, RenderVertex},
@@ -214,6 +214,19 @@ impl Fluid {
         for slot in &mut self.solver_velocity_slots {
             slot.truncate(self.num_active);
         }
+    }
+
+    pub fn rebuild_neighbor_list(
+        &mut self,
+        neighbor_search: &mut impl NeighborSearch,
+        search_range: f64,
+    ) {
+        neighbor_search.rebuild_neighbor_list(
+            search_range,
+            &self.position,
+            &self.position,
+            &mut self.neighbor_list,
+        );
     }
 
     /// Reconstruct one mesh per distinct fluid_id.

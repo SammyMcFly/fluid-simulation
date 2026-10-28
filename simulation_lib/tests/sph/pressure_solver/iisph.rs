@@ -239,7 +239,7 @@ impl BoundaryHandling for MockBoundary {
         unimplemented!("not exercised by IISPH tests")
     }
     fn initialize<K: KernelFn>(&mut self, _n: &mut impl NeighborSearch, _k: f64, _w: f64) {}
-    fn find_boundary_samples(
+    fn rebuild_neighbor_list(
         &mut self,
         _n: &mut impl NeighborSearch,
         _r: f64,

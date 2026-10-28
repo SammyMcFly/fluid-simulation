@@ -342,7 +342,7 @@ fn find_boundary_samples_finds_nearby_fluid_particle() {
     );
 
     let fluid_positions = vec![Point3::new(1.0, 0.0, 0.0)];
-    boundary.find_boundary_samples(
+    boundary.rebuild_neighbor_list(
         &mut SpatialHashing::new(KERNEL_SUPPORT_RADIUS),
         KERNEL_SUPPORT_RADIUS,
         &fluid_positions,
@@ -374,7 +374,7 @@ fn find_boundary_samples_finds_none_for_distant_fluid_particle() {
     );
 
     let fluid_positions = vec![Point3::new(1000.0, 0.0, 0.0)];
-    boundary.find_boundary_samples(
+    boundary.rebuild_neighbor_list(
         &mut SpatialHashing::new(KERNEL_SUPPORT_RADIUS),
         KERNEL_SUPPORT_RADIUS,
         &fluid_positions,
@@ -590,7 +590,10 @@ fn step_forward_in_time_rotates_samples_about_the_center_of_mass() {
         let p1 = b.position(id);
         // Pure rotation about the z-axis through the COM: the distance to
         // the COM and the z-coordinate are both invariant.
-        assert!(((p1 - com).norm() - (p0 - com).norm()).abs() < 1e-9, "sample {id}");
+        assert!(
+            ((p1 - com).norm() - (p0 - com).norm()).abs() < 1e-9,
+            "sample {id}"
+        );
         assert!((p1.z - p0.z).abs() < 1e-9, "sample {id}");
     }
 }
