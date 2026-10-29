@@ -116,6 +116,7 @@ macro_rules! for_each_mut {
 
 #[cfg(not(feature = "parallel"))]
 macro_rules! for_each_collect {
+    // 1 ref field
     (
         ref [$r1:expr],
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
@@ -128,10 +129,26 @@ macro_rules! for_each_collect {
             .for_each(|($id, $a)| { $body });
         $local
     }};
+
+    // 2 ref fields
+    (
+        ref [$r1:expr, $r2:expr],
+        ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
+        |$id:ident, $a:ident, $b:ident, $local:ident| $body:expr
+    ) => {{
+        $(let $ref_name = &$ref_expr;)*
+        let mut $local = Vec::new();
+        $r1.iter()
+            .zip($r2.iter())
+            .enumerate()
+            .for_each(|($id, ($a, $b))| { $body });
+        $local
+    }};
 }
 
 #[cfg(feature = "parallel")]
 macro_rules! for_each_collect {
+    // 1 ref field
     (
         ref [$r1:expr],
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
@@ -141,6 +158,26 @@ macro_rules! for_each_collect {
         $r1.par_iter()
             .enumerate()
             .fold(Vec::new, |mut $local, ($id, $a)| {
+                $body;
+                $local
+            })
+            .reduce(Vec::new, |mut a, mut b| {
+                a.append(&mut b);
+                a
+            })
+    }};
+
+    // 2 ref fields
+    (
+        ref [$r1:expr, $r2:expr],
+        ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
+        |$id:ident, $a:ident, $b:ident, $local:ident| $body:expr
+    ) => {{
+        $(let $ref_name = &$ref_expr;)*
+        $r1.par_iter()
+            .zip($r2.par_iter())
+            .enumerate()
+            .fold(Vec::new, |mut $local, ($id, ($a, $b))| {
                 $body;
                 $local
             })
@@ -208,14 +245,14 @@ macro_rules! for_each_sum {
 
     // 2 ref fields
     (
-        ref [$m1:expr, $m2:expr],
+        ref [$r1:expr, $r2:expr],
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
         |$id:ident, $a:ident, $b:ident, $local:ident| $body:expr
     ) => {{
         $(let $ref_name = &$ref_expr;)*
         let mut $local = 0.;
-        $m1.iter()
-            .zip($m2.iter())
+        $r1.iter()
+            .zip($r2.iter())
             .enumerate()
             .for_each(|($id, ($a, $b))| { $body });
         $local
@@ -244,13 +281,13 @@ macro_rules! for_each_sum {
 
     // 2 ref fields
     (
-        ref [$m1:expr, $m2:expr],
+        ref [$r1:expr, $r2:expr],
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
         |$id:ident, $a:ident, $b:ident, $local:ident| $body:expr
     ) => {{
         $(let $ref_name = &$ref_expr;)*
-        $m1.par_iter()
-            .zip($m2.par_iter())
+        $r1.par_iter()
+            .zip($r2.par_iter())
             .enumerate()
             .fold(|| 0., |mut $local, ($id, ($a, $b))| {
                 $body;
