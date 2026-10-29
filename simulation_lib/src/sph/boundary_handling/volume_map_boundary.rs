@@ -64,7 +64,7 @@ impl VolumeMapBoundary {
     const RELAXATION: f64 = 0.5;
     const MIN_DIAGONAL_ELEMENT: f64 = 1e-35;
     const ITERATIONS_WARN_LIMIT: u32 = 100;
-    const FB_TOLERANCE_PRESSURE: f64 = 1e-6;
+    const FB_TOLERANCE_PRESSURE: f64 = 1e-5;
     const FB_TOLERANCE_FRICTION: f64 = 1e-3;
 
     fn broad_phase(bodies: &[BoundaryType]) -> Vec<(usize, usize)> {
@@ -160,12 +160,42 @@ impl VolumeMapBoundary {
         )
     }
 
+    pub fn clear_cell_scratch(&mut self) {
+        self.p.clear();
+        self.v_err.clear();
+        self.lambda.clear();
+        self.v_tang.clear();
+        self.s_p.clear();
+    }
+
+    pub fn resize_cell_scratch(&mut self, len: usize) {
+        self.p.resize(len, 0.);
+        self.v_err.resize(len, 0.);
+        self.lambda.resize(len, Vector3::zeros());
+        self.v_tang.resize(len, Vector3::zeros());
+        self.s_p.resize(len, 0.);
+    }
+
+    pub fn clear_body_scratch(&mut self) {
+        self.extra_force.clear();
+        self.extra_torque.clear();
+        self.v_trial.clear();
+        self.omega_trial.clear();
+    }
+
+    pub fn resize_body_scratch(&mut self, len: usize) {
+        self.extra_force.resize(len, Vector3::zeros());
+        self.extra_torque.resize(len, Vector3::zeros());
+        self.v_trial.resize(len, Vector3::zeros());
+        self.omega_trial.resize(len, Vector3::zeros());
+    }
+
     fn converged(convergence_measurement: f64, tolerance: f64, solver_iteration: u32) -> bool {
         // println!(
         //     "convergence_measurement: {}, tolerance: {}, solver_iteration: {}",
         //     convergence_measurement, tolerance, solver_iteration
         // );
-        if solver_iteration >= Self::ITERATIONS_WARN_LIMIT {
+        if solver_iteration == Self::ITERATIONS_WARN_LIMIT {
             tracing::warn!("Solver exceeded {} iterations", Self::ITERATIONS_WARN_LIMIT);
         }
         if convergence_measurement < tolerance {
@@ -186,38 +216,25 @@ impl VolumeMapBoundary {
     fn solve_for_p_c(
         &mut self,
         active_cells: &mut [ContactCell],
-        dt: f64,
+        time_increment: f64,
         fb_tolerance_pressure: f64,
         fb_tolerance_friction: f64,
     ) {
         let n = active_cells.len();
-        self.p = vec![0.0; n];
-        self.v_err = vec![0.0; n];
-        self.lambda = vec![Vector3::zeros(); n];
-        self.v_tang = vec![Vector3::zeros(); n];
-        self.s_p = vec![0.0; n];
         if n == 0 {
             return;
         }
 
+        self.clear_cell_scratch();
+        self.resize_cell_scratch(n);
+
         let n_bodies = self.boundaries.len();
-        for_each_mut!(
-            mut [active_cells],
-            ref [boundaries = self.boundaries, dt_ref = dt],
-            |_id, cell| {
-                compute_diagonal(cell, boundaries, *dt_ref);
-            }
-        );
+        compute_diagonal(active_cells, &self.boundaries, time_increment);
         let body_cell_index = BodyCellIndex::build(active_cells, n_bodies);
 
-        self.extra_force.clear();
-        self.extra_force.resize(n_bodies, Vector3::zeros());
-        self.extra_torque.clear();
-        self.extra_torque.resize(n_bodies, Vector3::zeros());
-        self.v_trial.clear();
-        self.v_trial.resize(n_bodies, Vector3::zeros());
-        self.omega_trial.clear();
-        self.omega_trial.resize(n_bodies, Vector3::zeros());
+        self.clear_body_scratch();
+        self.resize_body_scratch(n_bodies);
+
         accumulate_extra_forces(
             active_cells,
             &body_cell_index,
@@ -229,25 +246,25 @@ impl VolumeMapBoundary {
         );
         compute_trial_velocities(
             &self.boundaries,
-            dt,
+            time_increment,
             &self.extra_force,
             &self.extra_torque,
             &mut self.v_trial,
             &mut self.omega_trial,
         );
-        for_each_mut!(
-            mut [self.v_err],
-            ref [cells = active_cells, v_trial = self.v_trial, omega_trial = self.omega_trial, dt_ref = dt],
-            |id, v_err| {
-                *v_err = predicted_volume_error(&cells[id], *dt_ref, v_trial, omega_trial);
-            }
+        predicted_volume_error(
+            active_cells,
+            time_increment,
+            &self.v_trial,
+            &self.omega_trial,
+            &mut self.v_err,
         );
-        for_each_mut!(
-            mut [self.v_tang],
-            ref [cells = active_cells, v_trial = self.v_trial, omega_trial = self.omega_trial, boundaries = self.boundaries],
-            |id, v_tang| {
-                *v_tang = predicted_tangential_velocity(&cells[id], boundaries, v_trial, omega_trial);
-            }
+        predicted_tangential_velocity(
+            active_cells,
+            &self.boundaries,
+            &self.v_trial,
+            &self.omega_trial,
+            &mut self.v_tang,
         );
 
         let (p1, lambda1) = projected_jacobi(
@@ -286,25 +303,25 @@ impl VolumeMapBoundary {
         );
         compute_trial_velocities(
             &self.boundaries,
-            dt,
+            time_increment,
             &self.extra_force,
             &self.extra_torque,
             &mut self.v_trial,
             &mut self.omega_trial,
         );
-        for_each_mut!(
-            mut [self.v_err],
-            ref [cells = active_cells, v_trial = self.v_trial, omega_trial = self.omega_trial, dt_ref = dt],
-            |id, v| {
-                *v = predicted_volume_error(&cells[id], *dt_ref, v_trial, omega_trial);
-            }
+        predicted_volume_error(
+            active_cells,
+            time_increment,
+            &self.v_trial,
+            &self.omega_trial,
+            &mut self.v_err,
         );
-        for_each_mut!(
-            mut [self.v_tang],
-            ref [cells = active_cells, v_trial = self.v_trial, omega_trial = self.omega_trial, boundaries = self.boundaries],
-            |id, v_tang| {
-                *v_tang = predicted_tangential_velocity(&cells[id], boundaries, v_trial, omega_trial);
-            }
+        predicted_tangential_velocity(
+            active_cells,
+            &self.boundaries,
+            &self.v_trial,
+            &self.omega_trial,
+            &mut self.v_tang,
         );
 
         let mut preconditioned_p = vec![0.0; n];
@@ -374,10 +391,6 @@ impl VolumeMapBoundary {
             let grad_p_norm_squared: f64 = grad_p.iter().map(|g| g * g).sum();
             let grad_lambda_norm_squared: f64 = grad_lambda.iter().map(|g| g.dot(g)).sum();
 
-            // if grad_norm_squared.sqrt() < Self::GRADIENT_TOLERANCE {
-            //     self.p = p_jacobi;
-            //     break;
-            // }
             {
                 let beta = (grad_p_norm_squared + grad_lambda_norm_squared)
                     / (prev_grad_p_norm_squared + prev_grad_lambda_norm_squared)
@@ -569,25 +582,25 @@ impl VolumeMapBoundary {
             );
             compute_trial_velocities(
                 &self.boundaries,
-                dt,
+                time_increment,
                 &self.extra_force,
                 &self.extra_torque,
                 &mut self.v_trial,
                 &mut self.omega_trial,
             );
-            for_each_mut!(
-                mut [self.v_err],
-                ref [cells = active_cells, v_trial = self.v_trial, omega_trial = self.omega_trial, dt_ref = dt],
-                |id, v| {
-                    *v = predicted_volume_error(&cells[id], *dt_ref, v_trial, omega_trial);
-                }
+            predicted_volume_error(
+                active_cells,
+                time_increment,
+                &self.v_trial,
+                &self.omega_trial,
+                &mut self.v_err,
             );
-            for_each_mut!(
-                mut [self.v_tang],
-                ref [cells = active_cells, v_trial = self.v_trial, omega_trial = self.omega_trial, boundaries = self.boundaries],
-                |id, v_tang| {
-                    *v_tang = predicted_tangential_velocity(&cells[id], boundaries, v_trial, omega_trial);
-                }
+            predicted_tangential_velocity(
+                active_cells,
+                &self.boundaries,
+                &self.v_trial,
+                &self.omega_trial,
+                &mut self.v_tang,
             );
 
             preconditioned_p
@@ -832,99 +845,91 @@ fn quadrature_points(
 /// Precomputes the unit sensitivity vectors `f_A, τ_A^u, f_B, τ_B^u` and
 /// the diagonal element `a_cc` for a single contact cell. Called once per
 /// time step, before any Jacobi iteration.
-fn compute_diagonal(cell: &mut ContactCell, boundaries: &[BoundaryType], dt: f64) {
-    let com_a = boundaries[cell.body_a].motion().map(|m| m.center_of_mass());
-    let com_b = boundaries[cell.body_b].motion().map(|m| m.center_of_mass());
+fn compute_diagonal(
+    active_cells: &mut [ContactCell],
+    boundaries: &[BoundaryType],
+    time_increment: f64,
+) {
+    for_each_mut!(
+        mut [active_cells],
+        ref [boundaries = boundaries],
+        |_id, cell| {
+            let com_a = boundaries[cell.body_a].motion().map(|m| m.center_of_mass());
+            let com_b = boundaries[cell.body_b].motion().map(|m| m.center_of_mass());
 
-    let mut x_c_times_v_c = Point3::origin();
-    let mut f_a = Vector3::zeros();
-    let mut tau_a_u = Vector3::zeros();
-    let mut f_b = Vector3::zeros();
-    let mut tau_b_u = Vector3::zeros();
+            let mut x_c_times_v_c = Point3::origin();
+            let mut f_a = Vector3::zeros();
+            let mut tau_a_u = Vector3::zeros();
+            let mut f_b = Vector3::zeros();
+            let mut tau_b_u = Vector3::zeros();
 
-    for qp in &cell.quad_points {
-        let w_g = qp.weight * qp.s_a * qp.s_b;
-        x_c_times_v_c += w_g * qp.pos.coords;
+            for qp in &cell.quad_points {
+                let w_g = qp.weight * qp.s_a * qp.s_b;
+                x_c_times_v_c += w_g * qp.pos.coords;
 
-        let w_a = qp.weight * qp.s_prime_a * qp.s_b;
-        f_a += w_a * qp.grad_phi_a_world;
-        if let Some(c) = com_a {
-            tau_a_u += w_a * (qp.pos - c).cross(&qp.grad_phi_a_world);
+                let w_a = qp.weight * qp.s_prime_a * qp.s_b;
+                f_a += w_a * qp.grad_phi_a_world;
+                if let Some(c) = com_a {
+                    tau_a_u += w_a * (qp.pos - c).cross(&qp.grad_phi_a_world);
+                }
+
+                let w_b = qp.weight * qp.s_prime_b * qp.s_a;
+                f_b += w_b * qp.grad_phi_b_world;
+                if let Some(c) = com_b {
+                    tau_b_u += w_b * (qp.pos - c).cross(&qp.grad_phi_b_world);
+                }
+            }
+
+            cell.center = x_c_times_v_c / cell.volume;
+            cell.f_a = f_a;
+            cell.tau_a_u = tau_a_u;
+            cell.f_b = f_b;
+            cell.tau_b_u = tau_b_u;
+            let normal_a = cell.f_a / cell.f_a.norm().max(1e-15);
+            cell.tangential_projection = Matrix3::identity() - normal_a.outer(&normal_a);
+
+            // A static body (motion() == None) contributes zero compliance —
+            // equivalent to infinite mass / zero inverse inertia.
+            let term_a = boundaries[cell.body_a]
+                .motion()
+                .map(|m| f_a.dot(&f_a) / m.mass() + tau_a_u.dot(&(m.inv_inertia_world() * tau_a_u)))
+                .unwrap_or(0.0);
+            let term_b = boundaries[cell.body_b]
+                .motion()
+                .map(|m| f_b.dot(&f_b) / m.mass() + tau_b_u.dot(&(m.inv_inertia_world() * tau_b_u)))
+                .unwrap_or(0.0);
+
+            cell.a_cc_pressure = time_increment * time_increment * (term_a + term_b);
+            // tracing::info!("a_cc: {}", cell.a_cc);
+
+            let term_a = boundaries[cell.body_a]
+                .motion()
+                .map(|m| {
+                    Matrix3::identity() / m.mass()
+                        - (cell.center - m.center_of_mass()).cross_matrix()
+                            * m.inv_inertia_world()
+                            * (cell.center - m.center_of_mass()).cross_matrix()
+                })
+                .unwrap_or(Matrix3::zeros());
+            let term_b = boundaries[cell.body_b]
+                .motion()
+                .map(|m| {
+                    Matrix3::identity() / m.mass()
+                        - (cell.center - m.center_of_mass()).cross_matrix()
+                            * m.inv_inertia_world()
+                            * (cell.center - m.center_of_mass()).cross_matrix()
+                })
+                .unwrap_or(Matrix3::zeros());
+
+            cell.a_cc_friction =
+                1. / 3. * (time_increment * cell.tangential_projection * (term_a + term_b)).trace();
         }
-
-        let w_b = qp.weight * qp.s_prime_b * qp.s_a;
-        f_b += w_b * qp.grad_phi_b_world;
-        if let Some(c) = com_b {
-            tau_b_u += w_b * (qp.pos - c).cross(&qp.grad_phi_b_world);
-        }
-    }
-
-    cell.center = x_c_times_v_c / cell.volume;
-    cell.f_a = f_a;
-    cell.tau_a_u = tau_a_u;
-    cell.f_b = f_b;
-    cell.tau_b_u = tau_b_u;
-    let normal_a = cell.f_a / cell.f_a.norm().max(1e-15);
-    cell.tangential_projection = Matrix3::identity() - normal_a.outer(&normal_a);
-
-    // A static body (motion() == None) contributes zero compliance —
-    // equivalent to infinite mass / zero inverse inertia.
-    let term_a = boundaries[cell.body_a]
-        .motion()
-        .map(|m| f_a.dot(&f_a) / m.mass() + tau_a_u.dot(&(m.inv_inertia_world() * tau_a_u)))
-        .unwrap_or(0.0);
-    let term_b = boundaries[cell.body_b]
-        .motion()
-        .map(|m| f_b.dot(&f_b) / m.mass() + tau_b_u.dot(&(m.inv_inertia_world() * tau_b_u)))
-        .unwrap_or(0.0);
-
-    cell.a_cc_pressure = dt * dt * (term_a + term_b);
-    // tracing::info!("a_cc: {}", cell.a_cc);
-
-    let term_a = boundaries[cell.body_a]
-        .motion()
-        .map(|m| {
-            Matrix3::identity() / m.mass()
-                - (cell.center - m.center_of_mass()).cross_matrix()
-                    * m.inv_inertia_world()
-                    * (cell.center - m.center_of_mass()).cross_matrix()
-        })
-        .unwrap_or(Matrix3::zeros());
-    let term_b = boundaries[cell.body_b]
-        .motion()
-        .map(|m| {
-            Matrix3::identity() / m.mass()
-                - (cell.center - m.center_of_mass()).cross_matrix()
-                    * m.inv_inertia_world()
-                    * (cell.center - m.center_of_mass()).cross_matrix()
-        })
-        .unwrap_or(Matrix3::zeros());
-
-    cell.a_cc_friction = 1. / 3. * (dt * cell.tangential_projection * (term_a + term_b)).trace();
+    );
 }
 
 /// Accumulates, per body, the total contact force/torque implied by the
 /// current pressure iterate `p` across all active cells touching that
 /// body (as either `body_a` or `body_b`).
-// fn accumulate_extra_forces(
-//     active_cells: &[ContactCell],
-//     p: &[f64],
-//     extra_force: &mut [Vector3<f64>],
-//     extra_torque: &mut [Vector3<f64>],
-// ) {
-//     for f in extra_force.iter_mut() {
-//         *f = Vector3::zeros();
-//     }
-//     for t in extra_torque.iter_mut() {
-//         *t = Vector3::zeros();
-//     }
-//     for (cell, &p_c) in active_cells.iter().zip(p.iter()) {
-//         extra_force[cell.body_a] += p_c * cell.f_a;
-//         extra_torque[cell.body_a] += p_c * cell.tau_a_u;
-//         extra_force[cell.body_b] += p_c * cell.f_b;
-//         extra_torque[cell.body_b] += p_c * cell.tau_b_u;
-//     }
-// }
 fn accumulate_extra_forces(
     active_cells: &[ContactCell],
     body_cell_index: &BodyCellIndex,
@@ -966,7 +971,7 @@ fn accumulate_extra_forces(
 
 fn compute_trial_velocities(
     boundaries: &[BoundaryType],
-    dt: f64,
+    time_increment: f64,
     extra_force: &[Vector3<f64>],
     extra_torque: &[Vector3<f64>],
     v_trial: &mut [Vector3<f64>],
@@ -974,7 +979,7 @@ fn compute_trial_velocities(
 ) {
     for_each_mut!(
         mut [v_trial, omega_trial],
-        ref [boundary = boundaries, extra_force = extra_force, extra_torque = extra_torque, dt_ref = dt],
+        ref [boundary = boundaries, extra_force = extra_force, extra_torque = extra_torque, dt_ref = time_increment],
         |id, v, omega| {
             let (vv, oo) = match boundary[id].motion() {
                 None => (Vector3::zeros(), Vector3::zeros()),
@@ -994,42 +999,56 @@ fn compute_trial_velocities(
 /// pressure iterate.
 #[inline]
 fn predicted_volume_error(
-    cell: &ContactCell,
-    dt: f64,
+    active_cells: &[ContactCell],
+    time_increment: f64,
     trial_velocity: &[Vector3<f64>],
     trial_angular_velocity: &[Vector3<f64>],
-) -> f64 {
-    -cell.volume
-        + dt * (trial_velocity[cell.body_a].dot(&cell.f_a)
-            + trial_angular_velocity[cell.body_a].dot(&cell.tau_a_u)
-            + trial_velocity[cell.body_b].dot(&cell.f_b)
-            + trial_angular_velocity[cell.body_b].dot(&cell.tau_b_u))
+    v_err: &mut [f64],
+) {
+    for_each_mut!(
+        mut [v_err],
+        ref [cells = active_cells, v_trial = trial_velocity, omega_trial = trial_angular_velocity],
+        |id, v_err| {
+            *v_err = -cells[id].volume
+                + time_increment
+                    * (v_trial[cells[id].body_a].dot(&cells[id].f_a)
+                        + omega_trial[cells[id].body_a].dot(&cells[id].tau_a_u)
+                        + v_trial[cells[id].body_b].dot(&cells[id].f_b)
+                        + omega_trial[cells[id].body_b].dot(&cells[id].tau_b_u));
+        }
+    );
 }
 
 /// `v_c^tang(t+Δt)` for a single cell.
 #[inline]
 fn predicted_tangential_velocity(
-    cell: &ContactCell,
+    active_cells: &[ContactCell],
     boundaries: &[BoundaryType],
     trial_velocity: &[Vector3<f64>],
     trial_angular_velocity: &[Vector3<f64>],
-) -> Vector3<f64> {
-    let com_a = boundaries[cell.body_a].motion().map(|m| m.center_of_mass());
-    let com_b = boundaries[cell.body_b].motion().map(|m| m.center_of_mass());
-    if let Some(com_a) = com_a
-        && let Some(com_b) = com_b
-    {
-        let v_rel = trial_velocity[cell.body_a]
-            + trial_angular_velocity[cell.body_a].cross(&(cell.center - com_a))
-            - trial_velocity[cell.body_b]
-            - trial_angular_velocity[cell.body_b].cross(&(cell.center - com_b));
-        cell.tangential_projection * v_rel
-    } else {
-        Vector3::zeros()
-    }
+    v_tang: &mut [Vector3<f64>],
+) {
+    for_each_mut!(
+        mut [v_tang],
+        ref [cells = active_cells, v_trial = trial_velocity, omega_trial = trial_angular_velocity, boundaries = boundaries],
+        |id, v_tang| {
+            let com_a = boundaries[cells[id].body_a].motion().map(|m| m.center_of_mass());
+            let com_b = boundaries[cells[id].body_b].motion().map(|m| m.center_of_mass());
+            *v_tang = if let Some(com_a) = com_a
+                && let Some(com_b) = com_b {
+                let v_rel = v_trial[cells[id].body_a]
+                    + omega_trial[cells[id].body_a].cross(&(cells[id].center - com_a))
+                    - v_trial[cells[id].body_b]
+                    - omega_trial[cells[id].body_b].cross(&(cells[id].center - com_b));
+                cells[id].tangential_projection * v_rel
+            } else {
+                Vector3::zeros()
+            };
+        }
+    );
 }
 
-/// Projected relaxed Jacobi step (ρ_c^{k+1} = max(0, ρ_c^k + α_c·V_c^err)),
+/// Projected relaxed Jacobi step (p_c^{k+1} = max(0, p_c^k + α_c·V_c^err)),
 /// with the `n_max` normalization needed since a contact cell couples
 /// *two* bodies rather than linking a single particle to one body.
 fn projected_jacobi(
@@ -1437,18 +1456,18 @@ impl BoundaryHandling for VolumeMapBoundary {
         }
     }
 
-    fn step_forward_in_time(&mut self, dt: f64) {
+    fn step_forward_in_time(&mut self, time_increment: f64) {
         // Rigid-rigid contact: it adds to forces and torques to bodies due to contact handling.
         let mut active_cells = self.generate_contact_cells();
         self.solve_for_p_c(
             &mut active_cells,
-            dt,
+            time_increment,
             Self::FB_TOLERANCE_PRESSURE,
             Self::FB_TOLERANCE_FRICTION,
         );
 
         for b in &mut self.boundaries {
-            b.step_forward_in_time(dt);
+            b.step_forward_in_time(time_increment);
         }
     }
 
@@ -2080,11 +2099,11 @@ impl BoundaryType {
         }
     }
 
-    fn step_forward_in_time(&mut self, dt: f64) {
+    fn step_forward_in_time(&mut self, time_increment: f64) {
         match self {
             Self::StaticBoundary { .. } => {}
             Self::DynamicBoundary { state, .. } => {
-                state.step_forward_in_time(dt);
+                state.step_forward_in_time(time_increment);
             }
         }
     }
