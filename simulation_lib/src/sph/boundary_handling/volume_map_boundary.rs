@@ -807,13 +807,15 @@ fn build_contact_cell(
         }
 
         let Ok(grad_a) = boundaries[body_a].signed_distance_gradient(&x_g) else {
-            continue;
+            tracing::warn!("SDF gradient unavailable at a point with S > 0; dropping contact cell");
+            return None;
         };
         let Ok(grad_b) = boundaries[body_b].signed_distance_gradient(&x_g) else {
-            continue;
+            tracing::warn!("SDF gradient unavailable at a point with S > 0; dropping contact cell");
+            return None;
         };
 
-        v_c += w_g * s_a * s_b;
+        v_c += w_g * s_a.max(0.) * s_b.max(0.);
         quad_points.push(QuadPointData {
             pos: x_g,
             weight: w_g,
@@ -834,7 +836,10 @@ fn build_contact_cell(
         });
     }
 
-    if v_c <= 0.0 || quad_points.is_empty() {
+    const MIN_OVERLAP_FRACTION: f64 = 1e-12;
+    let sub_cell_volume = (sub.to - sub.from).product();
+
+    if v_c <= MIN_OVERLAP_FRACTION * sub_cell_volume || quad_points.is_empty() {
         return None;
     }
 
