@@ -1611,6 +1611,17 @@ struct DiscretizedBoundaryFields {
     volume_map: CubicSerendipityDiscretization,
 }
 
+fn symmetric_domain(
+    center: Point3<f64>,
+    half_extents: Vector3<f64>,
+    padding: f64,
+    dx: f64,
+) -> (Point3<f64>, Point3<f64>) {
+    let n = |h: f64| (2.0 * (h + padding) / dx).ceil().max(1.0);
+    let half = Vector3::new(n(half_extents.x), n(half_extents.y), n(half_extents.z)) * (0.5 * dx);
+    (center - half, center + half)
+}
+
 impl DiscretizedBoundaryFields {
     /// Create new [`DiscretizedBoundaryFields`] from the given mesh and grid spacing.
     ///
@@ -1647,9 +1658,9 @@ impl DiscretizedBoundaryFields {
         let padding_sd = 3.1 * kernel_support_radius;
         let sd_field = TriangleMeshWrapper::new(trimesh);
 
-        let padding_sd_vec = Vector3::new(padding_sd, padding_sd, padding_sd);
-        let x_min = aabb_min - padding_sd_vec;
-        let x_max = aabb_max + padding_sd_vec;
+        let center = Point3::from((aabb_min.coords + aabb_max.coords) * 0.5);
+        let half_extents = (aabb_max - aabb_min) * 0.5;
+        let (x_min, x_max) = symmetric_domain(center, half_extents, padding_sd, dx);
 
         let sdfn = CubicSerendipityDiscretization::new(
             x_min,
@@ -1683,9 +1694,9 @@ impl DiscretizedBoundaryFields {
 
         let padding_vm = 2. * kernel_support_radius + dx / 6.0; // add dx / 6.0 so that the central difference can be evaluated with h = dx / 6.0
 
-        let padding_vm_vec = Vector3::new(padding_vm, padding_vm, padding_vm);
-        let x_min = aabb_min - padding_vm_vec;
-        let x_max = aabb_max + padding_vm_vec;
+        let center = Point3::from((aabb_min.coords + aabb_max.coords) * 0.5);
+        let half_extents = (aabb_max - aabb_min) * 0.5;
+        let (x_min, x_max) = symmetric_domain(center, half_extents, padding_sd, dx);
 
         let vm = CubicSerendipityDiscretization::new(
             x_min,
@@ -3247,6 +3258,38 @@ mod tests {
             "all four viscosity sample velocities are identical despite nonzero \
              angular velocity and distinct sample positions -- expected each \
              p_visc_i to get its OWN velocity_at_point_on_boundary(&p_visc_i)"
+        );
+    }
+
+    #[test]
+    fn cube_contact_gradient_has_no_lateral_bias() {
+        let mesh = cube_trimesh(); // side 2, centered at the origin
+        let (dx, h) = (0.35, 0.2);
+        let f = DiscretizedBoundaryFields::new(&mesh, dx, h, 4, None).unwrap();
+        let n = 41;
+        let c = |t: usize| -1.3 + 2.6 * t as f64 / (n as f64 - 1.0); // symmetric about 0
+        let (mut sx, mut sy, mut sabs) = (0.0, 0.0, 0.0);
+        for i in 0..n {
+            for j in 0..n {
+                for k in 0..n {
+                    let p = Point3::new(c(i), c(j), c(k));
+                    let (Ok(phi), Ok(g)) = (
+                        f.signed_distance_field.function(&p),
+                        f.signed_distance_field.gradient(&p),
+                    ) else {
+                        continue;
+                    };
+                    // same weight as s_prime in build_contact_cell (scaling = 2)
+                    let w = 2.0 * cubic_extension_fn_derivative(2.0 * phi + h, h);
+                    sx += w * g.x;
+                    sy += w * g.y;
+                    sabs += (w * g.x).abs() + (w * g.y).abs();
+                }
+            }
+        }
+        assert!(
+            (sx.abs() + sy.abs()) < 1e-6 * sabs,
+            "lateral bias: sx={sx}, sy={sy}"
         );
     }
 }
