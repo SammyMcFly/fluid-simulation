@@ -105,7 +105,10 @@ fn set_pred_vel_by_applying_acc(fluid: &mut Fluid, params: &SystemParameters, to
     );
 }
 
-/// Locally calculate pressure acceleration with a state equation at current time
+/// Locally calculate pressure acceleration according to
+/// - Colagrossi and Landrini 2003
+/// - Price et al. 2012
+/// - Band et al. 2018
 /// and add it to respective samples.
 ///
 /// If `custom_target` is `None`, `fluid.acceleration` is used as the target.
@@ -164,6 +167,92 @@ fn add_pressure_acceleration<K: KernelFn>(
                     let force = 2. * weighting * volume[id]
                         * b.volume(boundary_neighbor)
                         * pressure[id]
+                        * K::kernel_gradient(&r_vec, params.kernel_support_radius);
+
+                    if mirror_forces_onto_boundary && b.is_dynamic() {
+                        local_forces.push(ForceOntoBoundary {
+                            id: i,
+                            force,
+                            force_location: *b.position(boundary_neighbor),
+                        });
+                    }
+                    accu -= force / mass[id];
+                }
+            }
+
+            if overwrite {
+                *target_acceleration = accu;
+            } else {
+                *target_acceleration += accu;
+            }
+        }
+    );
+    if mirror_forces_onto_boundary {
+        for force in forces_onto_boundary {
+            boundary.add_force_onto_boundary(force);
+        }
+    }
+}
+
+/// Locally calculate pressure acceleration according to
+/// - Probst et al. 2023
+/// and add it to respective samples.
+///
+/// If `custom_target` is `None`, `fluid.acceleration` is used as the target.
+/// If `mirror_forces_onto_boundary` is `true`, the reaction force onto each
+/// *dynamic* boundary neighbor is registered via
+/// `BoundaryHandling::add_force_onto_boundary`. This is independent of
+/// `custom_target` -- e.g. an iterative solver probing an intermediate
+/// pressure field via `custom_target` still passes `false` here today, but
+/// nothing prevents a future caller from combining the two differently.
+#[allow(clippy::too_many_arguments)]
+fn add_pressure_acceleration2<K: KernelFn>(
+    custom_target: Option<&mut Vec<Vector3<f64>>>,
+    fluid: &mut Fluid,
+    boundary: &mut impl BoundaryHandling,
+    params: &SystemParameters,
+    with_pred_positions: bool,
+    overwrite: bool,
+    mirror_forces_onto_boundary: bool,
+) {
+    let target = if let Some(target) = custom_target {
+        target
+    } else {
+        &mut fluid.acceleration
+    };
+    let pos_source: &[Point3<f64>] = if with_pred_positions {
+        &fluid.solver_position_slots[0]
+    } else {
+        &fluid.position
+    };
+    // compute pressure acceleration
+    let forces_onto_boundary: Vec<ForceOntoBoundary> = flat_collect_mut!(
+        mut [target],
+        ref [
+            pos = pos_source,
+            mass = fluid.mass,
+            rest_volume = fluid.rest_volume,
+            // volume = fluid.volume,
+            pressure = fluid.pressure,
+            neighbors = fluid.neighbor_list,
+            boundary = boundary,
+        ],
+        |id, target_acceleration, local_forces| {
+            let mut accu = Vector3::zeros();
+
+            for &neighbor in neighbors.get_neighbors(id) {
+                let r_vec = vector(&pos[neighbor], &pos[id]);
+                accu -= 1. / mass[id]
+                    * (rest_volume[id] * rest_volume[id] * pressure[id] + rest_volume[neighbor] * rest_volume[neighbor] * pressure[neighbor])
+                    * K::kernel_gradient(&r_vec, params.kernel_support_radius);
+            }
+
+            for (i, b) in boundary.iter().enumerate() {
+                for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
+                    let weighting = params.boundary_pressure_acceleration_weighting;
+                    let r_vec = vector(b.position(boundary_neighbor), &pos[id]);
+                    let force = weighting
+                        * rest_volume[id] * b.volume(boundary_neighbor) * pressure[id] // rest_volume[id]
                         * K::kernel_gradient(&r_vec, params.kernel_support_radius);
 
                     if mirror_forces_onto_boundary && b.is_dynamic() {
