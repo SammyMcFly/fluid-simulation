@@ -26,7 +26,7 @@ use parry3d_f64::query::PointQuery;
 use parry3d_f64::shape::{Shape, TriMesh};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
-use std::panic;
+use std::collections::HashMap;
 use std::slice::SliceIndex;
 use std::sync::OnceLock;
 
@@ -65,6 +65,13 @@ impl VolumeMapBoundary {
     const ITERATIONS_WARN_LIMIT: u32 = 100;
     const FB_TOLERANCE_PRESSURE: f64 = 1e-5;
     const FB_TOLERANCE_FRICTION: f64 = 1e-3;
+
+    /// Cells whose pressure compliance is below this fraction of the largest compliance
+    /// of the same body pair are dropped.
+    const MIN_RELATIVE_COMPLIANCE: f64 = 1e-6;
+    /// Cells whose |f_a| is below this fraction of the largest |f_a| of the same
+    /// body pair are dropped.
+    const MIN_RELATIVE_NORMAL_SENSITIVITY: f64 = 1e-4;
 
     fn broad_phase(bodies: &[BoundaryType]) -> Vec<(usize, usize)> {
         #[cfg(not(feature = "parallel"))]
@@ -159,6 +166,39 @@ impl VolumeMapBoundary {
         )
     }
 
+    /// Removes numerically degenerate contact cells (tiny `a_cc_pressure` or `|f_a|`).
+    /// Requires `compute_diagonal` to have run. The reference maximum is taken per
+    /// body pair, because `a_cc` scales with 1/mass and differs a lot between pairs.
+    fn prune_degenerate_cells(cells: &mut Vec<ContactCell>) {
+        if cells.is_empty() {
+            return;
+        }
+        let mut max_per_pair: HashMap<(usize, usize), (f64, f64)> = HashMap::new();
+        for c in cells.iter() {
+            let entry = max_per_pair
+                .entry((c.body_a, c.body_b))
+                .or_insert((0.0, 0.0));
+            entry.0 = entry.0.max(c.a_cc_pressure);
+            entry.1 = entry.1.max(c.f_a.norm());
+        }
+
+        let before = cells.len();
+        cells.retain(|c| {
+            let (max_a_cc, max_f) = max_per_pair[&(c.body_a, c.body_b)];
+            c.a_cc_pressure > Self::MIN_RELATIVE_COMPLIANCE * max_a_cc
+                && c.f_a.norm() > Self::MIN_RELATIVE_NORMAL_SENSITIVITY * max_f
+        });
+
+        #[cfg(feature = "logging")]
+        if cells.len() != before {
+            tracing::debug!(
+                removed = before - cells.len(),
+                kept = cells.len(),
+                "pruned degenerate cells"
+            );
+        }
+    }
+
     pub fn clear_cell_scratch(&mut self) {
         self.p.clear();
         self.v_err.clear();
@@ -228,7 +268,6 @@ impl VolumeMapBoundary {
         self.resize_cell_scratch(n);
 
         let n_bodies = self.boundaries.len();
-        compute_diagonal(active_cells, &self.boundaries, time_increment);
         let body_cell_index = BodyCellIndex::build(active_cells, n_bodies);
 
         self.clear_body_scratch();
@@ -1484,6 +1523,8 @@ impl BoundaryHandling for VolumeMapBoundary {
     fn step_forward_in_time(&mut self, time_increment: f64) {
         // Rigid-rigid contact: it adds to forces and torques to bodies due to contact handling.
         let mut active_cells = self.generate_contact_cells();
+        compute_diagonal(&mut active_cells, &self.boundaries, time_increment);
+        Self::prune_degenerate_cells(&mut active_cells);
         self.solve_for_p_c(
             &mut active_cells,
             time_increment,
