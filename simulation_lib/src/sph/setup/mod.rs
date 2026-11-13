@@ -359,6 +359,7 @@ pub fn new_boxed_system3d(
                 PressureSolverVariant::SESPHwSplitting => with_neighbor!($K, $I, SESPHwSplitting),
                 PressureSolverVariant::IISPH => with_neighbor!($K, $I, IISPH),
                 PressureSolverVariant::IISPHwOST => with_neighbor!($K, $I, IISPHwOST),
+                PressureSolverVariant::LCPSPH => with_neighbor!($K, $I, LCPSPH),
             }
         };
     }

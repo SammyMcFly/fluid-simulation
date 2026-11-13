@@ -1,11 +1,13 @@
 //! Pressure solver algorithm module
 pub mod iisph;
 pub mod iisph_optimized_source_term;
+pub mod lcpsph;
 pub mod sesph;
 pub mod sesph_with_splitting;
 
 pub use iisph::IISPH;
 pub use iisph_optimized_source_term::IISPHwOST;
+pub use lcpsph::LCPSPH;
 pub use sesph::SESPH;
 pub use sesph_with_splitting::SESPHwSplitting;
 
@@ -31,6 +33,7 @@ pub enum PressureSolverVariant {
     SESPHwSplitting,
     IISPH,
     IISPHwOST,
+    LCPSPH,
 }
 
 pub trait PressureSolver: Send + Sync + Clone {
