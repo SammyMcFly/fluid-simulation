@@ -501,7 +501,7 @@ mod tests {
         fluid.position[0] = pos;
         fluid.acceleration[0] = Vector3::zeros();
 
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_gravity_acceleration(
             &mut fluid,
             &mut boundary,
@@ -522,7 +522,7 @@ mod tests {
         let mut fluid_a = fluid_with_at_least(1);
         fluid_a.position[0] = Point3::new(1.0, 0.0, 0.0);
         fluid_a.acceleration[0] = Vector3::zeros();
-        let mut boundary_a = VolumeMapBoundary::default();
+        let mut boundary_a: VolumeMapBoundary = VolumeMapBoundary::default();
         add_gravity_acceleration(
             &mut fluid_a,
             &mut boundary_a,
@@ -536,7 +536,7 @@ mod tests {
         fluid_b.position[0] = Point3::new(1.0, 0.0, 0.0);
         let pre_existing = Vector3::new(3.0, -2.0, 1.0);
         fluid_b.acceleration[0] = pre_existing;
-        let mut boundary_b = VolumeMapBoundary::default();
+        let mut boundary_b: VolumeMapBoundary = VolumeMapBoundary::default();
         add_gravity_acceleration(
             &mut fluid_b,
             &mut boundary_b,
@@ -557,7 +557,7 @@ mod tests {
         fluid.position[0] = Point3::origin();
         fluid.acceleration[0] = Vector3::zeros();
 
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_gravity_acceleration(
             &mut fluid,
             &mut boundary,
@@ -579,7 +579,7 @@ mod tests {
         fluid.acceleration[0] = Vector3::zeros();
         fluid.acceleration[1] = Vector3::zeros();
 
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_gravity_acceleration(
             &mut fluid,
             &mut boundary,
@@ -705,7 +705,7 @@ mod tests {
         }
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
 
         for id in 0..3 {
@@ -742,7 +742,7 @@ mod tests {
         fluid.acceleration[1] = Vector3::zeros();
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
 
         assert!(fluid.acceleration[0].norm() < 1e-12);
@@ -767,7 +767,7 @@ mod tests {
             fluid.acceleration[1] = Vector3::zeros();
 
             let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
-            let mut boundary = VolumeMapBoundary::default();
+            let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
             add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
             fluid.acceleration[0]
         };
@@ -788,7 +788,7 @@ mod tests {
         fluid.acceleration[0] = Vector3::zeros();
 
         let neighbor_list = NeighborList::new(fluid.len()); // no fluid neighbors registered
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
 
         assert_eq!(fluid.acceleration[0], Vector3::zeros());

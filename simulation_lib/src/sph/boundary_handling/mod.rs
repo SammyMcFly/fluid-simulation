@@ -1,4 +1,6 @@
 //! Boundary handling module
+mod collision_detection;
+mod rigid_body_motion;
 mod static_sample_boundary;
 mod volume_map_boundary;
 
@@ -15,7 +17,6 @@ use crate::{
     sph::setup::input::{DynamicBoundaryDef, StaticBoundaryDef},
     utilities::triangle_mesh::MeshContainer,
 };
-mod rigid_body_motion;
 
 use bincode::{Decode, Encode};
 use nalgebra::{Point3, Vector3};

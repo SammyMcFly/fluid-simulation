@@ -144,6 +144,9 @@ impl RigidBodyMotion {
         self.torque = Vector3::zeros();
     }
 
+    /// Apply force at a predefined location, which involves applying it
+    /// to the center of mass and deriving the respective torque from the
+    /// application point via `(location - center_of_mass) × force`.
     pub fn add_force(&mut self, force: ForceOntoBoundary) {
         self.force += force.force;
         self.torque += (force.force_location - self.center_of_mass).cross(&force.force);

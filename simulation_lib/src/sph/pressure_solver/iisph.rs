@@ -722,7 +722,7 @@ mod tests {
         // boundary contribution is exercised via a hand-built comparison
         // below using the same formula, so an empty boundary keeps this
         // test focused on the fluid-neighbor term in isolation.
-        let boundary = VolumeMapBoundary::default();
+        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.set_source_term_vde::<CubicBSpline3D>(&fluid, &boundary, &params);
 
@@ -748,7 +748,7 @@ mod tests {
         solver.resize_scratch(fluid.len());
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
-        let boundary = VolumeMapBoundary::default();
+        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.set_source_term_vde::<CubicBSpline3D>(&fluid, &boundary, &params);
 
@@ -783,7 +783,7 @@ mod tests {
         solver.resize_scratch(fluid.len());
 
         let neighbor_list = NeighborList::new(fluid.len());
-        let boundary = VolumeMapBoundary::default();
+        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.set_source_term_vp::<CubicBSpline3D>(&fluid, &boundary, &params, false);
 
@@ -815,7 +815,7 @@ mod tests {
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.solver_position_slots[0], h);
         assert!(!neighbor_list.get_neighbors(0).is_empty());
-        let boundary = VolumeMapBoundary::default();
+        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.set_source_term_vp::<CubicBSpline3D>(&fluid, &boundary, &params, true);
 
@@ -845,7 +845,7 @@ mod tests {
         solver.resize_scratch(fluid.len());
 
         let neighbor_list = NeighborList::new(fluid.len());
-        let boundary = VolumeMapBoundary::default();
+        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.set_diagonal_element::<CubicBSpline3D>(&mut fluid, &boundary, &params, false);
 

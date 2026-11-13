@@ -645,7 +645,7 @@ mod tests {
         }
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_pressure_acceleration::<CubicBSpline3D>(
             None,
             &mut fluid,
@@ -685,7 +685,7 @@ mod tests {
         fluid.acceleration[0] = Vector3::new(42.0, 42.0, 42.0); // must be discarded
 
         let neighbor_list = NeighborList::new(fluid.len());
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_pressure_acceleration::<CubicBSpline3D>(
             None,
             &mut fluid,
@@ -730,7 +730,7 @@ mod tests {
         let neighbor_list = build_fluid_neighbor_list(&fluid.solver_position_slots[0], h);
         assert!(!neighbor_list.get_neighbors(0).is_empty());
 
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_pressure_acceleration::<CubicBSpline3D>(
             None,
             &mut fluid,

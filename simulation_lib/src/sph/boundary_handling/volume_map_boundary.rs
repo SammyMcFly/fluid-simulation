@@ -1,4 +1,7 @@
 //! Implicit frictional boundary handling via volume maps
+use crate::collision_detection::{
+    BoundingVolume, BroadPhase, BroadPhaseProxy, BvhBroadPhase, NaiveBroadPhase, WorldAABB,
+};
 use crate::iteration::{flat_collect, zip_enumerate_mut};
 use crate::neighbor_search::NeighborSearch;
 use crate::render_info::{
@@ -35,8 +38,9 @@ fn ball_volume(radius: f64) -> f64 {
 }
 
 #[derive(Debug, Default, Clone)]
-pub struct VolumeMapBoundary {
+pub struct VolumeMapBoundary<B: BroadPhase = BvhBroadPhase> {
     boundaries: Vec<BoundaryType>,
+    broad_phase: B,
     rest_density_grid_spacing: f64,
     kernel_support_radius: f64,
     p: Vec<f64>,                 // p_c^k
@@ -51,7 +55,7 @@ pub struct VolumeMapBoundary {
     omega_trial: Vec<Vector3<f64>>,
 }
 
-impl VolumeMapBoundary {
+impl<B: BroadPhase> VolumeMapBoundary<B> {
     const GAUSS_LEGENDRE_QUADRATURE_DEGREE: usize = 30;
     const CONTACT_HANDLING_GAUSS_LEGENDRE_QUADRATURE_DEGREE: usize = 8;
     /// Target contact-cell size, expressed as a multiple of
@@ -73,36 +77,22 @@ impl VolumeMapBoundary {
     /// body pair are dropped.
     const MIN_RELATIVE_NORMAL_SENSITIVITY: f64 = 1e-4;
 
-    fn broad_phase(bodies: &[BoundaryType]) -> Vec<(usize, usize)> {
-        #[cfg(not(feature = "parallel"))]
-        let world_aabbs: Vec<WorldAABB> = bodies.iter().map(|b| b.world_aabb()).collect();
-        #[cfg(feature = "parallel")]
-        let world_aabbs: Vec<WorldAABB> = bodies.par_iter().map(|b| b.world_aabb()).collect();
-
-        flat_collect!(
-            ref [bodies],
-            ref [aabbs = world_aabbs],
-            |i, body_i, pairs| {
-                for j in (i + 1)..bodies.len() {
-                    if !body_i.is_dynamic() && !bodies[j].is_dynamic() {
-                        continue;
-                    }
-                    if aabbs[i].overlap(&aabbs[j]) {
-                        pairs.push((i, j));
-                    }
-                }
-            }
-        )
-    }
-
     /// Generates fresh contact cells for the current configuration.
     ///
     /// Per cell, this evaluates both SDFs at a small set of fixed
     /// quadrature points (never re-queried after this call — positions
     /// are frozen for the entire Jacobi/NNCG solve of this time step) and
     /// caches everything needed to build the pressure LCP.
-    fn generate_contact_cells(&self) -> Vec<ContactCell> {
-        let pairs = Self::broad_phase(&self.boundaries);
+    fn generate_contact_cells(&mut self) -> Vec<ContactCell> {
+        let proxies: Vec<BroadPhaseProxy<WorldAABB>> = self
+            .boundaries
+            .iter()
+            .map(|b| BroadPhaseProxy {
+                bounding_volume: b.world_aabb(),
+                is_dynamic: b.is_dynamic(),
+            })
+            .collect();
+        let pairs = self.broad_phase.colliding_pairs(&proxies);
 
         // Cheap, sequential: build the flat (body_a, body_b, SubCell) task list.
         // No SDF evaluation happens yet, so sequential cost here is negligible.
@@ -1185,7 +1175,7 @@ fn projected_jacobi(
     )
 }
 
-impl BoundaryHandling for VolumeMapBoundary {
+impl<B: BroadPhase> BoundaryHandling for VolumeMapBoundary<B> {
     fn new() -> Self {
         Self::default()
     }
@@ -1868,37 +1858,6 @@ pub enum BoundaryType {
 struct LocalAABB {
     center: Point3<f64>,
     half_extents: Vector3<f64>,
-}
-
-#[derive(Debug, Clone)]
-struct WorldAABB {
-    min: Point3<f64>,
-    max: Point3<f64>,
-}
-
-impl WorldAABB {
-    fn overlap(&self, b: &WorldAABB) -> bool {
-        self.min.x <= b.max.x
-            && self.max.x >= b.min.x
-            && self.min.y <= b.max.y
-            && self.max.y >= b.min.y
-            && self.min.z <= b.max.z
-            && self.max.z >= b.min.z
-    }
-
-    fn intersection(&self, other: &WorldAABB) -> Option<WorldAABB> {
-        let min = Point3::new(
-            self.min.x.max(other.min.x),
-            self.min.y.max(other.min.y),
-            self.min.z.max(other.min.z),
-        );
-        let max = Point3::new(
-            self.max.x.min(other.max.x),
-            self.max.y.min(other.max.y),
-            self.max.z.min(other.max.z),
-        );
-        (min.x <= max.x && min.y <= max.y && min.z <= max.z).then_some(WorldAABB { min, max })
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -3043,7 +3002,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut vm = VolumeMapBoundary {
+        let mut vm: VolumeMapBoundary = VolumeMapBoundary {
             boundaries: vec![BoundaryType::StaticBoundary {
                 signed_distance_field: sd_field,
                 volume_map,
@@ -3056,6 +3015,7 @@ mod tests {
                     half_extents: Vector3::zero(),
                 },
             }],
+            broad_phase: Default::default(),
             rest_density_grid_spacing: 0.0,
             kernel_support_radius: 0.0,
             p: vec![],
@@ -3169,7 +3129,7 @@ mod tests {
             angular_velocity,
         );
 
-        let mut vm = VolumeMapBoundary {
+        let mut vm: VolumeMapBoundary = VolumeMapBoundary {
             boundaries: vec![BoundaryType::DynamicBoundary {
                 signed_distance_field: sd_field,
                 volume_map,
@@ -3183,6 +3143,7 @@ mod tests {
                     half_extents: Vector3::new(0.0, 0.0, 0.0),
                 },
             }],
+            broad_phase: Default::default(),
             rest_density_grid_spacing: 0.0,
             kernel_support_radius: 0.0,
             p: vec![],

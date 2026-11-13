@@ -428,7 +428,7 @@ mod tests {
         solver.resize_scratch(fluid.len());
 
         let neighbor_list = NeighborList::new(fluid.len());
-        let boundary = VolumeMapBoundary::default();
+        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.calc_predicted_density::<CubicBSpline3D>(&mut fluid, &boundary, &params);
 
@@ -452,7 +452,7 @@ mod tests {
         solver.resize_scratch(fluid.len());
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
-        let boundary = VolumeMapBoundary::default();
+        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.calc_predicted_density::<CubicBSpline3D>(&mut fluid, &boundary, &params);
 
@@ -525,7 +525,7 @@ mod tests {
         fluid.acceleration[0] = preexisting;
 
         let neighbor_list = NeighborList::new(fluid.len());
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let mut properties = CurrentSystemProperties::default();
 
         solver.solve_and_add_acceleration::<CubicBSpline3D>(
@@ -557,7 +557,7 @@ mod tests {
         }
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let mut properties = CurrentSystemProperties::default();
 
         solver.solve_and_add_acceleration::<CubicBSpline3D>(

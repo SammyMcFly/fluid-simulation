@@ -527,7 +527,7 @@ mod tests {
         fluid.acceleration[0] = g; // preexisting acceleration, expected to be discarded
 
         let neighbor_list = NeighborList::new(fluid.len());
-        let mut boundary = VolumeMapBoundary::default();
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let mut properties = CurrentSystemProperties::default();
 
         solver.solve_and_add_acceleration::<CubicBSpline3D>(
