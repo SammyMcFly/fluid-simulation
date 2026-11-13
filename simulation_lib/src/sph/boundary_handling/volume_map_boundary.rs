@@ -399,11 +399,16 @@ impl VolumeMapBoundary {
             let grad_lambda_norm_squared: f64 = grad_lambda.iter().map(|g| g.dot(g)).sum();
 
             {
-                let beta = (grad_p_norm_squared + grad_lambda_norm_squared)
-                    / (prev_grad_p_norm_squared + prev_grad_lambda_norm_squared)
-                        .max(f64::MIN_POSITIVE);
+                let beta_p = (grad_p_norm_squared
+                    / prev_grad_p_norm_squared.max(f64::MIN_POSITIVE))
+                .clamp(0.0, 1.0);
+                let beta_lambda = (grad_lambda_norm_squared
+                    / prev_grad_lambda_norm_squared.max(f64::MIN_POSITIVE))
+                .clamp(0.0, 1.0);
+                // let beta_p = 0.;
+                // let beta_lambda = 0.;
                 // tracing::info!("beta: {}", beta);
-                if beta > 1.0 {
+                if beta_p > 1.0 || beta_lambda > 1.0 {
                     // tracing::info!("NNCG reset at iteration: {}", solver_iteration);
                     self.s_p = vec![0.0; n];
                     self.s_lambda = vec![Vector3::zeros(); n];
@@ -423,13 +428,13 @@ impl VolumeMapBoundary {
                     let p_nncg: Vec<f64> = p_jacobi
                         .iter()
                         .zip(&self.s_p)
-                        .map(|(p_jacobi, search_direction)| p_jacobi + beta * search_direction)
+                        .map(|(p_jacobi, search_direction)| p_jacobi + beta_p * search_direction)
                         .collect();
                     let lambda_nncg: Vec<Vector3<f64>> = lambda_jacobi
                         .iter()
                         .zip(&self.s_lambda)
                         .map(|(lambda_jacobi, search_direction)| {
-                            lambda_jacobi + beta * search_direction
+                            lambda_jacobi + beta_lambda * search_direction
                         })
                         .collect();
 
@@ -453,7 +458,7 @@ impl VolumeMapBoundary {
                     let mut s_p_out = vec![0.0; n];
                     zip_enumerate_mut!(
                         mut [p_out, s_p_out],
-                        ref [p_jacobi = p_jacobi, p_nncg = p_nncg, grad = grad_p, s_prev = self.s_p, beta_ref = beta],
+                        ref [p_jacobi = p_jacobi, p_nncg = p_nncg, grad = grad_p, s_prev = self.s_p, beta_ref = beta_p],
                         |i, p_out, s_p_out| {
                             if p_nncg[i] < 0.0 {
                                 *p_out = p_jacobi[i];
@@ -472,7 +477,7 @@ impl VolumeMapBoundary {
                     let mut s_lambda_out = vec![Vector3::zeros(); n];
                     zip_enumerate_mut!(
                         mut [lambda_out, s_lambda_out],
-                        ref [lambda_jacobi = lambda_jacobi, lambda_nncg = lambda_nncg, grad = grad_lambda, s_prev = self.s_lambda, beta_ref = beta, cells = active_cells, p = self.p],
+                        ref [lambda_jacobi = lambda_jacobi, lambda_nncg = lambda_nncg, grad = grad_lambda, s_prev = self.s_lambda, beta_ref = beta_lambda, cells = active_cells, p = self.p],
                         |i, l_out, s_l_out| {
                             let tangential_proj = cells[i].tangential_projection * lambda_nncg[i];
                             let tangential_proj_mag = tangential_proj.norm();
@@ -499,22 +504,25 @@ impl VolumeMapBoundary {
                     self.s_lambda = s_lambda_out;
                 }
 
-                //                 let beta = ((grad_p_norm_squared + grad_lambda_norm_squared)
-                //                     / (prev_grad_p_norm_squared + prev_grad_lambda_norm_squared)
-                //                         .max(f64::MIN_POSITIVE))
+                //                 let beta_p = (grad_p_norm_squared
+                //                     / prev_grad_p_norm_squared.max(f64::MIN_POSITIVE))
                 //                 .clamp(0.0, 1.0);
-                //                 // let beta = 0.;
+                //                 let beta_lambda = (grad_lambda_norm_squared
+                //                     / prev_grad_lambda_norm_squared.max(f64::MIN_POSITIVE))
+                //                 .clamp(0.0, 1.0);
+                //                 // let beta_p = 0.;
+                //                 // let beta_lambda = 0.;
                 //
                 //                 let p_nncg: Vec<f64> = p_jacobi
                 //                     .iter()
                 //                     .zip(&self.s_p)
-                //                     .map(|(p_jacobi, search_direction)| p_jacobi + beta * search_direction)
+                //                     .map(|(p_jacobi, search_direction)| p_jacobi + beta_p * search_direction)
                 //                     .collect();
                 //                 let lambda_nncg: Vec<Vector3<f64>> = lambda_jacobi
                 //                     .iter()
                 //                     .zip(&self.s_lambda)
                 //                     .map(|(lambda_jacobi, search_direction)| {
-                //                         lambda_jacobi + beta * search_direction
+                //                         lambda_jacobi + beta_lambda * search_direction
                 //                     })
                 //                     .collect();
                 //
@@ -535,18 +543,18 @@ impl VolumeMapBoundary {
                 //                 // back to the plain projected-Jacobi value (with their own search direction
                 //                 // zeroed); the rest keep the accelerated step and conjugate direction.
                 //                 let mut p_out = vec![0.0; n];
-                //                 let mut s_out = vec![0.0; n];
-                //                 for_each_mut!(
-                //                     mut [p_out, s_out],
-                //                     ref [p_jacobi = p_jacobi, p_nncg = p_nncg, grad = grad_p, s_prev = self.s_p, beta_ref = beta],
-                //                     |i, p_out, s_out| {
+                //                 let mut s_p_out = vec![0.0; n];
+                //                 zip_enumerate_mut!(
+                //                     mut [p_out, s_p_out],
+                //                     ref [p_jacobi = p_jacobi, p_nncg = p_nncg, grad = grad_p, s_prev = self.s_p, beta_ref = beta_p],
+                //                     |i, p_out, s_p_out| {
                 //                         if p_nncg[i] < 0.0 {
-                //                             // *p_out = p_jacobi[i];
-                //                             *p_out = 0.0;
-                //                             *s_out = 0.0;
+                //                             *p_out = p_jacobi[i];
+                //                             // *p_out = 0.0;
+                //                             *s_p_out = 0.0;
                 //                         } else {
                 //                             *p_out = p_nncg[i];
-                //                             *s_out = *beta_ref * s_prev[i] - grad[i];
+                //                             *s_p_out = *beta_ref * s_prev[i] - grad[i];
                 //                         }
                 //                     }
                 //                 );
@@ -555,16 +563,16 @@ impl VolumeMapBoundary {
                 //                 // Apply proximal operator -> project and clamp to friction cone
                 //                 let mut lambda_out = vec![Vector3::zeros(); n];
                 //                 let mut s_lambda_out = vec![Vector3::zeros(); n];
-                //                 for_each_mut!(
+                //                 zip_enumerate_mut!(
                 //                     mut [lambda_out, s_lambda_out],
-                //                     ref [lambda_jacobi = lambda_jacobi, lambda_nncg = lambda_nncg, grad = grad_lambda, s_prev = self.s_lambda, beta_ref = beta, cells = active_cells, p = self.p],
+                //                     ref [lambda_jacobi = lambda_jacobi, lambda_nncg = lambda_nncg, grad = grad_lambda, s_prev = self.s_lambda, beta_ref = beta_lambda, cells = active_cells, p = self.p],
                 //                     |i, l_out, s_l_out| {
                 //                         let tangential_proj = cells[i].tangential_projection * lambda_nncg[i];
                 //                         let tangential_proj_mag = tangential_proj.norm();
                 //                         let lambda_max_mag = Self::FRICTION_COEFFICIENT * p[i] * cells[i].f_a.norm();
                 //                         if tangential_proj_mag > lambda_max_mag {
-                //                             // *l_out = lambda_jacobi[i];
-                //                             *l_out = lambda_max_mag * tangential_proj / tangential_proj_mag;
+                //                             *l_out = lambda_jacobi[i];
+                //                             // *l_out = lambda_max_mag * tangential_proj / tangential_proj_mag;
                 //                             *s_l_out = Vector3::zeros();
                 //                         } else {
                 //                             *l_out = tangential_proj;
