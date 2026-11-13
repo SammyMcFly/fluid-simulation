@@ -358,6 +358,14 @@ impl VolumeMapBoundary {
             fb_tolerance_friction,
             solver_iteration,
         )) {
+            let pressure_ok = Self::converged(
+                // filtered_mean_fischer_burmeister(&preconditioned_p, &self.v_err, |pp, ve| {
+                //     pp > 0. || ve < 0.
+                // }),
+                mean_fischer_burmeister(&preconditioned_p, &self.v_err),
+                fb_tolerance_pressure,
+                solver_iteration,
+            );
             // let merit: f64 = self
             //     .v_err
             //     .iter()
@@ -480,8 +488,13 @@ impl VolumeMapBoundary {
                         }
                     );
 
-                    self.p = p_out;
-                    self.s_p = s_p_out;
+                    if !pressure_ok {
+                        self.p = p_out;
+                        self.s_p = s_p_out;
+                    } else {
+                        // pressure is frozen: drop the stale conjugate direction
+                        self.s_p.iter_mut().for_each(|s| *s = 0.0);
+                    }
                     self.lambda = lambda_out;
                     self.s_lambda = s_lambda_out;
                 }
@@ -560,8 +573,13 @@ impl VolumeMapBoundary {
                 //                     }
                 //                 );
                 //
-                //                 self.p = p_out;
-                //                 self.s_p = s_out;
+                //                 if !pressure_ok {
+                //                     self.p = p_out;
+                //                     self.s_p = s_p_out;
+                //                 } else {
+                //                     // pressure is frozen: drop the stale conjugate direction
+                //                     self.s_p.iter_mut().for_each(|s| *s = 0.0);
+                //                 }
                 //                 self.lambda = lambda_out;
                 //                 self.s_lambda = s_lambda_out;
             }
