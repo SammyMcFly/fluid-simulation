@@ -1,6 +1,5 @@
 //! Implicit frictional boundary handling via volume maps
-use crate::for_each_mut;
-use crate::iteration::for_each_collect;
+use crate::iteration::{flat_collect, zip_enumerate_mut};
 use crate::neighbor_search::NeighborSearch;
 use crate::render_info::{
     BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization, RenderPose,
@@ -73,7 +72,7 @@ impl VolumeMapBoundary {
         #[cfg(feature = "parallel")]
         let world_aabbs: Vec<WorldAABB> = bodies.par_iter().map(|b| b.world_aabb()).collect();
 
-        for_each_collect!(
+        flat_collect!(
             ref [bodies],
             ref [aabbs = world_aabbs],
             |i, body_i, pairs| {
@@ -116,7 +115,7 @@ impl VolumeMapBoundary {
         // Expensive part (SDF + gradient quadrature, incl. the pruning check):
         // runs in parallel over the FLAT task list -- much better load
         // balancing than parallelizing over `pairs` directly.
-        for_each_collect!(
+        flat_collect!(
             ref [tasks],
             ref [boundaries = self.boundaries, ksr = self.kernel_support_radius],
             |_id, task, active_cells| {
@@ -444,7 +443,7 @@ impl VolumeMapBoundary {
                     // zeroed); the rest keep the accelerated step and conjugate direction.
                     let mut p_out = vec![0.0; n];
                     let mut s_p_out = vec![0.0; n];
-                    for_each_mut!(
+                    zip_enumerate_mut!(
                         mut [p_out, s_p_out],
                         ref [p_jacobi = p_jacobi, p_nncg = p_nncg, grad = grad_p, s_prev = self.s_p, beta_ref = beta],
                         |i, p_out, s_p_out| {
@@ -463,7 +462,7 @@ impl VolumeMapBoundary {
                     // Apply proximal operator -> project and clamp to friction cone
                     let mut lambda_out = vec![Vector3::zeros(); n];
                     let mut s_lambda_out = vec![Vector3::zeros(); n];
-                    for_each_mut!(
+                    zip_enumerate_mut!(
                         mut [lambda_out, s_lambda_out],
                         ref [lambda_jacobi = lambda_jacobi, lambda_nncg = lambda_nncg, grad = grad_lambda, s_prev = self.s_lambda, beta_ref = beta, cells = active_cells, p = self.p],
                         |i, l_out, s_l_out| {
@@ -850,7 +849,7 @@ fn compute_diagonal(
     boundaries: &[BoundaryType],
     time_increment: f64,
 ) {
-    for_each_mut!(
+    zip_enumerate_mut!(
         mut [active_cells],
         ref [boundaries = boundaries],
         |_id, cell| {
@@ -939,7 +938,7 @@ fn accumulate_extra_forces(
     extra_force: &mut [Vector3<f64>],
     extra_torque: &mut [Vector3<f64>],
 ) {
-    for_each_mut!(
+    zip_enumerate_mut!(
         mut [extra_force, extra_torque],
         ref [cells = active_cells, p = p, lambda = lambda, boundaries = boundaries, idx = body_cell_index],
         |body, force, torque| {
@@ -977,7 +976,7 @@ fn compute_trial_velocities(
     v_trial: &mut [Vector3<f64>],
     omega_trial: &mut [Vector3<f64>],
 ) {
-    for_each_mut!(
+    zip_enumerate_mut!(
         mut [v_trial, omega_trial],
         ref [boundary = boundaries, extra_force = extra_force, extra_torque = extra_torque, dt_ref = time_increment],
         |id, v, omega| {
@@ -1005,7 +1004,7 @@ fn predicted_volume_error(
     trial_angular_velocity: &[Vector3<f64>],
     v_err: &mut [f64],
 ) {
-    for_each_mut!(
+    zip_enumerate_mut!(
         mut [v_err],
         ref [cells = active_cells, v_trial = trial_velocity, omega_trial = trial_angular_velocity],
         |id, v_err| {
@@ -1028,7 +1027,7 @@ fn predicted_tangential_velocity(
     trial_angular_velocity: &[Vector3<f64>],
     v_tang: &mut [Vector3<f64>],
 ) {
-    for_each_mut!(
+    zip_enumerate_mut!(
         mut [v_tang],
         ref [cells = active_cells, v_trial = trial_velocity, omega_trial = trial_angular_velocity, boundaries = boundaries],
         |id, v_tang| {
@@ -1064,7 +1063,7 @@ fn projected_jacobi(
     friction_coefficient: f64,
 ) -> (Vec<f64>, Vec<Vector3<f64>>) {
     let mut n_active = vec![0u32; n_bodies];
-    for_each_mut!(
+    zip_enumerate_mut!(
         mut [n_active],
         ref [idx = body_cell_index, p = p, v_err = v_err],
         |body, n| {
@@ -2246,7 +2245,7 @@ mod neighbor_list {
             self.volumes.clear();
             self.indices.clear();
             self.offsets.clear();
-            for_each_mut!(
+            zip_enumerate_mut!(
                 mut [self.unflattened_indices, self.unflattened_positions, self.unflattened_velocities, self.unflattened_volumes],
                 ref [],
                 |_id, id_index, id_pos, id_vel, id_vol| {

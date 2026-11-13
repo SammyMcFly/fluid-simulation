@@ -1,7 +1,5 @@
 //! Acceleration module
-use crate::for_each_mut;
-use crate::iteration::for_each_collect_mut;
-use crate::neighbor_search::NeighborList;
+use crate::iteration::{flat_collect_mut, zip_enumerate_mut};
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::boundary_handling::ForceOntoBoundary;
@@ -17,7 +15,7 @@ use serde::Deserialize;
 
 /// reset acceleration, i. e. set it to 0.
 pub fn reset_acceleration(fluid: &mut Fluid) {
-    for_each_mut!(
+    zip_enumerate_mut!(
         mut [fluid.acceleration],
         ref [],
         |_id, id_acceleration| {
@@ -69,7 +67,7 @@ pub fn add_gravity_acceleration<B: BoundaryHandling>(
     let strength_of_gravity = 9.81;
     match mode {
         GravityMode::Uniform => {
-            for_each_mut!(
+            zip_enumerate_mut!(
                 mut [fluid.acceleration],
                 ref [],
                 |_id, id_acceleration| {
@@ -82,7 +80,7 @@ pub fn add_gravity_acceleration<B: BoundaryHandling>(
         }
         GravityMode::Radial { center } => {
             let gravitation_center = Point3::new(center[0], center[1], center[2]);
-            for_each_mut!(
+            zip_enumerate_mut!(
                 mut [fluid.acceleration],
                 ref [position = fluid.position],
                 |id, id_acceleration| {
@@ -108,7 +106,7 @@ pub fn add_viscosity_acceleration<K: KernelFn>(
     boundary: &mut impl BoundaryHandling,
     params: &SystemParameters,
 ) {
-    let forces_onto_boundary: Vec<ForceOntoBoundary> = for_each_collect_mut!(
+    let forces_onto_boundary: Vec<ForceOntoBoundary> = flat_collect_mut!(
         mut [fluid.acceleration],
         ref [
             pos_now = fluid.position,

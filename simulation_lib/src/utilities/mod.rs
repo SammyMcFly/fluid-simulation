@@ -3,7 +3,7 @@ pub mod discretization;
 pub mod sampling;
 pub mod triangle_mesh;
 
-use crate::iteration::for_each_sum;
+use crate::iteration::fold_reduce;
 
 use nalgebra::{Matrix3, Point3, UnitQuaternion, Vector3};
 use num_traits::Zero;
@@ -30,9 +30,11 @@ pub fn mean_fischer_burmeister(a: &[f64], b: &[f64]) -> f64 {
     } else {
         panic!("a and b do not have the same length");
     };
-    let sum = for_each_sum!(
+    let sum = fold_reduce!(
         ref [a, b],
         ref [],
+        init = 0.,
+        reduce = |a, b| a + b,
         |_i, a_i, b_i, sum| {
             sum += (*a_i + *b_i - (a_i.powi(2) + b_i.powi(2)).sqrt()).abs();
         }

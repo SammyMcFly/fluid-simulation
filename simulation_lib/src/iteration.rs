@@ -1,7 +1,7 @@
 //! iteration.rs
 
 #[cfg(not(feature = "parallel"))]
-macro_rules! for_each_mut {
+macro_rules! zip_enumerate_mut {
     // 1 mutable field
     (
         mut [$m1:expr],
@@ -58,7 +58,7 @@ macro_rules! for_each_mut {
 }
 
 #[cfg(feature = "parallel")]
-macro_rules! for_each_mut {
+macro_rules! zip_enumerate_mut {
     // 1 mutable field
     (
         mut [$m1:expr],
@@ -115,7 +115,7 @@ macro_rules! for_each_mut {
 }
 
 #[cfg(not(feature = "parallel"))]
-macro_rules! for_each_collect {
+macro_rules! flat_collect {
     // 1 ref field
     (
         ref [$r1:expr],
@@ -147,7 +147,7 @@ macro_rules! for_each_collect {
 }
 
 #[cfg(feature = "parallel")]
-macro_rules! for_each_collect {
+macro_rules! flat_collect {
     // 1 ref field
     (
         ref [$r1:expr],
@@ -189,7 +189,7 @@ macro_rules! for_each_collect {
 }
 
 #[cfg(not(feature = "parallel"))]
-macro_rules! for_each_collect_mut {
+macro_rules! flat_collect_mut {
     // 1 mutable field, mit lokalem Collector
     (
         mut [$m1:expr],
@@ -206,7 +206,7 @@ macro_rules! for_each_collect_mut {
 }
 
 #[cfg(feature = "parallel")]
-macro_rules! for_each_collect_mut {
+macro_rules! flat_collect_mut {
     // 1 mutable field, mit lokalem Collector (fold + reduce)
     (
         mut [$m1:expr],
@@ -228,15 +228,17 @@ macro_rules! for_each_collect_mut {
 }
 
 #[cfg(not(feature = "parallel"))]
-macro_rules! for_each_sum {
+macro_rules! fold_reduce {
     // 1 ref field
     (
         ref [$r1:expr],
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
+        init = $init:expr,
+        reduce = |$ra:ident, $rb:ident| $reduce:expr,
         |$id:ident, $a:ident, $local:ident| $body:expr
     ) => {{
         $(let $ref_name = &$ref_expr;)*
-        let mut $local = 0.;
+        let mut $local = $init;
         $r1.iter()
             .enumerate()
             .for_each(|($id, $a)| { $body });
@@ -247,10 +249,12 @@ macro_rules! for_each_sum {
     (
         ref [$r1:expr, $r2:expr],
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
+        init = $init:expr,
+        reduce = |$ra:ident, $rb:ident| $reduce:expr,
         |$id:ident, $a:ident, $b:ident, $local:ident| $body:expr
     ) => {{
         $(let $ref_name = &$ref_expr;)*
-        let mut $local = 0.;
+        let mut $local = $init;
         $r1.iter()
             .zip($r2.iter())
             .enumerate()
@@ -260,49 +264,49 @@ macro_rules! for_each_sum {
 }
 
 #[cfg(feature = "parallel")]
-macro_rules! for_each_sum {
+macro_rules! fold_reduce {
     // 1 ref field
     (
         ref [$r1:expr],
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
+        init = $init:expr,
+        reduce = |$ra:ident, $rb:ident| $reduce:expr,
         |$id:ident, $a:ident, $local:ident| $body:expr
     ) => {{
         $(let $ref_name = &$ref_expr;)*
         $r1.par_iter()
             .enumerate()
-            .fold(0., |mut $local, ($id, $a)| {
+            .fold(|| $init, |mut $local, ($id, $a)| {
                 $body;
                 $local
             })
-            .reduce(0., |a, b| {
-                a + b
-            })
+            .reduce(|| $init, |$ra, $rb| $reduce)
     }};
 
     // 2 ref fields
     (
         ref [$r1:expr, $r2:expr],
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
+        init = $init:expr,
+        reduce = |$ra:ident, $rb:ident| $reduce:expr,
         |$id:ident, $a:ident, $b:ident, $local:ident| $body:expr
     ) => {{
         $(let $ref_name = &$ref_expr;)*
         $r1.par_iter()
             .zip($r2.par_iter())
             .enumerate()
-            .fold(|| 0., |mut $local, ($id, ($a, $b))| {
+            .fold(|| $init, |mut $local, ($id, ($a, $b))| {
                 $body;
                 $local
             })
-            .reduce(|| 0., |a, b| {
-                a + b
-            })
+            .reduce(|| $init, |$ra, $rb| $reduce)
     }};
 }
 
-pub(crate) use for_each_collect;
-pub(crate) use for_each_collect_mut;
-pub(crate) use for_each_mut;
-pub(crate) use for_each_sum;
+pub(crate) use flat_collect;
+pub(crate) use flat_collect_mut;
+pub(crate) use fold_reduce;
+pub(crate) use zip_enumerate_mut;
 
 #[cfg(test)]
 mod tests {
@@ -314,7 +318,7 @@ mod tests {
     #[test]
     fn for_each_one_field_applies_body_to_every_element() {
         let mut values = vec![1, 2, 3, 4];
-        for_each_mut!(
+        zip_enumerate_mut!(
             mut [values],
             ref [],
             |_id, v| {
@@ -328,7 +332,7 @@ mod tests {
     fn for_each_one_field_provides_correct_index_per_element() {
         let mut values = vec![10, 20, 30];
         let mut ids_seen = vec![0usize; values.len()];
-        for_each_mut!(
+        zip_enumerate_mut!(
             mut [values, ids_seen],
             ref [],
             |id, _v, id_slot| {
@@ -341,7 +345,7 @@ mod tests {
     #[test]
     fn for_each_on_empty_slice_is_a_noop() {
         let mut values: Vec<i32> = Vec::new();
-        for_each_mut!(
+        zip_enumerate_mut!(
             mut [values],
             ref [],
             |_id, v| {
@@ -357,7 +361,7 @@ mod tests {
     fn for_each_single_ref_binding_is_accessible_in_body() {
         let mut output = vec![0; 3];
         let multiplier = vec![10, 20, 30];
-        for_each_mut!(
+        zip_enumerate_mut!(
             mut [output],
             ref [mult = multiplier],
             |id, out| {
@@ -372,7 +376,7 @@ mod tests {
         let mut output = vec![0; 3];
         let a = vec![1, 2, 3];
         let b = vec![10, 20, 30];
-        for_each_mut!(
+        zip_enumerate_mut!(
             mut [output],
             ref [a = a, b = b],
             |id, out| {
@@ -388,7 +392,7 @@ mod tests {
     fn for_each_two_fields_updates_both_in_lockstep() {
         let mut a = vec![1, 2, 3];
         let mut b = vec![10, 20, 30];
-        for_each_mut!(
+        zip_enumerate_mut!(
             mut [a, b],
             ref [],
             |_id, x, y| {
@@ -405,7 +409,7 @@ mod tests {
         let mut a = vec![1, 2, 3];
         let mut b = vec![10, 20, 30];
         let mut c = vec![100, 200, 300];
-        for_each_mut!(
+        zip_enumerate_mut!(
             mut [a, b, c],
             ref [],
             |_id, x, y, z| {
@@ -425,7 +429,7 @@ mod tests {
         let mut b = vec![10, 20];
         let mut c = vec![100, 200];
         let mut d = vec![1000, 2000];
-        for_each_mut!(
+        zip_enumerate_mut!(
             mut [a, b, c, d],
             ref [],
             |_id, w, x, y, z| {
@@ -449,7 +453,7 @@ mod tests {
         // production call sites always pass equal-length slices.
         let mut a = vec![1, 2, 3, 4];
         let mut b = vec![10, 20]; // shorter
-        for_each_mut!(
+        zip_enumerate_mut!(
             mut [a, b],
             ref [],
             |_id, x, y| {
@@ -466,7 +470,7 @@ mod tests {
     #[test]
     fn for_each_collect_gathers_pushed_values() {
         let values = vec![1, 2, 3, 4, 5];
-        let mut result = for_each_collect!(
+        let mut result = flat_collect!(
             ref [values],
             ref [],
             |_id, v, local| {
@@ -484,7 +488,7 @@ mod tests {
     #[test]
     fn for_each_collect_visits_every_element_exactly_once_with_correct_id() {
         let values = vec![100, 200, 300, 400];
-        let mut ids = for_each_collect!(
+        let mut ids = flat_collect!(
             ref [values],
             ref [],
             |id, _v, local| {
@@ -498,7 +502,7 @@ mod tests {
     #[test]
     fn for_each_collect_on_empty_slice_yields_empty_vec() {
         let values: Vec<i32> = Vec::new();
-        let result = for_each_collect!(
+        let result = flat_collect!(
             ref [values],
             ref [],
             |_id, v, local| {
@@ -511,7 +515,7 @@ mod tests {
     #[test]
     fn for_each_collect_can_push_multiple_items_per_element() {
         let values = vec![1, 2, 3];
-        let mut result = for_each_collect!(
+        let mut result = flat_collect!(
             ref [values],
             ref [],
             |_id, v, local| {
@@ -528,7 +532,7 @@ mod tests {
     #[test]
     fn for_each_collect_mut_gathers_pushed_values() {
         let mut values = vec![1, 2, 3, 4, 5];
-        let mut result = for_each_collect_mut!(
+        let mut result = flat_collect_mut!(
             mut [values],
             ref [],
             |_id, v, local| {
@@ -546,7 +550,7 @@ mod tests {
     #[test]
     fn for_each_collect_mut_can_also_mutate_the_iterated_field() {
         let mut values = vec![1, 2, 3];
-        let mut doubled_evens = for_each_collect_mut!(
+        let mut doubled_evens = flat_collect_mut!(
             mut [values],
             ref [],
             |_id, v, local| {
@@ -565,7 +569,7 @@ mod tests {
     fn for_each_collect_mut_ref_binding_is_accessible_in_body() {
         let mut values = vec![0, 1, 2, 3];
         let threshold = 2usize;
-        let mut ids_above_threshold = for_each_collect_mut!(
+        let mut ids_above_threshold = flat_collect_mut!(
             mut [values],
             ref [t = threshold],
             |id, v, local| {
@@ -583,7 +587,7 @@ mod tests {
     #[test]
     fn for_each_collect_mut_visits_every_element_exactly_once_with_correct_id() {
         let mut values = vec![100, 200, 300, 400];
-        let mut ids = for_each_collect_mut!(
+        let mut ids = flat_collect_mut!(
             mut [values],
             ref [],
             |id, _v, local| {
@@ -597,7 +601,7 @@ mod tests {
     #[test]
     fn for_each_collect_mut_on_empty_slice_yields_empty_vec() {
         let mut values: Vec<i32> = Vec::new();
-        let result = for_each_collect_mut!(
+        let result = flat_collect_mut!(
             mut [values],
             ref [],
             |_id, v, local| {
@@ -610,7 +614,7 @@ mod tests {
     #[test]
     fn for_each_collect_mut_can_push_multiple_items_per_element() {
         let mut values = vec![1, 2, 3];
-        let mut result = for_each_collect_mut!(
+        let mut result = flat_collect_mut!(
             mut [values],
             ref [],
             |_id, v, local| {

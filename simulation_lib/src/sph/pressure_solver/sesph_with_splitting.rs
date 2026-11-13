@@ -1,5 +1,5 @@
 //! State equation SPH (SESPH) or weakly compressible SPH (WCSPH) pressure solver
-use crate::for_each_mut;
+use crate::iteration::zip_enumerate_mut;
 use crate::neighbor_search::NeighborList;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
@@ -43,7 +43,7 @@ impl PressureSolver for SESPHwSplitting {
         self.calc_predicted_density::<K>(fluid, boundary, params);
         // compute pressure
         {
-            for_each_mut!(
+            zip_enumerate_mut!(
                 mut [fluid.pressure],
                 ref [
                     density_pred = self.density_pred,
@@ -83,7 +83,7 @@ impl SESPHwSplitting {
         boundary: &impl BoundaryHandling,
         params: &SystemParameters,
     ) {
-        for_each_mut!(
+        zip_enumerate_mut!(
             mut [self.density_pred],
             ref [
                 pos_now = fluid.position,

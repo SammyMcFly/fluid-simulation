@@ -1,14 +1,16 @@
 //! Module provides the necessary entities for an efficient
 //! neighbor search implementation
+
+pub mod spatial_hashing;
+
+pub use spatial_hashing::SpatialHashing;
+
+use crate::iteration::zip_enumerate_mut;
+
 use nalgebra::Point3;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use serde::Deserialize;
-
-use crate::for_each_mut;
-pub mod spatial_hashing;
-
-pub use spatial_hashing::SpatialHashing;
 
 #[derive(Debug, Deserialize)]
 pub enum NeighborSearchVariant {
@@ -107,7 +109,7 @@ mod neighbor_list {
         fn clear(&mut self) {
             self.indices.clear();
             self.offsets.clear();
-            for_each_mut!(
+            zip_enumerate_mut!(
                 mut [self.unflattened_indices],
                 ref [],
                 |_id, id_neighbors| {

@@ -9,8 +9,7 @@ pub use iisph_optimized_source_term::IISPHwOST;
 pub use sesph::SESPH;
 pub use sesph_with_splitting::SESPHwSplitting;
 
-use crate::for_each_mut;
-use crate::iteration::for_each_collect_mut;
+use crate::iteration::{flat_collect_mut, zip_enumerate_mut};
 use crate::neighbor_search::NeighborList;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
@@ -87,7 +86,7 @@ pub struct SolverMeasurementInfo {
 
 /// calculate and set predicted velocity due to currently set acceleration
 fn set_pred_vel_by_applying_acc(fluid: &mut Fluid, params: &SystemParameters, to_pred_vel: bool) {
-    for_each_mut!(
+    zip_enumerate_mut!(
         mut [fluid.solver_velocity_slots[0]],
         ref [
             vel_now = fluid.velocity,
@@ -137,7 +136,7 @@ fn add_pressure_acceleration<K: KernelFn>(
         &fluid.position
     };
     // compute pressure acceleration
-    let forces_onto_boundary: Vec<ForceOntoBoundary> = for_each_collect_mut!(
+    let forces_onto_boundary: Vec<ForceOntoBoundary> = flat_collect_mut!(
         mut [target],
         ref [
             pos = pos_source,
