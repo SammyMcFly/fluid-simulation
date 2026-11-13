@@ -1057,18 +1057,18 @@ fn predicted_tangential_velocity(
         mut [v_tang],
         ref [cells = active_cells, v_trial = trial_velocity, omega_trial = trial_angular_velocity, boundaries = boundaries],
         |id, v_tang| {
-            let com_a = boundaries[cells[id].body_a].motion().map(|m| m.center_of_mass());
-            let com_b = boundaries[cells[id].body_b].motion().map(|m| m.center_of_mass());
-            *v_tang = if let Some(com_a) = com_a
-                && let Some(com_b) = com_b {
-                let v_rel = v_trial[cells[id].body_a]
-                    + omega_trial[cells[id].body_a].cross(&(cells[id].volume_center - com_a))
-                    - v_trial[cells[id].body_b]
-                    - omega_trial[cells[id].body_b].cross(&(cells[id].volume_center - com_b));
-                cells[id].tangential_projection * v_rel
-            } else {
-                Vector3::zeros()
+            let cell = &cells[id];
+            let point_velocity = |body: usize| -> Vector3<f64> {
+                match boundaries[body].motion() {
+                    Some(m) => {
+                        v_trial[body]
+                            + omega_trial[body].cross(&(cell.volume_center - m.center_of_mass()))
+                    }
+                    None => Vector3::zeros(),
+                }
             };
+            *v_tang = cell.tangential_projection
+                * (point_velocity(cell.body_a) - point_velocity(cell.body_b));
         }
     );
 }
