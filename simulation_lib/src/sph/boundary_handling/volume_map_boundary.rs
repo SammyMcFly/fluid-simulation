@@ -929,30 +929,26 @@ fn compute_diagonal(
             let mut x_c_times_v_c = Point3::origin();
             let mut f_a = Vector3::zeros();
             let mut tau_a_u = Vector3::zeros();
-            let mut f_b = Vector3::zeros();
             let mut tau_b_u = Vector3::zeros();
 
             for qp in &cell.quad_points {
                 let w_g = qp.weight * qp.s_a * qp.s_b;
                 x_c_times_v_c += w_g * qp.pos.coords;
 
-                let w_a = qp.weight * qp.s_prime_a * qp.s_b;
-                f_a += w_a * qp.grad_phi_a_world;
+                let d_g = 0.5 * qp.weight * (qp.s_prime_a * qp.s_b * qp.grad_phi_a_world - qp.s_prime_b * qp.s_a * qp.grad_phi_b_world);
+                f_a += d_g;
                 if let Some(c) = com_a {
-                    tau_a_u += w_a * (qp.pos - c).cross(&qp.grad_phi_a_world);
+                    tau_a_u += (qp.pos - c).cross(&d_g);
                 }
-
-                let w_b = qp.weight * qp.s_prime_b * qp.s_a;
-                f_b += w_b * qp.grad_phi_b_world;
                 if let Some(c) = com_b {
-                    tau_b_u += w_b * (qp.pos - c).cross(&qp.grad_phi_b_world);
+                    tau_b_u -= (qp.pos - c).cross(&d_g);
                 }
             }
 
             cell.volume_center = x_c_times_v_c / cell.volume;
             cell.f_a = f_a;
             cell.tau_a_u = tau_a_u;
-            cell.f_b = f_b;
+            cell.f_b = - f_a;
             cell.tau_b_u = tau_b_u;
             let normal_a = cell.f_a / cell.f_a.norm().max(1e-15);
             cell.tangential_projection = Matrix3::identity() - normal_a.outer(&normal_a);
@@ -965,7 +961,7 @@ fn compute_diagonal(
                 .unwrap_or(0.0);
             let term_b = boundaries[cell.body_b]
                 .motion()
-                .map(|m| f_b.dot(&f_b) / m.mass() + tau_b_u.dot(&(m.inv_inertia_world() * tau_b_u)))
+                .map(|m| f_a.dot(&f_a) / m.mass() + tau_b_u.dot(&(m.inv_inertia_world() * tau_b_u)))
                 .unwrap_or(0.0);
 
             cell.a_cc_pressure = time_increment * time_increment * (term_a + term_b);
