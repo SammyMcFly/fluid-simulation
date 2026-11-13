@@ -721,7 +721,7 @@ struct ContactCell {
     /// `V_c(t)`, computed once at generation time.
     volume: f64,
     // Calculated once per timestep by `compute_diagonal`:
-    center: Point3<f64>,
+    volume_center: Point3<f64>,
     f_a: Vector3<f64>,
     tau_a_u: Vector3<f64>,
     f_b: Vector3<f64>,
@@ -804,7 +804,7 @@ fn build_contact_cell(
         body_b,
         quad_points,
         volume: v_c,
-        center: Point3::origin(),
+        volume_center: Point3::origin(),
         f_a: Vector3::zeros(),
         tau_a_u: Vector3::zeros(),
         f_b: Vector3::zeros(),
@@ -905,7 +905,7 @@ fn compute_diagonal(
                 }
             }
 
-            cell.center = x_c_times_v_c / cell.volume;
+            cell.volume_center = x_c_times_v_c / cell.volume;
             cell.f_a = f_a;
             cell.tau_a_u = tau_a_u;
             cell.f_b = f_b;
@@ -931,18 +931,18 @@ fn compute_diagonal(
                 .motion()
                 .map(|m| {
                     Matrix3::identity() / m.mass()
-                        - (cell.center - m.center_of_mass()).cross_matrix()
+                        - (cell.volume_center - m.center_of_mass()).cross_matrix()
                             * m.inv_inertia_world()
-                            * (cell.center - m.center_of_mass()).cross_matrix()
+                            * (cell.volume_center - m.center_of_mass()).cross_matrix()
                 })
                 .unwrap_or(Matrix3::zeros());
             let term_b = boundaries[cell.body_b]
                 .motion()
                 .map(|m| {
                     Matrix3::identity() / m.mass()
-                        - (cell.center - m.center_of_mass()).cross_matrix()
+                        - (cell.volume_center - m.center_of_mass()).cross_matrix()
                             * m.inv_inertia_world()
-                            * (cell.center - m.center_of_mass()).cross_matrix()
+                            * (cell.volume_center - m.center_of_mass()).cross_matrix()
                 })
                 .unwrap_or(Matrix3::zeros());
 
@@ -979,12 +979,12 @@ fn accumulate_extra_forces(
                 if is_a {
                     f += p_c * c.f_a + lambda_c;
                     if let Some(com_a) = com_a {
-                        t += p_c * c.tau_a_u + (c.center - com_a).cross(&lambda_c);
+                        t += p_c * c.tau_a_u + (c.volume_center - com_a).cross(&lambda_c);
                     }
                 } else {
                     f += p_c * c.f_b - lambda_c;
                     if let Some(com_b) = com_b {
-                        t += p_c * c.tau_b_u - (c.center - com_b).cross(&lambda_c);
+                        t += p_c * c.tau_b_u - (c.volume_center - com_b).cross(&lambda_c);
                     }
                 }
             }
@@ -1062,9 +1062,9 @@ fn predicted_tangential_velocity(
             *v_tang = if let Some(com_a) = com_a
                 && let Some(com_b) = com_b {
                 let v_rel = v_trial[cells[id].body_a]
-                    + omega_trial[cells[id].body_a].cross(&(cells[id].center - com_a))
+                    + omega_trial[cells[id].body_a].cross(&(cells[id].volume_center - com_a))
                     - v_trial[cells[id].body_b]
-                    - omega_trial[cells[id].body_b].cross(&(cells[id].center - com_b));
+                    - omega_trial[cells[id].body_b].cross(&(cells[id].volume_center - com_b));
                 cells[id].tangential_projection * v_rel
             } else {
                 Vector3::zeros()
