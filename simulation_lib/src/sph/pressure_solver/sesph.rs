@@ -40,13 +40,14 @@ impl PressureSolver for SESPH {
                 mut [fluid.pressure],
                 ref [
                     volume = fluid.volume,
+                    rest_volume = fluid.rest_volume,
                 ],
                 |id, id_pressure| {
                     // select density
                     let id_volume = volume[id];
                     // calc pressure with state equation
                     *id_pressure = self.stiffness
-                        * f64::max(params.rest_volume / id_volume - 1., 0.);
+                        * f64::max(rest_volume[id] / id_volume - 1., 0.);
                     // #[cfg(feature = "logging")]
                     // tracing::debug!("pressure: {}", pressure);
                 }

@@ -16,6 +16,7 @@ pub fn get_volume<K: KernelFn>(
     position_eval: &Vec<Point3<f64>>,
     neighboring_samples: &NeighborList,
     sample_positions: &Vec<Point3<f64>>,
+    rest_volume: &Vec<f64>,
     boundary: &impl BoundaryHandling,
     params: &SystemParameters,
 ) {
@@ -25,6 +26,7 @@ pub fn get_volume<K: KernelFn>(
             position_eval = position_eval,
             neighbors = neighboring_samples,
             sample_positions = sample_positions,
+            rest_volume = rest_volume,
             boundary = boundary,
         ],
         |id, id_volume| {
@@ -35,7 +37,7 @@ pub fn get_volume<K: KernelFn>(
                     &sample_positions[neighbor],
                     &position_eval[id],
                 );
-                accu += params.rest_volume
+                accu += rest_volume[neighbor]
                     * K::kernel_function(
                         &r_vec,
                         params.kernel_support_radius,
@@ -55,7 +57,7 @@ pub fn get_volume<K: KernelFn>(
                         );
                 }
             }
-            *id_volume = params.rest_volume / accu;
+            *id_volume = rest_volume[id] / accu;
         }
     );
 }
@@ -177,6 +179,7 @@ pub fn get_density_error<K: KernelFn>(
     neighboring_samples: &NeighborList,
     sample_positions: &Vec<Point3<f64>>,
     sample_volumes: &Vec<f64>,
+    rest_volume: &Vec<f64>,
     // boundary: &impl BoundaryHandling,
     params: &SystemParameters,
 ) {
@@ -198,8 +201,8 @@ pub fn get_density_error<K: KernelFn>(
                     &position_eval[id],
                     &sample_positions[neighbor],
                 );
-                let err = if sample_volumes[neighbor] < params.rest_volume {
-                    params.rest_volume / sample_volumes[neighbor] - 1.
+                let err = if sample_volumes[neighbor] < rest_volume[neighbor] {
+                    rest_volume[neighbor] / sample_volumes[neighbor] - 1.
                 } else {
                     continue;
                 };
@@ -446,6 +449,7 @@ mod tests {
             Point3::new(0.3, 0.0, 0.0),
             Point3::new(0.0, 0.3, 0.0),
         ];
+        let rest_volumes = vec![dx.powi(3), dx.powi(3), dx.powi(3)];
         let neighbor_list = build_neighbor_list(&positions, &positions, h);
 
         let mut volume = vec![0.0; positions.len()];
@@ -454,6 +458,7 @@ mod tests {
             &positions,
             &neighbor_list,
             &positions,
+            &rest_volumes,
             &boundary,
             &params,
         );
@@ -462,9 +467,9 @@ mod tests {
             let accu: f64 = neighbor_list
                 .get_neighbors(id)
                 .iter()
-                .map(|&j| params.rest_volume * kernel_weight(&positions[j], &positions[id], h))
+                .map(|&j| rest_volumes[j] * kernel_weight(&positions[j], &positions[id], h))
                 .sum();
-            let expected = params.rest_volume / accu;
+            let expected = rest_volumes[0] / accu;
             assert!(
                 (volume[id] - expected).abs() < 1e-9,
                 "id={id}: expected {expected}, got {}",
@@ -487,6 +492,7 @@ mod tests {
 
         let eval_positions = vec![Point3::new(0.0, 0.0, 0.0)];
         let sample_positions = vec![Point3::new(1000.0, 1000.0, 1000.0)];
+        let rest_volumes = vec![dx.powi(3)];
         let neighbor_list = build_neighbor_list(&eval_positions, &sample_positions, h);
         assert!(neighbor_list.get_neighbors(0).is_empty());
 
@@ -496,6 +502,7 @@ mod tests {
             &eval_positions,
             &neighbor_list,
             &sample_positions,
+            &rest_volumes,
             &boundary,
             &params,
         );
@@ -516,6 +523,7 @@ mod tests {
         let sample_positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.3, 0.0, 0.0)];
         let eval_positions = vec![Point3::new(0.15, 0.0, 0.0)];
 
+        let rest_volumes = vec![dx.powi(3), dx.powi(3)];
         let neighbor_list = build_neighbor_list(&eval_positions, &sample_positions, h);
         assert!(!neighbor_list.get_neighbors(0).is_empty());
 
@@ -525,6 +533,7 @@ mod tests {
             &eval_positions,
             &neighbor_list,
             &sample_positions,
+            &rest_volumes,
             &boundary,
             &params,
         );
@@ -532,11 +541,9 @@ mod tests {
         let accu: f64 = neighbor_list
             .get_neighbors(0)
             .iter()
-            .map(|&j| {
-                params.rest_volume * kernel_weight(&sample_positions[j], &eval_positions[0], h)
-            })
+            .map(|&j| rest_volumes[j] * kernel_weight(&sample_positions[j], &eval_positions[0], h))
             .sum();
-        assert!((volume[0] - params.rest_volume / accu).abs() < 1e-9);
+        assert!((volume[0] - rest_volumes[0] / accu).abs() < 1e-9);
     }
 
     #[test]
@@ -544,6 +551,7 @@ mod tests {
         let params = make_params(1.0, 0.3);
         let boundary = empty_boundary();
         let positions: Vec<Point3<f64>> = Vec::new();
+        let rest_volumes = Vec::new();
         let neighbor_list = build_neighbor_list(&positions, &positions, 1.0);
         let mut volume: Vec<f64> = Vec::new();
 
@@ -552,6 +560,7 @@ mod tests {
             &positions,
             &neighbor_list,
             &positions,
+            &rest_volumes,
             &boundary,
             &params,
         );
@@ -610,6 +619,7 @@ mod tests {
 
         let positions = cubic_lattice(h, dx);
         let eval_positions = vec![Point3::origin()];
+        let rest_volumes = vec![dx.powi(3)];
         let neighbor_list = build_neighbor_list(&eval_positions, &positions, h);
 
         let mut volume = vec![0.0];
@@ -618,6 +628,7 @@ mod tests {
             &eval_positions,
             &neighbor_list,
             &positions,
+            &rest_volumes,
             &boundary,
             &params,
         );
@@ -682,8 +693,9 @@ mod tests {
     #[test]
     fn get_density_error_ignores_neighbors_at_or_above_rest_volume() {
         let h = 1.0;
-        let params = make_params(h, 0.3);
-        let rest_volume = params.rest_volume;
+        let dx = 0.3;
+        let params = make_params(h, dx);
+        let rest_volume = dx.powi(3);
 
         let positions = vec![
             Point3::new(0.0, 0.0, 0.0),
@@ -691,6 +703,7 @@ mod tests {
             Point3::new(0.0, 0.2, 0.0),
         ];
         let volumes = vec![rest_volume, rest_volume * 1.5, rest_volume * 0.5];
+        let rest_volumes = vec![dx.powi(3), dx.powi(3), dx.powi(3)];
         let neighbor_list = build_neighbor_list(&positions, &positions, h);
 
         let mut density_err = vec![0.0; positions.len()];
@@ -700,6 +713,7 @@ mod tests {
             &neighbor_list,
             &positions,
             &volumes,
+            &rest_volumes,
             &params,
         );
 

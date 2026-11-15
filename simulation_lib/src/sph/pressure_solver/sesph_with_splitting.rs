@@ -48,13 +48,14 @@ impl PressureSolver for SESPHwSplitting {
                 ref [
                     density_pred = self.density_pred,
                     mass = fluid.mass,
+                    rest_volume = fluid.rest_volume,
                 ],
                 |id, id_pressure| {
                     // select density
                     let id_volume = mass[id] / density_pred[id];
                     // calc pressure with state equation
                     *id_pressure = self.stiffness
-                        * f64::max(params.rest_volume / id_volume - 1., 0.);
+                        * f64::max(rest_volume[id] / id_volume - 1., 0.);
                     // #[cfg(feature = "logging")]
                     // tracing::debug!("pressure: {}", pressure);
                 }
@@ -89,6 +90,7 @@ impl SESPHwSplitting {
                 pos_now = fluid.position,
                 vel_pred = fluid.solver_velocity_slots[0],
                 mass = fluid.mass,
+                rest_volume = fluid.rest_volume,
                 neighbors = fluid.neighbor_list,
                 boundary = boundary,
             ],
@@ -120,7 +122,7 @@ impl SESPHwSplitting {
                             &pos_now[id],
                         );
                         accu += b.volume(boundary_neighbor)
-                            * mass[id]/params.rest_volume
+                            * mass[id]/rest_volume[id]
                             * K::kernel_function(
                                 &r_vec,
                                 params.kernel_support_radius,
@@ -496,7 +498,7 @@ mod tests {
 
         let r_vec = vector(&boundary_pos, &fluid.position[0]);
         let expected = boundary_vol
-            * (fluid.mass[0] / params.rest_volume)
+            * (fluid.mass[0] / fluid.rest_volume[0])
             * CubicBSpline3D::kernel_function(&r_vec, h)
             + dt * fluid.solver_velocity_slots[0][0]
                 .dot(&CubicBSpline3D::kernel_gradient(&r_vec, h));
@@ -578,9 +580,10 @@ mod tests {
         let expected_pressures: Vec<f64> = expected_density_pred
             .iter()
             .zip(&fluid.mass)
-            .map(|(&rho, &m)| {
+            .zip(&fluid.rest_volume)
+            .map(|((&rho, &m), rv)| {
                 let volume = m / rho;
-                stiffness * f64::max(params.rest_volume / volume - 1.0, 0.0)
+                stiffness * f64::max(*rv / volume - 1.0, 0.0)
             })
             .collect();
 

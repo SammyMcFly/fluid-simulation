@@ -1,4 +1,4 @@
-//! Implicit imcompressible SPH (SESPH) pressure self
+//! Implicit imcompressible SPH (IISPH) pressure solver
 use crate::iteration::zip_enumerate_mut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
@@ -59,6 +59,9 @@ impl PressureSolver for IISPH {
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
+        if fluid.is_empty() {
+            return;
+        }
         self.resize_scratch(fluid.len());
 
         // solve pressure equation system
@@ -175,11 +178,12 @@ impl IISPH {
                 pos_pred = fluid.solver_position_slots[0],
                 vel_pred = fluid.solver_velocity_slots[0],
                 volume = fluid.volume,
+                rest_volume = fluid.rest_volume,
                 neighbors = fluid.neighbor_list,
                 boundary = boundary
             ],
             |id, id_s_f| {
-                let mut accu = 1. - params.rest_volume / volume[id];
+                let mut accu = 1. - rest_volume[id] / volume[id];
                 for &neighbor in neighbors.get_neighbors(id) {
                     // select positions
                     let particle_pos = if with_pred_positions {
@@ -355,8 +359,8 @@ impl IISPH {
                 if a_ff[id] > 0. {
                     tracing::error!("id_a_ff: {}", a_ff[id]);
                 }
-                // assert!(a_ff[id] <= 0., "a_ff: {}", a_ff[id]);
-                debug_assert!(a_ff[id] <= 0., "a_ff: {}", a_ff[id]);
+                assert!(a_ff[id] <= 0., "a_ff: {}", a_ff[id]);
+                // debug_assert!(a_ff[id] <= 0., "a_ff: {}", a_ff[id]);
             }
         );
     }
@@ -698,13 +702,14 @@ mod tests {
     fn set_source_term_vde_matches_manual_formula_with_boundary() {
         let h = 1.0;
         let dt = 0.05;
-        let params = make_system_params(dt, h, 0.3, 0.0);
+        let dx = 0.3;
+        let params = make_system_params(dt, h, dx, 0.0);
         let mut solver = make_solver(0.01, 0.5, 1e-9);
         solver.resize_scratch(1);
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
         for v in fluid.volume.iter_mut() {
-            *v = params.rest_volume;
+            *v = dx.powi(3);
         }
         fluid.position[0] = Point3::origin();
         fluid.solver_velocity_slots[0][0] = Vector3::new(1.0, 0.0, 0.0);
@@ -764,16 +769,17 @@ mod tests {
     fn set_source_term_vp_includes_the_volume_deviation_term() {
         let h = 1.0;
         let dt = 0.05;
-        let params = make_system_params(dt, h, 0.3, 0.0);
+        let dx = 0.3;
+        let params = make_system_params(dt, h, dx, 0.0);
         let mut solver = make_solver(0.01, 0.5, 1e-9);
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
         for v in fluid.volume.iter_mut() {
-            *v = params.rest_volume;
+            *v = dx.powi(3);
         }
         fluid.position[0] = Point3::origin();
         fluid.solver_velocity_slots[0][0] = Vector3::zeros();
-        fluid.volume[0] = params.rest_volume * 0.5; // compressed
+        fluid.volume[0] = dx.powi(3) * 0.5; // compressed
         solver.resize_scratch(fluid.len());
 
         let neighbor_list = NeighborList::new(fluid.len());
@@ -783,7 +789,7 @@ mod tests {
 
         // No neighbors and zero vel_pred -> only the `1 - rest_volume/volume`
         // term remains.
-        let expected = 1.0 - params.rest_volume / fluid.volume[0];
+        let expected = 1.0 - dx.powi(3) / fluid.volume[0];
         assert!((solver.s_f[0] - expected).abs() < 1e-9);
     }
 
@@ -791,7 +797,8 @@ mod tests {
     fn set_source_term_vp_with_pred_positions_uses_position_pred() {
         let h = 1.0;
         let dt = 0.05;
-        let params = make_system_params(dt, h, 0.3, 0.0);
+        let dx = 0.3;
+        let params = make_system_params(dt, h, dx, 0.0);
         let mut solver = make_solver(0.01, 0.5, 1e-9);
 
         let mut fluid = with_solver_slots(fluid_with_at_least(2));
@@ -802,8 +809,8 @@ mod tests {
         fluid.solver_position_slots[0][1] = Point3::new(0.3, 0.0, 0.0);
         fluid.solver_velocity_slots[0][0] = Vector3::new(1.0, 0.0, 0.0);
         fluid.solver_velocity_slots[0][1] = Vector3::new(0.0, 0.0, 0.0);
-        fluid.volume[0] = params.rest_volume;
-        fluid.volume[1] = params.rest_volume;
+        fluid.volume[0] = dx.powi(3);
+        fluid.volume[1] = dx.powi(3);
         solver.resize_scratch(fluid.len());
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.solver_position_slots[0], h);
@@ -824,15 +831,16 @@ mod tests {
     fn set_diagonal_element_is_zero_for_an_isolated_particle() {
         let h = 1.0;
         let dt = 0.05;
-        let params = make_system_params(dt, h, 0.3, 0.0);
+        let dx = 0.3;
+        let params = make_system_params(dt, h, dx, 0.0);
         let mut solver = make_solver(0.01, 0.5, 1e-9);
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
         for v in fluid.volume.iter_mut() {
-            *v = params.rest_volume;
+            *v = dx.powi(3);
         }
         fluid.position[0] = Point3::origin();
-        fluid.volume[0] = params.rest_volume;
+        fluid.volume[0] = dx.powi(3);
         fluid.mass[0] = 0.5;
         solver.resize_scratch(fluid.len());
 
@@ -850,16 +858,17 @@ mod tests {
 
         let h = 1.0;
         let dt = 0.05;
+        let dx = 0.3;
         let weighting = 0.5;
-        let params = make_system_params(dt, h, 0.3, weighting);
+        let params = make_system_params(dt, h, dx, weighting);
         let mut solver = make_solver(0.01, 0.5, 1e-9);
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
         for v in fluid.volume.iter_mut() {
-            *v = params.rest_volume;
+            *v = dx.powi(3);
         }
         fluid.position[0] = Point3::origin();
-        fluid.volume[0] = params.rest_volume;
+        fluid.volume[0] = dx.powi(3);
         fluid.mass[0] = 0.5;
         solver.resize_scratch(fluid.len());
 

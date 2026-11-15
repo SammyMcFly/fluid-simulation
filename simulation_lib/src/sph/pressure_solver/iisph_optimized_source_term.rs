@@ -509,12 +509,13 @@ mod tests {
     fn solve_and_add_acceleration_on_an_isolated_particle_matches_the_exact_hand_derivation() {
         let h = 1.0;
         let dt = 0.05;
-        let params = make_system_params(dt, h, 0.3, 0.0);
+        let dx = 0.3;
+        let params = make_system_params(dt, h, dx, 0.0);
         let mut solver = IISPHwOST::new(&make_solver_params(0.01, 0.5, 1e-9));
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
         for v in fluid.volume.iter_mut() {
-            *v = params.rest_volume;
+            *v = dx.powi(3);
         }
         let pos0 = Point3::new(1.0, 2.0, 3.0);
         let vel0 = Vector3::new(0.5, 0.0, 0.0);
@@ -570,12 +571,13 @@ mod tests {
         // TWO separate reaction-force registrations, not one.
         let h = 1.0;
         let weighting = 1.0;
-        let params = make_system_params(0.05, h, 0.3, weighting);
+        let dx = 0.3;
+        let params = make_system_params(0.05, h, dx, weighting);
         let mut solver = IISPHwOST::new(&make_solver_params(0.01, 0.5, 1e-9));
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
         for v in fluid.volume.iter_mut() {
-            *v = params.rest_volume;
+            *v = dx.powi(3);
         }
         fluid.position[0] = Point3::origin();
         fluid.velocity[0] = Vector3::zeros();
@@ -616,12 +618,13 @@ mod tests {
     fn solve_and_add_acceleration_registers_no_reaction_force_for_static_boundaries() {
         let h = 1.0;
         let weighting = 1.0;
-        let params = make_system_params(0.05, h, 0.3, weighting);
+        let dx = 0.3;
+        let params = make_system_params(0.05, h, dx, weighting);
         let mut solver = IISPHwOST::new(&make_solver_params(0.01, 0.5, 1e-9));
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
         for v in fluid.volume.iter_mut() {
-            *v = params.rest_volume;
+            *v = dx.powi(3);
         }
         fluid.position[0] = Point3::origin();
         fluid.velocity[0] = Vector3::zeros();

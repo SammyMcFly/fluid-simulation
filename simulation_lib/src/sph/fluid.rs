@@ -35,6 +35,8 @@ pub struct Fluid {
     pub acceleration: Vec<Vector3<f64>>,
     pub mass: Vec<f64>,
     /// volume (necessary for sph fluid)
+    pub rest_volume: Vec<f64>,
+    /// volume (necessary for sph fluid)
     pub volume: Vec<f64>,
     pub pressure: Vec<f64>,
     /// Scratch position slots owned by the active [IntegrationScheme].
@@ -88,7 +90,8 @@ impl Fluid {
         rest_density_grid_spacing: f64,
     ) {
         let position = sample_volume_shifted(fluid, rest_density_grid_spacing);
-        let mass = rest_density * rest_density_grid_spacing.powi(3);
+        let rest_volume = rest_density_grid_spacing.powi(3);
+        let mass = rest_density * rest_volume;
         let len = position.len();
         let fluid = Self {
             num_active: len,
@@ -98,6 +101,7 @@ impl Fluid {
             velocity: vec![Vector3::zeros(); len],
             acceleration: vec![Vector3::zeros(); len],
             mass: vec![mass; len],
+            rest_volume: vec![rest_volume; len],
             volume: vec![0.; len],
             pressure: vec![0.; len],
             integrator_position_slots: Vec::new(),
@@ -134,15 +138,14 @@ impl Fluid {
     }
 
     fn extend(&mut self, other: Self) {
-        let new_len = self.len() + other.len();
         assert_eq!(self.num_active, self.total_len());
         self.num_active += other.num_active;
-        self.neighbor_list = NeighborList::new(new_len);
         self.fluid_id.extend(other.fluid_id);
         self.position.extend(other.position);
         self.velocity.extend(other.velocity);
         self.acceleration.extend(other.acceleration);
         self.mass.extend(other.mass);
+        self.rest_volume.extend(other.rest_volume);
         self.volume.extend(other.volume);
         self.pressure.extend(other.pressure);
         // Slots are intentionally left untouched here: `extend` is only ever
@@ -178,6 +181,7 @@ impl Fluid {
         self.velocity.swap(a, b);
         self.acceleration.swap(a, b);
         self.mass.swap(a, b);
+        self.rest_volume.swap(a, b);
         self.volume.swap(a, b);
         self.pressure.swap(a, b);
         for slot in &mut self.integrator_position_slots {
@@ -200,6 +204,7 @@ impl Fluid {
         self.velocity.truncate(self.num_active);
         self.acceleration.truncate(self.num_active);
         self.mass.truncate(self.num_active);
+        self.rest_volume.truncate(self.num_active);
         self.volume.truncate(self.num_active);
         self.pressure.truncate(self.num_active);
         for slot in &mut self.integrator_position_slots {
@@ -387,6 +392,7 @@ pub struct FluidCheckpoint {
     pub position: Vec<Point3<f64>>,
     pub velocity: Vec<Vector3<f64>>,
     pub mass: Vec<f64>,
+    pub rest_volume: Vec<f64>,
     pub integrator_position_slots: Vec<Vec<Point3<f64>>>,
     pub integrator_velocity_slots: Vec<Vec<Vector3<f64>>>,
 }
@@ -398,6 +404,7 @@ impl From<Fluid> for FluidCheckpoint {
             position: fluid.position,
             velocity: fluid.velocity,
             mass: fluid.mass,
+            rest_volume: fluid.rest_volume,
             integrator_position_slots: fluid.integrator_position_slots,
             integrator_velocity_slots: fluid.integrator_velocity_slots,
         }
@@ -415,6 +422,7 @@ impl From<FluidCheckpoint> for Fluid {
             velocity: fluid_checkpoint.velocity,
             acceleration: vec![Vector3::zeros(); len],
             mass: fluid_checkpoint.mass,
+            rest_volume: fluid_checkpoint.rest_volume,
             volume: vec![0.; len],
             pressure: vec![0.; len],
             // Left empty on purpose -- sized via `resize_slots` once `I`/`P`
@@ -435,6 +443,7 @@ pub struct SerFluidCheckpoint {
     pub position: Vec<[f64; 3]>,
     pub velocity: Vec<[f64; 3]>,
     pub mass: Vec<f64>,
+    pub rest_volume: Vec<f64>,
     pub integrator_position_slots: Vec<Vec<[f64; 3]>>,
     pub integrator_velocity_slots: Vec<Vec<[f64; 3]>>,
 }
@@ -446,6 +455,7 @@ impl From<FluidCheckpoint> for SerFluidCheckpoint {
             position: fluid.position.iter().map(|pos| (*pos).into()).collect(),
             velocity: fluid.velocity.iter().map(|vel| (*vel).into()).collect(),
             mass: fluid.mass,
+            rest_volume: fluid.rest_volume,
             integrator_position_slots: fluid
                 .integrator_position_slots
                 .iter()
@@ -467,6 +477,7 @@ impl From<SerFluidCheckpoint> for FluidCheckpoint {
             position: ser_fluid.position.iter().map(|pos| (*pos).into()).collect(),
             velocity: ser_fluid.velocity.iter().map(|vel| (*vel).into()).collect(),
             mass: ser_fluid.mass,
+            rest_volume: ser_fluid.rest_volume,
             integrator_position_slots: ser_fluid
                 .integrator_position_slots
                 .iter()
@@ -509,6 +520,7 @@ mod tests {
             velocity: vec![Vector3::zeros(); len],
             acceleration: vec![Vector3::zeros(); len],
             mass: masses,
+            rest_volume: vec![0.0; len],
             volume: vec![0.; len],
             pressure: vec![0.; len],
             integrator_position_slots: Vec::new(),

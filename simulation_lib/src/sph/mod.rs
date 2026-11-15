@@ -217,9 +217,10 @@ impl<
                 .fluid
                 .volume
                 .iter()
-                .map(|vol| {
-                    if *vol < self.parameters.rest_volume {
-                        (100. * (self.parameters.rest_volume / *vol - 1.)) as f32
+                .zip(&self.fluid.rest_volume)
+                .map(|(vol, rest_vol)| {
+                    if *vol < *rest_vol {
+                        (100. * (*rest_vol / *vol - 1.)) as f32
                     } else {
                         0.
                     }
@@ -279,6 +280,7 @@ impl<
                     positions,
                     &neighbor_list,
                     &self.fluid.position,
+                    &self.fluid.rest_volume,
                     &self.boundary,
                     &self.parameters,
                 );
@@ -303,7 +305,7 @@ impl<
                     &neighbor_list,
                     &self.fluid.position,
                     &self.fluid.mass,
-                    // &self.boundary,
+                    &self.fluid.rest_volume,
                     &self.parameters,
                 );
                 q.iter().map(|speed| *speed as f32).collect()
@@ -339,9 +341,10 @@ impl<
     }
 
     fn get_fluid_surface(&self) -> Vec<(u32, RenderMesh)> {
+        // TODO handle inhomogeneous rest volumes
         self.fluid.reconstruct_surfaces(
             self.parameters.rest_density_grid_spacing,
-            self.parameters.rest_volume,
+            self.fluid.rest_volume[0],
             self.parameters.kernel_support_radius,
         )
     }
@@ -443,12 +446,13 @@ impl<
             self.fluid
                 .volume
                 .iter()
-                .zip(self.fluid.mass.iter())
-                .map(|(volume, mass)| {
-                    if *volume < self.parameters.rest_volume {
+                .zip(&self.fluid.mass)
+                .zip(&self.fluid.rest_volume)
+                .map(|((volume, mass), rest_vol)| {
+                    if *volume < *rest_vol {
                         mass / volume
                     } else {
-                        mass / self.parameters.rest_volume
+                        mass / rest_vol
                     }
                 })
                 .fold((0.0_f64, 0_u64), |(sum, cnt), d| (sum + d, cnt + 1))
@@ -459,11 +463,12 @@ impl<
             .volume
             .par_iter()
             .zip(&self.fluid.mass)
-            .map(|(volume, mass)| {
-                if *volume < self.parameters.rest_volume {
+            .zip(&self.fluid.rest_volume)
+            .map(|((volume, mass), rest_vol)| {
+                if *volume < *rest_vol {
                     mass / volume
                 } else {
-                    mass / self.parameters.rest_volume
+                    mass / rest_vol
                 }
             })
             .fold(
@@ -502,9 +507,10 @@ impl<
             .fluid
             .volume
             .par_iter()
-            .map(|volume| {
-                if *volume < self.parameters.rest_volume {
-                    self.parameters.rest_volume / volume
+            .zip(&self.fluid.rest_volume)
+            .map(|(volume, rest_vol)| {
+                if *volume < *rest_vol {
+                    rest_vol / volume
                 } else {
                     1.
                 }
@@ -689,6 +695,7 @@ impl<
             &self.fluid.position,
             &self.fluid.neighbor_list,
             &self.fluid.position,
+            &self.fluid.rest_volume,
             &self.boundary,
             &self.parameters,
         );
@@ -746,7 +753,6 @@ pub struct SystemParameters {
     kernel_support_radius: f64,
     /// disable particles below this threshold
     disable_particles_below: f64,
-    rest_volume: f64,
     /// Grid spacing when particles are ordered in a cubic grid at rest density
     rest_density_grid_spacing: f64,
     fluid_viscosity: f64,
@@ -786,7 +792,6 @@ impl SystemParameters {
             cfl_number,
             kernel_support_radius,
             disable_particles_below,
-            rest_volume: rest_density_grid_spacing.powi(3),
             rest_density_grid_spacing,
             fluid_viscosity,
             boundary_viscosity,
@@ -958,12 +963,6 @@ mod tests {
 
     // ─── SystemParameters::new ──────────────────────────────────────────
 
-    #[test]
-    fn new_computes_rest_volume_as_cube_of_grid_spacing() {
-        let params = make_test_params(0.05);
-        assert!((params.rest_volume - 0.05_f64.powi(3)).abs() < 1e-15);
-    }
-
     #[cfg(not(feature = "cfl_time_step"))]
     #[test]
     fn new_without_cfl_time_step_sets_time_increment_directly_and_zeroes_the_offset() {
@@ -1059,6 +1058,7 @@ mod tests {
                 position: vec![Point3::new(1.0, 2.0, 3.0), Point3::new(4.0, 5.0, 6.0)],
                 velocity: vec![Vector3::new(0.1, 0.0, 0.0), Vector3::zeros()],
                 mass: vec![1.0, 1.5],
+                rest_volume: vec![1.0, 1.5],
                 integrator_position_slots: vec![],
                 integrator_velocity_slots: vec![],
             },
