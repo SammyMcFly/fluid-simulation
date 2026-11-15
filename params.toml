@@ -5,6 +5,8 @@ integration_scheme = "EulerCromer" #
 pressure_solver = "IISPH" #
 neighbor_search = "SpatialHashing" # SpatialHashing, Octree
 boundary_handling = "VolumeMapBoundary" # StaticSampleBoundary, VolumeMapBoundary
+contact_solver = "NncgClamp"            # ProjectedJacobi, NncgClamp, NncgReset
+pressure_lcp_solver = "NncgReset"       # ProjectedJacobi, NncgClamp, NncgReset
 
 [parameters] # General parameters
 buffer_length_limit = 1000
