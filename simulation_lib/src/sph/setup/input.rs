@@ -25,6 +25,7 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use std::collections::HashMap;
 
+use crate::lcp_solver::LcpSolverVariant;
 use crate::neighbor_search::NeighborSearchVariant;
 
 use crate::sph::GravityMode;
@@ -131,6 +132,21 @@ pub struct Procedures {
     /// Sampling-based variants use [`Parameters::rest_density_grid_spacing`] and
     /// [`Parameters::boundary_rest_volume_weighting`].
     pub boundary_handling: BoundaryHandlingVariant,
+
+    /// LCP solver variant for the rigid-rigid contact solve
+    /// (`VolumeMapBoundary`). Ignored by other boundary handlings.
+    ///
+    /// One of `"ProjectedJacobi"`, `"NncgClamp"`, `"NncgReset"`.
+    /// Defaults to `NncgClamp` when omitted.
+    #[serde(default)]
+    pub contact_solver: LcpSolverVariant,
+
+    /// LCP solver variant for the fluid pressure solve (`LCPSPH`).
+    /// Ignored by all other pressure solvers.
+    ///
+    /// Defaults to `NncgClamp` when omitted.
+    #[serde(default)]
+    pub pressure_lcp_solver: LcpSolverVariant,
 }
 
 /// Numerical parameters, read from the `[parameters]` section of the parameter file.

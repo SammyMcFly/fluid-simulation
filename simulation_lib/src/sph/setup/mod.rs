@@ -116,13 +116,15 @@ impl<K: KernelFn, I: IntegrationScheme, P: PressureSolver, N: NeighborSearch, B:
     SystemConstructor<K, I, P, N, B>
 {
     pub fn new(
+        procs: &Procedures,
         params: &Parameters,
         scene: &Scene,
         sample_state_file_path: Option<&str>,
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<Self, SetupError> {
         let integrator = I::default();
-        let pressure_solver: P = P::new(params);
+        let mut pressure_solver: P = P::new(params);
+        pressure_solver.set_lcp_solver(procs.pressure_lcp_solver);
         let mut neighbor_search = N::new(params.kernel_support_radius);
 
         // load triangle meshes
@@ -183,6 +185,7 @@ impl<K: KernelFn, I: IntegrationScheme, P: PressureSolver, N: NeighborSearch, B:
         // load boundary
         let mut boundary = {
             let mut boundary = B::new();
+            boundary.set_contact_solver(procs.contact_solver);
             let mut progress_cb = progress_cb;
             for b in &scene.boundary.statics {
                 // select mesh
@@ -295,9 +298,9 @@ impl<K: KernelFn, I: IntegrationScheme, P: PressureSolver, N: NeighborSearch, B:
 }
 
 macro_rules! create {
-    ($params:expr, $scene:expr, $state:expr, $cb:expr, $K:ty, $I:ty, $P:ty, $N:ty, $B:ty) => {{
+    ($procs:expr, $params:expr, $scene:expr, $state:expr, $cb:expr, $K:ty, $I:ty, $P:ty, $N:ty, $B:ty) => {{
         let constructor =
-            SystemConstructor::<$K, $I, $P, $N, $B>::new($params, $scene, $state, $cb)?;
+            SystemConstructor::<$K, $I, $P, $N, $B>::new($procs, $params, $scene, $state, $cb)?;
         let system = System::<$K, $I, $P, $N, $B>::new_boxed(constructor);
         Ok(system)
     }};
@@ -316,6 +319,7 @@ pub fn new_boxed_system3d(
             match procs.boundary_handling {
                 BoundaryHandlingVariant::StaticSampleBoundary => {
                     create!(
+                        procs,
                         params,
                         scene,
                         state,
@@ -329,6 +333,7 @@ pub fn new_boxed_system3d(
                 }
                 BoundaryHandlingVariant::VolumeMapBoundary => {
                     create!(
+                        procs,
                         params,
                         scene,
                         state,

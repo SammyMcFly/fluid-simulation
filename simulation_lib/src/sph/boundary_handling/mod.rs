@@ -1,5 +1,4 @@
 //! Boundary handling module
-mod collision_detection;
 mod rigid_body_motion;
 mod static_sample_boundary;
 mod volume_map_boundary;
@@ -11,6 +10,7 @@ pub use static_sample_boundary::StaticSampleBoundary;
 pub use volume_map_boundary::VolumeMapBoundary;
 
 use crate::{
+    lcp_solver::LcpSolverVariant,
     neighbor_search::NeighborSearch,
     render_info::BoundaryVisualization,
     sph::kernel::KernelFn,
@@ -39,6 +39,8 @@ pub enum BoundaryHandlingVariant {
 
 pub trait BoundaryHandling: Send + Sync + Clone {
     fn new() -> Self;
+
+    fn set_contact_solver(&mut self, _variant: LcpSolverVariant) {}
 
     fn is_empty(&self) -> bool;
 

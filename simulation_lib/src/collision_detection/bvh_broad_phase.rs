@@ -2,13 +2,13 @@ use nalgebra::Point3;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-use crate::collision_detection::{BoundingVolume, BroadPhase, BroadPhaseProxy};
+use crate::collision_detection::{BoundingVolume, BroadPhaseCD, BroadPhaseProxy};
 
 /// Stateless: the tree is built per call, so one type works with any `BoundingVolume`.
 #[derive(Debug, Default, Clone)]
 pub struct BvhBroadPhase;
 
-impl BroadPhase for BvhBroadPhase {
+impl BroadPhaseCD for BvhBroadPhase {
     fn colliding_pairs<V: BoundingVolume>(
         &mut self,
         proxies: &[BroadPhaseProxy<V>],

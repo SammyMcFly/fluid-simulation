@@ -5,21 +5,28 @@ pub use bvh_broad_phase::BvhBroadPhase;
 pub use naive_broad_phase::NaiveBroadPhase;
 
 use nalgebra::{Point3, Vector3};
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+pub enum BroadPhaseCDVariant {
+    BvhBroadPhase,
+    NaiveBroadPhase,
+}
+
+/// Broad-phase collision detection. The index of a proxy corresponds to the body index.
+pub trait BroadPhaseCD: Default + Clone + Send + Sync {
+    /// Builds (if necessary) and queries in one call.
+    fn colliding_pairs<V: BoundingVolume>(
+        &mut self,
+        proxies: &[BroadPhaseProxy<V>],
+    ) -> Vec<(usize, usize)>;
+}
 
 /// Information the broad phase has to know about a body.
 #[derive(Debug, Clone)]
 pub struct BroadPhaseProxy<V> {
     pub bounding_volume: V,
     pub is_dynamic: bool,
-}
-
-/// Broad-Phase collision detection. The index of a proxy corresponds to the body index.
-pub trait BroadPhase: Default + Clone + Send + Sync {
-    /// Builds (if necessary) and queries in one call.
-    fn colliding_pairs<V: BoundingVolume>(
-        &mut self,
-        proxies: &[BroadPhaseProxy<V>],
-    ) -> Vec<(usize, usize)>;
 }
 
 /// Abstract Bounding Volume (AABB, Sphere, OBB, k-DOP, ...).

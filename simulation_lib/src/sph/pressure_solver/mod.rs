@@ -12,7 +12,7 @@ pub use sesph::SESPH;
 pub use sesph_with_splitting::SESPHwSplitting;
 
 use crate::iteration::{flat_collect_mut, zip_enumerate_mut};
-use crate::neighbor_search::NeighborList;
+use crate::lcp_solver::LcpSolverVariant;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::ForceOntoBoundary;
@@ -59,6 +59,9 @@ pub trait PressureSolver: Send + Sync + Clone {
     const SUPPORTS_DYNAMIC_BOUNDARIES: bool = true;
 
     fn new(params: &Parameters) -> Self;
+
+    /// Selects the LCP solver variant. Solvers without an LCP solve ignore it.
+    fn set_lcp_solver(&mut self, _variant: LcpSolverVariant) {}
 
     /// Compute pressure
     ///

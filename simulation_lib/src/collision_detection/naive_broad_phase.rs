@@ -1,4 +1,4 @@
-use crate::collision_detection::{BoundingVolume, BroadPhase, BroadPhaseProxy};
+use crate::collision_detection::{BoundingVolume, BroadPhaseCD, BroadPhaseProxy};
 use crate::iteration::flat_collect;
 
 #[cfg(feature = "parallel")]
@@ -8,7 +8,7 @@ use rayon::prelude::*;
 #[derive(Debug, Default, Clone)]
 pub struct NaiveBroadPhase {}
 
-impl BroadPhase for NaiveBroadPhase {
+impl BroadPhaseCD for NaiveBroadPhase {
     fn colliding_pairs<V: BoundingVolume>(
         &mut self,
         proxies: &[BroadPhaseProxy<V>],
