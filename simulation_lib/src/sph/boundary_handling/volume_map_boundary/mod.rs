@@ -61,6 +61,51 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
     const FB_TOLERANCE_PRESSURE: f64 = 1e-5;
     const FB_TOLERANCE_FRICTION: f64 = 1e-3;
 
+    fn distance(signed_distance: f64, kernel_support_radius: f64) -> f64 {
+        // // d1
+        // let depth = 0.0;
+        // signed_distance.abs() + depth * kernel_support_radius
+
+        // // d2
+        // let depth = 0.125;
+        // (signed_distance + depth * kernel_support_radius).max(0.5 * kernel_support_radius)
+
+        // d3
+        let depth = 0.0;
+        let sd_shift = 0.25;
+        ((signed_distance + sd_shift * kernel_support_radius)
+            .max(0.)
+            .powi(4)
+            + (0.5 * kernel_support_radius - depth * kernel_support_radius).powi(4))
+        .powf(0.25)
+            + depth * kernel_support_radius
+    }
+
+    fn distance_derivative(signed_distance: f64, kernel_support_radius: f64) -> f64 {
+        // // d1
+        // signed_distance.signum()
+
+        // // d2
+        // let depth = 0.125;
+        // if signed_distance > (0.5 - depth) * kernel_support_radius {
+        //     1.
+        // } else {
+        //     0.
+        // }
+
+        // d3
+        let depth = 0.0;
+        let sd_shift = 0.25;
+        (signed_distance + sd_shift * kernel_support_radius)
+            .max(0.)
+            .powi(3)
+            / ((signed_distance + sd_shift * kernel_support_radius)
+                .max(0.)
+                .powi(4)
+                + (0.5 * kernel_support_radius - depth * kernel_support_radius).powi(4))
+            .powf(0.75)
+    }
+
     /// Generates fresh contact cells for the current configuration.
     ///
     /// Per cell, this evaluates both SDFs at a small set of fixed
@@ -454,11 +499,9 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                     // Clamp volume to v_max range to avoid excessive volumes due to cubic serendipity interpolation
                     let volume = volume.min(ball_volume(search_range));
 
-                    // let d = signed_distance.abs();
-                    let d = (signed_distance + 0.125 * kernel_support_radius)
-                        .max(0.5 * kernel_support_radius);
-                    let point_on_boundary =
-                        pos - signed_distance_gradient / signed_distance_gradient.norm() * d;
+                    let point_on_boundary = pos
+                        - signed_distance_gradient / signed_distance_gradient.norm()
+                            * Self::distance(signed_distance, kernel_support_radius);
                     // #[cfg(feature = "logging")]
                     // {
                     //     // Der Vektor von der Fluid-Position zum Boundary-Punkt sollte
