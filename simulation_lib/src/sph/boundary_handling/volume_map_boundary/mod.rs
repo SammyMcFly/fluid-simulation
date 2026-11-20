@@ -750,7 +750,7 @@ impl DiscretizedBoundaryFields {
         let aabb_min = Point3::new(aabb.mins.x, aabb.mins.y, aabb.mins.z);
         let aabb_max = Point3::new(aabb.maxs.x, aabb.maxs.y, aabb.maxs.z);
 
-        let padding_sd = 3.1 * kernel_support_radius;
+        let padding_sd = 3.1 * kernel_support_radius; // addition of dx / 6. for volume maps gradient is not necessary as the additionally necessary region has volume 0 and failed signed distance function evaluation will be treated as volume 0
         let sd_field = TriangleMeshWrapper::new(trimesh);
 
         let center = Point3::from((aabb_min.coords + aabb_max.coords) * 0.5);
@@ -787,11 +787,11 @@ impl DiscretizedBoundaryFields {
         #[cfg(feature = "logging")]
         tracing::info!("Start volume integration.");
 
-        let padding_vm = 2. * kernel_support_radius + dx / 6.0; // add dx / 6.0 so that the central difference can be evaluated with h = dx / 6.0
+        let padding_vm = 2.1 * kernel_support_radius + dx / 6.0; // add dx / 6.0 so that the central difference can be evaluated with h = dx / 6.0
 
         let center = Point3::from((aabb_min.coords + aabb_max.coords) * 0.5);
         let half_extents = (aabb_max - aabb_min) * 0.5;
-        let (x_min, x_max) = symmetric_domain(center, half_extents, padding_sd, dx);
+        let (x_min, x_max) = symmetric_domain(center, half_extents, padding_vm, dx);
 
         let vm = CubicSerendipityDiscretization::new(
             x_min,
