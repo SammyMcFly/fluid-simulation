@@ -196,10 +196,10 @@ impl PressureSolver for IISPHwOST {
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
         SolverMeasurementInfo {
-            target_density_error: self.inner.target_density_error,
+            target_density_error: self.inner.target_density_error * 100.,
             solver_iterations: self.inner.last_solver_iterations,
             relaxation_factor: self.inner.relaxation_factor,
-            predicted_density_error: self.inner.predicted_density_error,
+            predicted_density_error: self.inner.predicted_density_error * 100.,
             ..Default::default()
         }
     }

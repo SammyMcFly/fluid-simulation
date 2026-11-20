@@ -23,6 +23,7 @@ pub enum TerminationCondition {
 #[derive(Clone)]
 pub struct IISPH {
     // pub solver_iterations: u32,
+    /// Target density error as fraction of the rest density, not percent.
     pub target_density_error: f64,
     pub relaxation_factor: f64,
     pub min_diagonal_element: f64,
@@ -32,6 +33,7 @@ pub struct IISPH {
     pub pressure_acc_f: Vec<Vector3<f64>>,
 
     pub last_solver_iterations: u32,
+    /// Predicted density error as fraction of the rest density, not percent.
     pub predicted_density_error: f64,
 }
 
@@ -41,7 +43,7 @@ impl PressureSolver for IISPH {
 
     fn new(params: &Parameters) -> Self {
         Self {
-            target_density_error: params.target_density_error,
+            target_density_error: params.target_density_error / 100.,
             relaxation_factor: params.relaxation_factor,
             min_diagonal_element: params.min_diagonal_element,
             s_f: Vec::new(),
@@ -89,10 +91,10 @@ impl PressureSolver for IISPH {
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
         SolverMeasurementInfo {
-            target_density_error: self.target_density_error,
+            target_density_error: self.target_density_error * 100.,
             solver_iterations: self.last_solver_iterations,
             relaxation_factor: self.relaxation_factor,
-            predicted_density_error: self.predicted_density_error,
+            predicted_density_error: self.predicted_density_error * 100.,
             ..Default::default()
         }
     }
@@ -519,7 +521,7 @@ impl IISPH {
             let total_error: f64 = pred_density_errors.par_iter().sum();
             let count = pred_density_errors.len();
             predicted_density_error = if count > 0 {
-                total_error / count as f64 * 100.0
+                total_error / count as f64
             } else {
                 0.0
             };
@@ -527,7 +529,8 @@ impl IISPH {
             tracing::debug!("solver_iteration {}", solver_iteration);
             #[cfg(feature = "logging")]
             tracing::debug!(
-                "average_relative_predicted_density_error (%): {predicted_density_error}"
+                "average_relative_predicted_density_error (%): {}",
+                predicted_density_error * 100.
             );
 
             solver_iteration += 1;
@@ -540,7 +543,8 @@ impl IISPH {
         tracing::debug!("final number of self iterations: {solver_iteration} (+1)");
         #[cfg(feature = "logging")]
         tracing::debug!(
-            "final average_relative_predicted_density_error (%): {predicted_density_error}"
+            "final average_relative_predicted_density_error (%): {}",
+            predicted_density_error * 100.
         );
 
         self.last_solver_iterations = solver_iteration;

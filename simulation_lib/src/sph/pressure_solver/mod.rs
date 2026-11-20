@@ -84,9 +84,11 @@ pub trait PressureSolver: Send + Sync + Clone {
 #[derive(Debug, Clone, Default)]
 pub struct SolverMeasurementInfo {
     pub stiffness: f64,
+    /// Target density error in percent of the rest density, not a fraction.
     pub target_density_error: f64,
     pub solver_iterations: u32,
     pub relaxation_factor: f64,
+    /// Predicted density error in percent of the rest density, not a fraction.
     pub predicted_density_error: f64,
 }
 

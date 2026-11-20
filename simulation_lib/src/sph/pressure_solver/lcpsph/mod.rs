@@ -22,6 +22,7 @@ pub enum TerminationCondition {
 
 #[derive(Clone)]
 pub struct LCPSPH {
+    /// Target density error as fraction of the rest density, not percent.
     pub target_density_error: f64,
     pub relaxation_factor: f64,
     pub min_diagonal_element: f64,
@@ -31,6 +32,7 @@ pub struct LCPSPH {
     scratch: FluidScratch,
 
     pub last_solver_iterations: u32,
+    /// Predicted density error as fraction of the rest density, not percent.
     pub predicted_density_error: f64,
 }
 
@@ -40,7 +42,7 @@ impl PressureSolver for LCPSPH {
 
     fn new(params: &Parameters) -> Self {
         Self {
-            target_density_error: params.target_density_error,
+            target_density_error: params.target_density_error / 100.,
             relaxation_factor: params.relaxation_factor,
             min_diagonal_element: params.min_diagonal_element,
             problem: FluidProblem::default(),
@@ -86,10 +88,10 @@ impl PressureSolver for LCPSPH {
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
         SolverMeasurementInfo {
-            target_density_error: self.target_density_error,
+            target_density_error: self.target_density_error * 100.,
             solver_iterations: self.last_solver_iterations,
             relaxation_factor: self.relaxation_factor,
-            predicted_density_error: self.predicted_density_error,
+            predicted_density_error: self.predicted_density_error * 100.,
             ..Default::default()
         }
     }

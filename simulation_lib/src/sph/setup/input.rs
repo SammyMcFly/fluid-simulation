@@ -248,7 +248,8 @@ pub struct Parameters {
     // /// Number of iterations to perform in the iterative pressure solver.
     // solver_iterations: u32,
     /// Density error at which an iterative pressure solver is considered converged,
-    /// as a fraction of the rest density.
+    /// in percent of the rest density (e.g. `0.01` means 0.01 %). Converted to a
+    /// fraction in the solver constructors.
     ///
     /// Ignored by state-equation solvers.
     pub target_density_error: f64,
