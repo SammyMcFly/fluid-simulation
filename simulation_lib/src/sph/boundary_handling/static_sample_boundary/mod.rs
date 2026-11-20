@@ -119,7 +119,7 @@ impl BoundaryHandling for StaticSampleBoundary {
             volume: vec![0.; len],
             render_mesh: mesh.render_mesh(boundary.render_vertex_normals).clone(),
             render_mesh_id: boundary.boundary_id,
-            state: RigidBodyMotion::new(
+            state: Box::new(RigidBodyMotion::new(
                 mass_props.mass(),
                 nalgebra::Matrix3::from(mass_props.reconstruct_inertia_matrix().to_cols_array_2d()),
                 nalgebra::Matrix3::from(
@@ -131,7 +131,7 @@ impl BoundaryHandling for StaticSampleBoundary {
                 euler_deg_to_quaternion(boundary.rotation_euler_deg),
                 Vector3::from(boundary.velocity),
                 Vector3::from(boundary.angular_velocity),
-            ),
+            )),
             boundary_neighbor_list: NeighborList::default(),
         };
 
@@ -307,7 +307,7 @@ pub enum BoundaryType {
         volume: Vec<f64>,
         render_mesh: RenderMesh,
         render_mesh_id: u32,
-        state: RigidBodyMotion,
+        state: Box<RigidBodyMotion>,
         /// List of boundary neighbors
         boundary_neighbor_list: NeighborList,
     },
@@ -606,7 +606,7 @@ mod tests {
             volume: vec![0.; len],
             render_mesh: RenderMesh::default(),
             render_mesh_id: 0,
-            state: RigidBodyMotion::new(
+            state: Box::new(RigidBodyMotion::new(
                 1.0,
                 Matrix3::identity(),
                 Matrix3::identity(),
@@ -614,7 +614,7 @@ mod tests {
                 UnitQuaternion::identity(),
                 Vector3::zeros(),
                 Vector3::zeros(),
-            ),
+            )),
             boundary_neighbor_list: NeighborList::default(),
         }
     }
@@ -663,7 +663,7 @@ mod tests {
         // v(p) = v_cm + omega x (p - com)
         let mut boundary = make_dynamic_boundary(vec![Point3::new(1., 0., 0.)], Point3::origin());
         if let BoundaryType::DynamicBoundary { state, .. } = &mut boundary {
-            *state = RigidBodyMotion::new(
+            **state = RigidBodyMotion::new(
                 1.0,
                 Matrix3::identity(),
                 Matrix3::identity(),
