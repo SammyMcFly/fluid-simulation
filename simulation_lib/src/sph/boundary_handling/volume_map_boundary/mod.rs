@@ -438,6 +438,14 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
     ) {
         let num_samples = positions.len();
 
+        #[derive(Clone, Copy, Debug)]
+        enum DiscardReason {
+            SdfOutOfRange,         // sd >= search_range
+            SdfEvalFailed,         // Serendipity-Auswertung Err (Out of Bounds)
+            SdfGradientDegenerate, // ‖∇Φ‖ ≈ 0
+            VolumeZero,            // V <= 0 oder Volume-Map-Fehler
+        }
+
         for b in &mut self.boundaries {
             struct PerParticleNeighbors {
                 pos: Vec<Point3<f64>>,
@@ -446,6 +454,8 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                 v_pos: Vec<Point3<f64>>,
                 v_vel: Vec<Vector3<f64>>,
                 v_vol: Vec<f64>,
+                discard: Option<(DiscardReason, f64)>, // Grund + sd (falls bekannt)
+                grad_norm: Option<(f64, f64)>,         // (sd, ‖∇Φ‖)
             }
 
             #[cfg(not(feature = "parallel"))]
@@ -461,40 +471,34 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                         v_pos: Vec::new(),
                         v_vel: Vec::new(),
                         v_vol: Vec::new(),
+                        discard: None,
+                        grad_norm: None,
                     };
 
-                    let signed_distance = if let Ok(sd) = b.signed_distance(pos)
-                        && sd < search_range
-                    {
-                        sd
-                    } else {
-                        return r;
-                    };
-
-                    let signed_distance_gradient = if let Ok(sdg) =
-                        b.signed_distance_gradient(pos)
-                    { // Skip particles with unphysical of signed distance gradient: For SDF the eikonal condition should hold: ‖∇d‖ ≈ 1
-                        if sdg.norm() > 0.5 && sdg.norm() < 2.0 {
-                            sdg
-                        } else {
-                            #[cfg(feature = "logging")]
-                            tracing::warn!(
-                                "Skipping particle with unphysical signed distance gradient: ‖∇d‖ = {}",
-                                sdg.norm()
-                            );
+                    let signed_distance = match b.signed_distance(pos) {
+                        Ok(sd) if sd < search_range => sd,
+                        Ok(sd) => {
+                            r.discard = Some((DiscardReason::SdfOutOfRange, sd));
                             return r;
                         }
-                    } else {
-                        return r;
+                        Err(_) => {
+                            r.discard = Some((DiscardReason::SdfEvalFailed, f64::NAN));
+                            return r;
+                        }
                     };
 
-                    let volume = if let Ok(v) = b.volume_map_value(pos)
-                        && v > 0.
-                    { // Skip particles with very small volume or negative volume due to cubic serendipity interpolation
-                        v
-                    } else {
-                        return r;
+                    let signed_distance_gradient = match b.signed_distance_gradient(pos) {
+                        Ok(sdg) => sdg,
+                        Err(_) => {
+                            r.discard = Some((DiscardReason::SdfEvalFailed, signed_distance));
+                            return r;
+                        }
                     };
+                    r.grad_norm = Some((signed_distance, signed_distance_gradient.norm()));
+                    if signed_distance_gradient.norm() < 1e-6 {
+                        r.discard = Some((DiscardReason::SdfGradientDegenerate, signed_distance));
+                        return r;
+                    }
 
                     // Clamp volume to v_max range to avoid excessive volumes due to cubic serendipity interpolation
                     let volume = volume.min(ball_volume(search_range));
@@ -562,9 +566,28 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                     ]);
                     r.v_vol.extend_from_slice(&[0.25 * volume; 4]);
 
-                r
-            })
-            .collect();
+                    r
+                })
+                .collect();
+
+            #[cfg(feature = "logging")]
+            {
+                let (mut gmin, mut gmax, mut n) = (f64::INFINITY, 0.0_f64, 0usize);
+                for (r, pos) in results.iter().zip(positions) {
+                    if let Some((sd, g)) = r.grad_norm
+                        && sd < search_range
+                    {
+                        // Wandnähe = im Kernel-Support
+                        gmin = gmin.min(g);
+                        gmax = gmax.max(g);
+                        n += 1;
+                        if !(0.5..2.0).contains(&g) {
+                            tracing::warn!(sd, grad_norm = g, ?pos, "eikonal deviation");
+                        }
+                    }
+                }
+                tracing::debug!(n, gmin, gmax, "grad norm near wall");
+            }
 
             // Sequential write-back
             b.boundary_neighbor_list_mut()
