@@ -55,6 +55,22 @@ macro_rules! zip_enumerate_mut {
             .enumerate()
             .for_each(|($id, ((($a, $b), $c), $d))| { $body })
     }};
+
+    // 5 mutable fields
+    (
+        mut [$m1:expr, $m2:expr, $m3:expr, $m4:expr, $m5:expr],
+        ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
+        |$id:ident, $a:ident, $b:ident, $c:ident, $d:ident, $e:ident| $body:expr
+    ) => {{
+        $(let $ref_name = &$ref_expr;)*
+        $m1.iter_mut()
+            .zip($m2.iter_mut())
+            .zip($m3.iter_mut())
+            .zip($m4.iter_mut())
+            .zip($m5.iter_mut())
+            .enumerate()
+            .for_each(|($id, (((($a, $b), $c), $d), $e))| { $body })
+    }};
 }
 
 #[cfg(feature = "parallel")]
@@ -111,6 +127,22 @@ macro_rules! zip_enumerate_mut {
             .zip($m4.par_iter_mut())
             .enumerate()
             .for_each(|($id, ((($a, $b), $c), $d))| { $body })
+    }};
+
+    // 5 mutable fields
+    (
+        mut [$m1:expr, $m2:expr, $m3:expr, $m4:expr, $m5:expr],
+        ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
+        |$id:ident, $a:ident, $b:ident, $c:ident, $d:ident, $e:ident| $body:expr
+    ) => {{
+        $(let $ref_name = &$ref_expr;)*
+        $m1.par_iter_mut()
+            .zip($m2.par_iter_mut())
+            .zip($m3.par_iter_mut())
+            .zip($m4.par_iter_mut())
+            .zip($m5.par_iter_mut())
+            .enumerate()
+            .for_each(|($id, (((($a, $b), $c), $d), $e))| { $body })
     }};
 }
 
