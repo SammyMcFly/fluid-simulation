@@ -389,7 +389,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         _neighbor_search: &mut impl NeighborSearch,
         search_range: f64,
         positions: &[Point3<f64>],
-        rest_density_grid_spacing: f64,
+        kernel_support_radius: f64,
     ) {
         let num_samples = positions.len();
 
@@ -455,8 +455,8 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                     let volume = volume.min(ball_volume(search_range));
 
                     // let d = signed_distance.abs();
-                    let d = (signed_distance + 0.25 * rest_density_grid_spacing)
-                        .max(rest_density_grid_spacing);
+                    let d = (signed_distance + 0.125 * kernel_support_radius)
+                        .max(0.5 * kernel_support_radius);
                     let point_on_boundary =
                         pos - signed_distance_gradient / signed_distance_gradient.norm() * d;
                     // #[cfg(feature = "logging")]
@@ -2051,7 +2051,7 @@ mod tests {
         let mut ns = crate::neighbor_search::SpatialHashing::new(within_range);
         let positions = vec![Point3::new(0.1, 0.0, 0.0)];
 
-        vm.rebuild_neighbor_list(&mut ns, within_range, &positions, rest_density_grid_spacing);
+        vm.rebuild_neighbor_list(&mut ns, within_range, &positions, kernel_support_radius);
 
         let boundary = &vm.boundaries[0];
         let n_normal = boundary.boundary_neighbor_list().len();
@@ -2172,7 +2172,7 @@ mod tests {
         let mut ns = crate::neighbor_search::SpatialHashing::new(within_range);
         let positions = vec![Point3::new(0.1, 0.0, 0.0)];
 
-        vm.rebuild_neighbor_list(&mut ns, within_range, &positions, rest_density_grid_spacing);
+        vm.rebuild_neighbor_list(&mut ns, within_range, &positions, kernel_support_radius);
 
         let boundary = &vm.boundaries[0];
         let n_normal = boundary.boundary_neighbor_list().len();

@@ -346,7 +346,7 @@ fn find_boundary_samples_finds_nearby_fluid_particle() {
         &mut SpatialHashing::new(KERNEL_SUPPORT_RADIUS),
         KERNEL_SUPPORT_RADIUS,
         &fluid_positions,
-        SPACING,
+        KERNEL_SUPPORT_RADIUS,
     );
 
     let b = boundary.iter().next().unwrap();
@@ -378,7 +378,7 @@ fn find_boundary_samples_finds_none_for_distant_fluid_particle() {
         &mut SpatialHashing::new(KERNEL_SUPPORT_RADIUS),
         KERNEL_SUPPORT_RADIUS,
         &fluid_positions,
-        SPACING,
+        KERNEL_SUPPORT_RADIUS,
     );
 
     let b = boundary.iter().next().unwrap();

@@ -159,7 +159,7 @@ impl BoundaryHandling for StaticSampleBoundary {
         neighbor_search: &mut impl NeighborSearch,
         search_range: f64,
         positions: &[Point3<f64>],
-        _rest_density_grid_spacing: f64,
+        kernel_support_radius: f64,
     ) {
         for b in &mut self.boundaries {
             let (boundary_position, neighbor_list) = b.position_and_boundary_neighbor_list_mut();

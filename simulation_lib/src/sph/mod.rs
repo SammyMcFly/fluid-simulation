@@ -257,7 +257,7 @@ impl<
             &mut self.neighbor_search,
             self.parameters.kernel_support_radius,
             positions,
-            self.parameters.rest_density_grid_spacing,
+            self.parameters.kernel_support_radius,
         );
         let mut q = vec![0.; positions.len()];
         match quantity {
@@ -687,7 +687,7 @@ impl<
             &mut self.neighbor_search,
             self.parameters.kernel_support_radius,
             &self.fluid.position,
-            self.parameters.rest_density_grid_spacing,
+            self.parameters.kernel_support_radius,
         );
         // compute volume
         get_volume::<K>(

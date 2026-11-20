@@ -74,7 +74,7 @@ pub trait BoundaryHandling: Send + Sync + Clone {
         neighbor_search: &mut impl NeighborSearch,
         search_range: f64,
         positions: &[Point3<f64>],
-        rest_density_grid_spacing: f64,
+        kernel_support_radius: f64,
     );
 
     fn iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_;

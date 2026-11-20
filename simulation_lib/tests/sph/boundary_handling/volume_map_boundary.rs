@@ -46,7 +46,7 @@ fn find_boundary_samples_on_empty_does_not_panic() {
     let mut vm = VolumeMapBoundary::new();
     let mut ns = SpatialHashing::new(1.0);
     let positions = vec![Point3::new(0., 0., 0.)];
-    vm.rebuild_neighbor_list(&mut ns, 1.0, &positions, 0.1);
+    vm.rebuild_neighbor_list(&mut ns, 1.0, &positions, 1.0);
 }
 
 #[test]

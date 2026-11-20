@@ -247,7 +247,7 @@ impl BoundaryHandling for MockBoundary {
         _neighbor_search: &mut impl NeighborSearch,
         _within_range: f64,
         _positions: &[Point3<f64>],
-        _rest_density_grid_spacing: f64,
+        _kernel_support_radius: f64,
     ) {
         unimplemented!("test fixtures set up neighbors directly, not via search")
     }
