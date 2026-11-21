@@ -194,11 +194,7 @@ mod tests {
             let mut expected = NaiveBroadPhase::default().colliding_pairs(&proxies);
             expected.sort_unstable();
 
-            assert_eq!(
-                BvhBroadPhase::default().colliding_pairs(&proxies),
-                expected,
-                "n = {n}"
-            );
+            assert_eq!(BvhBroadPhase.colliding_pairs(&proxies), expected, "n = {n}");
         }
     }
 }

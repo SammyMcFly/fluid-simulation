@@ -542,7 +542,11 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                     #[cfg(feature = "logging")]
                     tracing::debug!(
                         "pos: {}, sd: {}, sdg: {:?}, vol: {}, point_ob: {:?}",
-                        pos, signed_distance, signed_distance_gradient, volume, point_on_boundary
+                        pos,
+                        signed_distance,
+                        signed_distance_gradient,
+                        volume,
+                        point_on_boundary
                     );
 
                     let vec_p_to_boundary = point_on_boundary - pos;
@@ -565,12 +569,8 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                     let p_visc_3 = point_on_boundary + d * t2;
                     let p_visc_4 = point_on_boundary - d * t2;
 
-                    r.v_pos.extend_from_slice(&[
-                        p_visc_1,
-                        p_visc_2,
-                        p_visc_3,
-                        p_visc_4,
-                    ]);
+                    r.v_pos
+                        .extend_from_slice(&[p_visc_1, p_visc_2, p_visc_3, p_visc_4]);
                     r.v_vel.extend(&[
                         b.body_velocity_at(&p_visc_1),
                         b.body_velocity_at(&p_visc_2),
@@ -685,7 +685,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         }
     }
 
-    fn get_fluid_depth(&self, fluid_volume: f64) -> f64 {
+    fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
         0.
     }
 
@@ -758,18 +758,19 @@ struct DiscretizedBoundaryFields {
     volume_map: CubicSerendipityDiscretization,
 }
 
-fn symmetric_domain(
-    center: Point3<f64>,
-    half_extents: Vector3<f64>,
-    padding: f64,
-    dx: f64,
-) -> (Point3<f64>, Point3<f64>) {
-    let n = |h: f64| (2.0 * (h + padding) / dx).ceil().max(1.0);
-    let half = Vector3::new(n(half_extents.x), n(half_extents.y), n(half_extents.z)) * (0.5 * dx);
-    (center - half, center + half)
-}
-
 impl DiscretizedBoundaryFields {
+    fn symmetric_domain(
+        center: Point3<f64>,
+        half_extents: Vector3<f64>,
+        padding: f64,
+        dx: f64,
+    ) -> (Point3<f64>, Point3<f64>) {
+        let n = |h: f64| (2.0 * (h + padding) / dx).ceil().max(1.0);
+        let half =
+            Vector3::new(n(half_extents.x), n(half_extents.y), n(half_extents.z)) * (0.5 * dx);
+        (center - half, center + half)
+    }
+
     /// Create new [`DiscretizedBoundaryFields`] from the given mesh and grid spacing.
     ///
     /// # Note on grid resolution
@@ -793,7 +794,7 @@ impl DiscretizedBoundaryFields {
         dx: f64,
         kernel_support_radius: f64,
         quadrature_degree: usize,
-        mut progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+        progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<Self, DiscretizationError> {
         #[cfg(feature = "logging")]
         tracing::info!("Start cubic serendipity discretization.");
@@ -807,7 +808,7 @@ impl DiscretizedBoundaryFields {
 
         let center = Point3::from((aabb_min.coords + aabb_max.coords) * 0.5);
         let half_extents = (aabb_max - aabb_min) * 0.5;
-        let (x_min, x_max) = symmetric_domain(center, half_extents, padding_sd, dx);
+        let (x_min, x_max) = Self::symmetric_domain(center, half_extents, padding_sd, dx);
 
         let sdfn = CubicSerendipityDiscretization::new(
             x_min,
@@ -843,8 +844,9 @@ impl DiscretizedBoundaryFields {
 
         let center = Point3::from((aabb_min.coords + aabb_max.coords) * 0.5);
         let half_extents = (aabb_max - aabb_min) * 0.5;
-        let (x_min, x_max) = symmetric_domain(center, half_extents, padding_vm, dx);
+        let (x_min, x_max) = Self::symmetric_domain(center, half_extents, padding_vm, dx);
 
+        let ball_vol = ball_volume(kernel_support_radius);
         let vm = CubicSerendipityDiscretization::new(
             x_min,
             x_max,
@@ -854,7 +856,7 @@ impl DiscretizedBoundaryFields {
             &|p| {
                 sd_field_wrapped
                     .volume(p, kernel_support_radius, quadrature_degree)
-                    .map(|v| v.clamp(0.0, ball_volume(kernel_support_radius)))
+                    .map(|v| v.clamp(0.0, ball_vol))
             },
             progress_cb,
         )?;
@@ -1218,7 +1220,7 @@ impl BoundaryType {
         }
     }
 
-    fn render_mesh_id_mut(&mut self) -> &mut u32 {
+    fn _render_mesh_id_mut(&mut self) -> &mut u32 {
         match self {
             Self::StaticBoundary { render_mesh_id, .. } => render_mesh_id,
             Self::DynamicBoundary { render_mesh_id, .. } => render_mesh_id,
@@ -1519,7 +1521,6 @@ mod neighbor_list {
                     }
                     self.offsets.push(self.indices.len());
                 }
-                self.offsets.push(self.indices.len());
             }
         }
 

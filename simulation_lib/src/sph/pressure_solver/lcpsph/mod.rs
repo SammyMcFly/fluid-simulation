@@ -68,9 +68,6 @@ impl PressureSolver for LCPSPH {
     ) {
         // solve pressure equation system
         {
-            // set source term
-            // self.set_source_term_vde();
-            // println!("s_f: {}", self.particles[200].s_f);
             // solve pressure equation system
             self.resolve_pressure_globally::<K>(
                 fluid,

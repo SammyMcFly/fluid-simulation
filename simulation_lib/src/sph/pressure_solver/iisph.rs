@@ -121,19 +121,19 @@ impl IISPH {
                 pos_now = fluid.position,
                 vel_pred = fluid.solver_velocity_slots[0],
                 volume = fluid.volume,
-                neighbors = fluid.neighbor_list,
+                f_neighbors = fluid.neighbor_list,
                 boundary = boundary
             ],
             |id, id_s_f| {
                 let mut accu = 0.;
-                for &neighbor in neighbors.get_neighbors(id) {
+                for &f_neighbor in f_neighbors.get_neighbors(id) {
                     let r_vec = vector(
-                        &pos_now[neighbor],
+                        &pos_now[f_neighbor],
                         &pos_now[id],
                     );
                     accu -= params.time_increment
-                        * volume[neighbor]
-                        * (vel_pred[id] - vel_pred[neighbor]).dot(
+                        * volume[f_neighbor]
+                        * (vel_pred[id] - vel_pred[f_neighbor]).dot(
                             &K::kernel_gradient(
                                 &r_vec,
                                 params.kernel_support_radius,
@@ -141,15 +141,15 @@ impl IISPH {
                         );
                 }
                 for b in boundary.iter() {
-                    for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
+                    for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                         let r_vec = vector(
-                            b.position(boundary_neighbor),
+                            b.position(b_neighbor),
                             &pos_now[id],
                         );
                         accu -= params.time_increment
-                            * b.volume(boundary_neighbor)
+                            * b.volume(b_neighbor)
                             * (vel_pred[id]
-                                - *b.velocity(boundary_neighbor))
+                                - *b.velocity(b_neighbor))
                             .dot(&K::kernel_gradient(
                                 &r_vec,
                                 params.kernel_support_radius,
@@ -181,12 +181,12 @@ impl IISPH {
                 vel_pred = fluid.solver_velocity_slots[0],
                 volume = fluid.volume,
                 rest_volume = fluid.rest_volume,
-                neighbors = fluid.neighbor_list,
+                f_neighbors = fluid.neighbor_list,
                 boundary = boundary
             ],
             |id, id_s_f| {
                 let mut accu = 1. - rest_volume[id] / volume[id];
-                for &neighbor in neighbors.get_neighbors(id) {
+                for &f_neighbor in f_neighbors.get_neighbors(id) {
                     // select positions
                     let particle_pos = if with_pred_positions {
                         pos_pred[id]
@@ -194,9 +194,9 @@ impl IISPH {
                         pos_now[id]
                     };
                     let fluid_neighbor_pos = if with_pred_positions {
-                        pos_pred[neighbor]
+                        pos_pred[f_neighbor]
                     } else {
-                        pos_now[neighbor]
+                        pos_now[f_neighbor]
                     };
 
                     let r_vec = vector(
@@ -204,8 +204,8 @@ impl IISPH {
                         &particle_pos,
                     );
                     accu -= params.time_increment
-                        * volume[neighbor]
-                        * (vel_pred[id] - vel_pred[neighbor]).dot(
+                        * volume[f_neighbor]
+                        * (vel_pred[id] - vel_pred[f_neighbor]).dot(
                             &K::kernel_gradient(
                                 &r_vec,
                                 params.kernel_support_radius,
@@ -213,7 +213,7 @@ impl IISPH {
                         );
                 }
                 for b in boundary.iter() {
-                    for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
+                    for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                         // select position
                         let particle_pos = if with_pred_positions {
                             pos_pred[id]
@@ -222,13 +222,13 @@ impl IISPH {
                         };
 
                         let r_vec = vector(
-                            b.position(boundary_neighbor),
+                            b.position(b_neighbor),
                             &particle_pos,
                         );
                         accu -= params.time_increment
-                            * b.volume(boundary_neighbor)
+                            * b.volume(b_neighbor)
                             * (vel_pred[id]
-                                - *b.velocity(boundary_neighbor))
+                                - *b.velocity(b_neighbor))
                             .dot(&K::kernel_gradient(
                                 &r_vec,
                                 params.kernel_support_radius,
@@ -259,14 +259,14 @@ impl IISPH {
                 pos_pred = fluid.solver_position_slots[0],
                 mass = fluid.mass,
                 volume = fluid.volume,
-                neighbors = fluid.neighbor_list,
+                f_neighbors = fluid.neighbor_list,
                 boundary = boundary,
             ],
             |id, id_a_ff| {
                 // calc intermediate variables
                 let mut sum_fluid = Vector3::zeros();
                 let mut sum_fluid2 = 0.;
-                for &neighbor in neighbors.get_neighbors(id) {
+                for &f_neighbor in f_neighbors.get_neighbors(id) {
                     // select positions
                     let particle_pos = if with_pred_positions {
                         pos_pred[id]
@@ -274,16 +274,16 @@ impl IISPH {
                         pos_now[id]
                     };
                     let fluid_neighbor_pos = if with_pred_positions {
-                        pos_pred[neighbor]
+                        pos_pred[f_neighbor]
                     } else {
-                        pos_now[neighbor]
+                        pos_now[f_neighbor]
                     };
 
                     let r_vec = vector(
                         &fluid_neighbor_pos,
                         &particle_pos,
                     );
-                    sum_fluid += volume[neighbor]
+                    sum_fluid += volume[f_neighbor]
                         * K::kernel_gradient(
                             &r_vec,
                             params.kernel_support_radius,
@@ -291,8 +291,8 @@ impl IISPH {
 
                     sum_fluid2 -= params.time_increment.powi(2)
                         * volume[id]
-                        * volume[neighbor].powi(2)
-                        / mass[neighbor]
+                        * volume[f_neighbor].powi(2)
+                        / mass[f_neighbor]
                         * K::kernel_gradient(
                             &r_vec,
                             params.kernel_support_radius,
@@ -301,7 +301,7 @@ impl IISPH {
                 }
                 let mut sum_boundary = Vector3::zeros();
                 for b in boundary.iter() {
-                    for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
+                    for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                         // select position
                         let particle_pos = if with_pred_positions {
                             pos_pred[id]
@@ -310,10 +310,10 @@ impl IISPH {
                         };
 
                         let r_vec = vector(
-                            b.position(boundary_neighbor),
+                            b.position(b_neighbor),
                             &particle_pos,
                         );
-                        sum_boundary += b.volume(boundary_neighbor)
+                        sum_boundary += b.volume(b_neighbor)
                             * K::kernel_gradient(
                                 &r_vec,
                                 params.kernel_support_radius,
@@ -434,7 +434,7 @@ impl IISPH {
                     pos_pred = fluid.solver_position_slots[0],
                     pressure_acc_f = self.pressure_acc_f,
                     volume = fluid.volume,
-                    neighbors = fluid.neighbor_list,
+                    f_neighbors = fluid.neighbor_list,
                     boundary = boundary,
                     s_f = self.s_f,
                     a_ff = self.a_ff,
@@ -442,7 +442,7 @@ impl IISPH {
                 |id, id_pressure, id_pred_density_errors| {
                     // calculate the divergence of the velocity change due to the pressure acceleration: a_dot_p_f
                     let mut a_dot_p_f = 0.;
-                    for &neighbor in neighbors.get_neighbors(id) {
+                    for &neighbor in f_neighbors.get_neighbors(id) {
                         // select positions
                         let particle_pos = if with_pred_positions {
                             pos_pred[id]
@@ -468,7 +468,7 @@ impl IISPH {
                                 ));
                     }
                     for b in boundary.iter() {
-                        for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
+                        for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                             // select positions
                             let particle_pos = if with_pred_positions {
                                 pos_pred[id]
@@ -477,11 +477,11 @@ impl IISPH {
                             };
 
                             let r_vec = vector(
-                                b.position(boundary_neighbor),
+                                b.position(b_neighbor),
                                 &particle_pos,
                             );
                             a_dot_p_f += params.time_increment.powi(2)
-                                * b.volume(boundary_neighbor)
+                                * b.volume(b_neighbor)
                                 * pressure_acc_f[id]
                                     .dot(&K::kernel_gradient(
                                         &r_vec,
@@ -719,7 +719,6 @@ mod tests {
         fluid.solver_velocity_slots[0][0] = Vector3::new(1.0, 0.0, 0.0);
         fluid.volume[0] = 0.02;
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let boundary_vol = 0.01;
         // Reuse VolumeMapBoundary just as an empty boundary here — the
@@ -786,7 +785,6 @@ mod tests {
         fluid.volume[0] = dx.powi(3) * 0.5; // compressed
         solver.resize_scratch(fluid.len());
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.set_source_term_vp::<CubicBSpline3D>(&fluid, &boundary, &params, false);
@@ -848,7 +846,6 @@ mod tests {
         fluid.mass[0] = 0.5;
         solver.resize_scratch(fluid.len());
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.set_diagonal_element::<CubicBSpline3D>(&mut fluid, &boundary, &params, false);
@@ -987,7 +984,6 @@ mod tests {
             pos: boundary_pos,
             vol: boundary_vol,
         }]);
-        let neighbor_list = NeighborList::new(fluid.len());
 
         solver.set_diagonal_element::<CubicBSpline3D>(&mut fluid, &boundary, &params, false);
 

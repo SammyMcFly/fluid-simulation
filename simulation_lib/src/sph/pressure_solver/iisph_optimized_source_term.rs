@@ -17,7 +17,6 @@
 //! To prevent silent failures, the combination of this solver running with dynamic
 //! boundaries is guarded from running.
 use crate::iteration::zip_enumerate_mut;
-use crate::neighbor_search::NeighborList;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
@@ -122,7 +121,7 @@ impl PressureSolver for IISPHwOST {
                     vel_pred = fluid.solver_velocity_slots[0],
                     acceleration = fluid.acceleration,
                     volume = fluid.volume,
-                    neighbors = fluid.neighbor_list,
+                    f_neighbors = fluid.neighbor_list,
                     boundary = boundary,
                 ],
                 |id, id_position_pred, id_pressure_acc_f| {
@@ -131,13 +130,13 @@ impl PressureSolver for IISPHwOST {
                         + params.time_increment.powi(2) * acceleration[id]; // TODO uncomment
                     // calculate and set velocity gradient (Jacobian) as predicted velocity
                     let mut jac_vel = Matrix3::zeros();
-                    for &neighbor in neighbors.get_neighbors(id) {
+                    for &f_neighbor in f_neighbors.get_neighbors(id) {
                         let r_vec = vector(
-                            &pos_now[neighbor],
+                            &pos_now[f_neighbor],
                             &pos_now[id],
                         );
-                        jac_vel -= volume[neighbor]
-                            * (vel_pred[id] - vel_pred[neighbor]).outer(
+                        jac_vel -= volume[f_neighbor]
+                            * (vel_pred[id] - vel_pred[f_neighbor]).outer(
                                 &K::kernel_gradient(
                                     &r_vec,
                                     params.kernel_support_radius,
@@ -145,14 +144,14 @@ impl PressureSolver for IISPHwOST {
                             );
                     }
                     for b in boundary.iter() {
-                        for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
+                        for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                             let r_vec = vector(
-                                b.position(boundary_neighbor),
+                                b.position(b_neighbor),
                                 &pos_now[id],
                             );
-                            jac_vel -= b.volume(boundary_neighbor)
+                            jac_vel -= b.volume(b_neighbor)
                                 * (vel_pred[id]
-                                    - b.velocity(boundary_neighbor))
+                                    - b.velocity(b_neighbor))
                                 .outer(&K::kernel_gradient(
                                     &r_vec,
                                     params.kernel_support_radius,
@@ -208,7 +207,7 @@ impl PressureSolver for IISPHwOST {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::neighbor_search::{NeighborList, NeighborSearch};
+    use crate::neighbor_search::NeighborSearch;
     use crate::sph::GravityMode;
     use crate::sph::boundary_handling::{
         Boundary, BoundaryCheckpoint, BoundaryConstructionError, ForceOntoBoundary,
@@ -538,7 +537,6 @@ mod tests {
         fluid.volume[0] = rest_volume_for(0.3);
         fluid.acceleration[0] = g; // preexisting acceleration, expected to be discarded
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let mut properties = CurrentSystemProperties::default();
 
@@ -597,7 +595,6 @@ mod tests {
         fluid.volume[0] = rest_volume_for(0.3) * 0.5; // compressed -> nonzero pressure likely
         fluid.acceleration[0] = Vector3::zeros();
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
@@ -644,7 +641,6 @@ mod tests {
         fluid.volume[0] = rest_volume_for(0.3) * 0.5;
         fluid.acceleration[0] = Vector3::zeros();
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
             samples: vec![MockSample {

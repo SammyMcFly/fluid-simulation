@@ -1030,7 +1030,7 @@ impl cosmic::Application for AppModel {
         self.update_title()
     }
 
-    fn dialog(&self) -> Option<Element<Self::Message>> {
+    fn dialog(&self) -> Option<Element<'_, Self::Message>> {
         let dialog_page = self.dialog_page.as_ref()?;
 
         // Hilfs-Closure, damit's kompakt bleibt.

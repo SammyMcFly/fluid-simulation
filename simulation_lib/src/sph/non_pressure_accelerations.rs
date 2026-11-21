@@ -113,24 +113,24 @@ pub fn add_viscosity_acceleration<K: KernelFn>(
             vel_now = fluid.velocity,
             mass = fluid.mass,
             volume = fluid.volume,
-            neighbors = fluid.neighbor_list,
+            f_neighbors = fluid.neighbor_list,
             boundary = boundary
         ],
-        |id, id_acceleration, local_forces| {
+        |id, id_acceleration, forces_onto_b| {
             let mut accu = Vector3::zeros();
             // add viscostiy acceleration from other moving particles
-            for &neighbor in neighbors.get_neighbors(id) {
+            for &f_neighbor in f_neighbors.get_neighbors(id) {
                 let r_vec = vector(
-                    &pos_now[neighbor],
+                    &pos_now[f_neighbor],
                     &pos_now[id],
                 );
                 accu += params.fluid_viscosity
                     * 2.
                     * (3. + 2.)
-                    * volume[neighbor]
-                    * (vel_now[id] - vel_now[neighbor])
-                        .dot(&(pos_now[id] - pos_now[neighbor]))
-                    / ((pos_now[id] - pos_now[neighbor])
+                    * volume[f_neighbor]
+                    * (vel_now[id] - vel_now[f_neighbor])
+                        .dot(&(pos_now[id] - pos_now[f_neighbor]))
+                    / ((pos_now[id] - pos_now[f_neighbor])
                         .norm_squared()
                         + 0.01 * params.rest_density_grid_spacing.powi(2))
                     * K::kernel_gradient(
@@ -140,22 +140,22 @@ pub fn add_viscosity_acceleration<K: KernelFn>(
             }
             // add viscostiy acceleration contribution from boundary
             for (i, b) in boundary.iter().enumerate() {
-                for &boundary_neighbor in b.get_neighbors(id, RequestMode::ViscosityAcceleration) {
+                for &b_neighbor in b.get_neighbors(id, RequestMode::ViscosityAcceleration) {
                     let r_vec = vector(
-                        b.position(boundary_neighbor),
+                        b.position(b_neighbor),
                         &pos_now[id],
                     );
                     let acceleration = params.boundary_viscosity
                         * 2.
                         * (3. + 2.)
-                        * b.volume(boundary_neighbor)
-                        * (vel_now[id] - *b.velocity(boundary_neighbor))
+                        * b.volume(b_neighbor)
+                        * (vel_now[id] - *b.velocity(b_neighbor))
                             .dot(
                                 &(pos_now[id]
-                                    - *b.position(boundary_neighbor)),
+                                    - *b.position(b_neighbor)),
                             )
                         / ((pos_now[id]
-                            - *b.position(boundary_neighbor))
+                            - *b.position(b_neighbor))
                         .norm_squared()
                             + 0.01 * params.rest_density_grid_spacing.powi(2))
                         * K::kernel_gradient(
@@ -164,10 +164,10 @@ pub fn add_viscosity_acceleration<K: KernelFn>(
                         );
                     let force = mass[id] * acceleration;
                     if b.is_dynamic() {
-                        local_forces.push(ForceOntoBoundary {
+                        forces_onto_b.push(ForceOntoBoundary {
                             id: i,
                             force: -force,
-                            force_location: *b.position(boundary_neighbor),
+                            force_location: *b.position(b_neighbor),
                         });
                     }
                     accu += acceleration;
@@ -285,7 +285,7 @@ mod tests {
     /// only the predicted-velocity slot is used (by `calc_predicted_density`,
     /// and, via `set_pred_vel_by_applying_acc`, by `solve_and_add_acceleration`
     /// itself).
-    fn with_solver_slots(mut fluid: Fluid) -> Fluid {
+    fn _with_solver_slots(mut fluid: Fluid) -> Fluid {
         fluid.resize_slots(0, 0, 0, 1);
         fluid
     }
@@ -757,7 +757,6 @@ mod tests {
         fluid.acceleration[0] = Vector3::zeros();
         fluid.acceleration[1] = Vector3::zeros();
 
-        let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
 
@@ -782,7 +781,6 @@ mod tests {
             fluid.acceleration[0] = Vector3::zeros();
             fluid.acceleration[1] = Vector3::zeros();
 
-            let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
             let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
             add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
             fluid.acceleration[0]
@@ -803,7 +801,6 @@ mod tests {
         fluid.volume[0] = 0.02;
         fluid.acceleration[0] = Vector3::zeros();
 
-        let neighbor_list = NeighborList::new(fluid.len()); // no fluid neighbors registered
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_viscosity_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params);
 
@@ -825,8 +822,6 @@ mod tests {
         fluid.volume[0] = 0.02;
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
-
-        let neighbor_list = NeighborList::new(fluid.len()); // no fluid-fluid neighbors
 
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let boundary_vol = 0.01;
@@ -875,8 +870,6 @@ mod tests {
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
 
-        let neighbor_list = NeighborList::new(fluid.len());
-
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
@@ -922,8 +915,6 @@ mod tests {
         fluid.mass[1] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
         fluid.acceleration[1] = Vector3::zeros();
-
-        let neighbor_list = NeighborList::new(fluid.len()); // no fluid-fluid coupling
 
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {

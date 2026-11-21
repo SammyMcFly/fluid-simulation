@@ -410,23 +410,21 @@ impl BoundaryType {
     ) {
         self.update_positions_and_velocities();
 
-        let mut boundary_boundary_neighbor_list = NeighborList::new(self.len());
+        let mut boundary_b_neighbor_list = NeighborList::new(self.len());
         neighbor_search.rebuild_neighbor_list(
             kernel_support_radius,
             self.positions(),
             self.positions(),
-            &mut boundary_boundary_neighbor_list,
+            &mut boundary_b_neighbor_list,
         );
         for boundary_particle_index in 0..self.len() {
             // add inverse volume for every boundary neighbor
             let mut inverse_volume = 0.;
             // get boundary neighbors of boundary particles
-            for boundary_neighbor in
-                boundary_boundary_neighbor_list.get_neighbors(boundary_particle_index)
-            {
+            for b_neighbor in boundary_b_neighbor_list.get_neighbors(boundary_particle_index) {
                 let r_vec = vector(
                     self.position(boundary_particle_index),
-                    self.position(*boundary_neighbor),
+                    self.position(*b_neighbor),
                 );
                 inverse_volume += K::kernel_function(&r_vec, kernel_support_radius);
             }
@@ -479,7 +477,7 @@ impl BoundaryType {
         }
     }
 
-    fn positions_mut(&mut self) -> &mut Vec<Point3<f64>> {
+    fn _positions_mut(&mut self) -> &mut Vec<Point3<f64>> {
         match self {
             Self::StaticBoundary { position, .. } => position,
             Self::DynamicBoundary { position, .. } => position,
@@ -555,7 +553,7 @@ impl BoundaryType {
         }
     }
 
-    fn render_mesh_id_mut(&mut self) -> &mut u32 {
+    fn _render_mesh_id_mut(&mut self) -> &mut u32 {
         match self {
             Self::StaticBoundary { render_mesh_id, .. } => render_mesh_id,
             Self::DynamicBoundary { render_mesh_id, .. } => render_mesh_id,
@@ -575,7 +573,7 @@ impl BoundaryType {
         }
     }
 
-    fn boundary_neighbor_list_mut(&mut self) -> &mut NeighborList {
+    fn _boundary_neighbor_list_mut(&mut self) -> &mut NeighborList {
         match self {
             Self::StaticBoundary {
                 boundary_neighbor_list,

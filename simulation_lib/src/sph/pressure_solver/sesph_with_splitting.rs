@@ -1,6 +1,5 @@
 //! State equation SPH (SESPH) or weakly compressible SPH (WCSPH) pressure solver
 use crate::iteration::zip_enumerate_mut;
-use crate::neighbor_search::NeighborList;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
@@ -91,37 +90,37 @@ impl SESPHwSplitting {
                 vel_pred = fluid.solver_velocity_slots[0],
                 mass = fluid.mass,
                 rest_volume = fluid.rest_volume,
-                neighbors = fluid.neighbor_list,
+                f_neighbors = fluid.neighbor_list,
                 boundary = boundary,
             ],
             |id, density_pred| {
                 // reset density
                 let mut accu = 0.;
                 // add density for every neighbor
-                for &neighbor in neighbors.get_neighbors(id) {
+                for &f_neighbor in f_neighbors.get_neighbors(id) {
                     let r_vec = vector(
-                        &pos_now[neighbor],
+                        &pos_now[f_neighbor],
                         &pos_now[id],
                     );
-                    accu += mass[neighbor]
+                    accu += mass[f_neighbor]
                         * K::kernel_function(
                             &r_vec,
                             params.kernel_support_radius,
                         )
                         + params.time_increment
-                            * (vel_pred[id] - vel_pred[neighbor]).dot(&K::kernel_gradient(
+                            * (vel_pred[id] - vel_pred[f_neighbor]).dot(&K::kernel_gradient(
                                 &r_vec,
                                 params.kernel_support_radius,
                             ));
                 }
                 // add density for every boundary neighbor (mirror mass of moving sample onto boundary sample)
                 for b in boundary.iter() {
-                    for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
+                    for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                         let r_vec = vector(
-                            b.position(boundary_neighbor),
+                            b.position(b_neighbor),
                             &pos_now[id],
                         );
-                        accu += b.volume(boundary_neighbor)
+                        accu += b.volume(b_neighbor)
                             * mass[id]/rest_volume[id]
                             * K::kernel_function(
                                 &r_vec,
@@ -439,7 +438,6 @@ mod tests {
         fluid.mass[0] = 0.5;
         solver.resize_scratch(fluid.len());
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.calc_predicted_density::<CubicBSpline3D>(&mut fluid, &boundary, &params);
@@ -491,7 +489,6 @@ mod tests {
         fluid.mass[0] = 0.5;
         solver.resize_scratch(fluid.len());
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let boundary_vol = 0.01;
         let mut boundary = MockBoundary::default();
@@ -536,7 +533,6 @@ mod tests {
         let preexisting = Vector3::new(0.0, 0.0, -9.81);
         fluid.acceleration[0] = preexisting;
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let mut properties = CurrentSystemProperties::default();
 
@@ -617,7 +613,6 @@ mod tests {
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {

@@ -1,6 +1,5 @@
 //! State equation SPH (SESPH) or weakly compressible SPH (WCSPH) pressure solver
 use crate::iteration::zip_enumerate_mut;
-use crate::neighbor_search::NeighborList;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::BoundaryHandling;

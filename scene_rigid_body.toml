@@ -4,7 +4,7 @@ type = "Uniform" # Uniform, Radial
 # center = [0.0, 0.0, 0.0]
 
 [light]
-position = [ 2.0, 2.0, 100.0 ]
+position = [2.0, 2.0, 100.0]
 
 [meshes]
 cube_out = "/mnt/Code/fluid-simulation/cube_face_normals_outwards.obj"

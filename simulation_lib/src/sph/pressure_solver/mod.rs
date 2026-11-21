@@ -117,6 +117,7 @@ fn set_pred_vel_by_applying_acc(fluid: &mut Fluid, params: &SystemParameters, to
 /// - Colagrossi and Landrini 2003
 /// - Price et al. 2012
 /// - Band et al. 2018
+///
 /// and add it to respective samples.
 ///
 /// If `custom_target` is `None`, `fluid.acceleration` is used as the target.
@@ -154,17 +155,17 @@ fn add_pressure_acceleration<K: KernelFn>(
             mass = fluid.mass,
             volume = fluid.volume,
             pressure = fluid.pressure,
-            neighbors = fluid.neighbor_list,
+            f_neighbors = fluid.neighbor_list,
             boundary = boundary,
         ],
-        |id, target_acceleration, local_forces| {
+        |id, target_acceleration, forces_onto_b| {
             let mut accu = Vector3::zeros();
 
-            for &neighbor in neighbors.get_neighbors(id) {
-                let r_vec = vector(&pos[neighbor], &pos[id]);
+            for &f_neighbor in f_neighbors.get_neighbors(id) {
+                let r_vec = vector(&pos[f_neighbor], &pos[id]);
                 accu -= volume[id] / mass[id]
-                    * volume[neighbor]
-                    * (pressure[id] + pressure[neighbor])
+                    * volume[f_neighbor]
+                    * (pressure[id] + pressure[f_neighbor])
                     * K::kernel_gradient(&r_vec, params.kernel_support_radius);
             }
 
@@ -176,7 +177,7 @@ fn add_pressure_acceleration<K: KernelFn>(
                         * volume[id] * pressure[id] * b_neighbor_contr_grad;
 
                     if mirror_forces_onto_boundary && b.is_dynamic() {
-                        local_forces.push(ForceOntoBoundary {
+                        forces_onto_b.push(ForceOntoBoundary {
                             id: i,
                             force,
                             force_location: *b.position(b_neighbor),
@@ -241,16 +242,16 @@ fn add_pressure_acceleration2<K: KernelFn>(
             rest_volume = fluid.rest_volume,
             // volume = fluid.volume,
             pressure = fluid.pressure,
-            neighbors = fluid.neighbor_list,
+            f_neighbors = fluid.neighbor_list,
             boundary = boundary,
         ],
-        |id, target_acceleration, local_forces| {
+        |id, target_acceleration, forces_onto_b| {
             let mut accu = Vector3::zeros();
 
-            for &neighbor in neighbors.get_neighbors(id) {
-                let r_vec = vector(&pos[neighbor], &pos[id]);
-                accu -= 1. / mass[id]
-                    * (rest_volume[id] * rest_volume[id] * pressure[id] + rest_volume[neighbor] * rest_volume[neighbor] * pressure[neighbor])
+            for &f_neighbor in f_neighbors.get_neighbors(id) {
+                let r_vec = vector(&pos[f_neighbor], &pos[id]);
+                accu -= rest_volume[id] * rest_volume[f_neighbor] / mass[id]
+                    * (pressure[id] + pressure[f_neighbor])
                     * K::kernel_gradient(&r_vec, params.kernel_support_radius);
             }
 
@@ -259,7 +260,7 @@ fn add_pressure_acceleration2<K: KernelFn>(
                     let force = rest_volume[id] * pressure[id] * b_neighbor_contr_grad;
 
                     if mirror_forces_onto_boundary && b.is_dynamic() {
-                        local_forces.push(ForceOntoBoundary {
+                        forces_onto_b.push(ForceOntoBoundary {
                             id: i,
                             force,
                             force_location: *b.position(b_neighbor),
@@ -315,7 +316,7 @@ mod tests {
         boundary_pressure_acceleration_weighting: f64,
     ) -> SystemParameters {
         #[cfg(not(feature = "cfl_time_step"))]
-        let mut params = SystemParameters::new(
+        let params = SystemParameters::new(
             time_increment,
             rest_density_grid_spacing,
             kernel_support_radius,
@@ -700,7 +701,6 @@ mod tests {
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::new(42.0, 42.0, 42.0); // must be discarded
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_pressure_acceleration::<CubicBSpline3D>(
             None,
@@ -780,7 +780,6 @@ mod tests {
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let boundary_vol = 0.01;
         let mut boundary = MockBoundary::default();
@@ -835,7 +834,6 @@ mod tests {
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
@@ -889,7 +887,6 @@ mod tests {
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::new(7.0, 7.0, 7.0); // must stay untouched
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
             samples: vec![MockSample {
@@ -944,7 +941,6 @@ mod tests {
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
             samples: vec![MockSample {
@@ -993,7 +989,6 @@ mod tests {
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
 
-        let neighbor_list = NeighborList::new(fluid.len());
         let boundary_pos = Point3::new(0.0, 0.0, 0.0);
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {

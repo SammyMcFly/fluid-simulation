@@ -24,7 +24,7 @@ pub fn get_volume<K: KernelFn>(
         mut [volume],
         ref [
             position_eval = position_eval,
-            neighbors = neighboring_samples,
+            f_neighbors = neighboring_samples,
             sample_positions = sample_positions,
             rest_volume = rest_volume,
             boundary = boundary,
@@ -32,12 +32,12 @@ pub fn get_volume<K: KernelFn>(
         |id, id_volume| {
             let mut accu = 0.;
             // add volume for every neighbor
-            for &neighbor in neighbors.get_neighbors(id) {
+            for &f_neighbor in f_neighbors.get_neighbors(id) {
                 let r_vec = vector(
-                    &sample_positions[neighbor],
+                    &sample_positions[f_neighbor],
                     &position_eval[id],
                 );
-                accu += rest_volume[neighbor]
+                accu += rest_volume[f_neighbor]
                     * K::kernel_function(
                         &r_vec,
                         params.kernel_support_radius,
@@ -45,12 +45,12 @@ pub fn get_volume<K: KernelFn>(
             }
             // add volume contribution from boundary
             for b in boundary.iter() {
-                for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
+                for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                     let r_vec = vector(
-                        b.position(boundary_neighbor),
+                        b.position(b_neighbor),
                         &position_eval[id],
                     );
-                    accu += b.volume(boundary_neighbor)
+                    accu += b.volume(b_neighbor)
                         * K::kernel_function(
                             &r_vec,
                             params.kernel_support_radius,
@@ -78,7 +78,7 @@ pub fn get_speed<K: KernelFn>(
         mut [speed],
         ref [
             pos_now_eval = position_eval,
-            neighbors = neighboring_samples,
+            f_neighbors = neighboring_samples,
             sample_positions = sample_positions,
             sample_velocities = sample_velocities,
             sample_volumes = sample_volumes,
@@ -88,13 +88,13 @@ pub fn get_speed<K: KernelFn>(
         |id, id_speed| {
             let mut accu = Vector3::zeros();
             // add velocity for every neighbor
-            for &neighbor in neighbors.get_neighbors(id) {
+            for &f_neighbor in f_neighbors.get_neighbors(id) {
                 let r_vec = vector(
                     &pos_now_eval[id],
-                    &sample_positions[neighbor],
+                    &sample_positions[f_neighbor],
                 );
-                accu += sample_velocities[neighbor]
-                    * sample_volumes[neighbor]
+                accu += sample_velocities[f_neighbor]
+                    * sample_volumes[f_neighbor]
                     * K::kernel_function(
                         &r_vec,
                         params.kernel_support_radius,
@@ -102,13 +102,13 @@ pub fn get_speed<K: KernelFn>(
             }
             // add contribution from boundary
             for b in boundary.iter() {
-                for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
+                for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                     let r_vec = vector(
                         &pos_now_eval[id],
-                        b.position(boundary_neighbor),
+                        b.position(b_neighbor),
                     );
-                    accu += *b.velocity(boundary_neighbor)
-                        * b.volume(boundary_neighbor)
+                    accu += *b.velocity(b_neighbor)
+                        * b.volume(b_neighbor)
                         * K::kernel_function(
                             &r_vec,
                             params.kernel_support_radius,
@@ -134,7 +134,7 @@ pub fn get_density<K: KernelFn>(
         mut [density],
         ref [
             position_eval = position_eval,
-            neighbors = neighboring_samples,
+            f_neighbors = neighboring_samples,
             sample_positions = sample_positions,
             sample_masses = sample_masses,
             // boundary = boundary,
@@ -143,25 +143,25 @@ pub fn get_density<K: KernelFn>(
         |id, id_density| {
             let mut accu = 0.;
             // add volume for every neighbor
-            for &neighbor in neighbors.get_neighbors(id) {
+            for &f_neighbor in f_neighbors.get_neighbors(id) {
                 let r_vec = vector(
                     &position_eval[id],
-                    &sample_positions[neighbor],
+                    &sample_positions[f_neighbor],
                 );
-                accu += sample_masses[neighbor]
+                accu += sample_masses[f_neighbor]
                     * K::kernel_function(
                         &r_vec,
                         params.kernel_support_radius,
                     );
             }
             // // add contribution from boundary
-            // for &boundary_neighbor in boundary.get_neighbors(id) {
+            // for &b_neighbor in boundary.get_neighbors(id) {
             //     let r_vec = vector(
             //         &position_eval[id],
-            //         boundary.pos_now(boundary_neighbor),
+            //         boundary.pos_now(b_neighbor),
             //     );
-            //     accu += *boundary.density(boundary_neighbor)
-            //         *boundary.volume(boundary_neighbor)
+            //     accu += *boundary.density(b_neighbor)
+            //         *boundary.volume(b_neighbor)
             //         * K::kernel_function(
             //             &r_vec,
             //             params.kernel_support_radius,
@@ -174,12 +174,12 @@ pub fn get_density<K: KernelFn>(
 
 /// Calculate and set density for all positions at the current point in time
 pub fn get_density_error<K: KernelFn>(
-    density_err: &mut Vec<f64>,
-    position_eval: &Vec<Point3<f64>>,
+    density_err: &mut [f64],
+    position_eval: &[Point3<f64>],
     neighboring_samples: &NeighborList,
-    sample_positions: &Vec<Point3<f64>>,
-    sample_volumes: &Vec<f64>,
-    rest_volume: &Vec<f64>,
+    sample_positions: &[Point3<f64>],
+    sample_volumes: &[f64],
+    rest_volume: &[f64],
     // boundary: &impl BoundaryHandling,
     params: &SystemParameters,
 ) {
@@ -187,7 +187,7 @@ pub fn get_density_error<K: KernelFn>(
         mut [density_err],
         ref [
             position_eval = position_eval,
-            neighbors = neighboring_samples,
+            f_neighbors = neighboring_samples,
             sample_positions = sample_positions,
             sample_volumes = sample_volumes,
             // boundary = boundary,
@@ -196,31 +196,31 @@ pub fn get_density_error<K: KernelFn>(
         |id, id_density_err| {
             let mut accu = 0.;
             // add volume for every neighbor
-            for &neighbor in neighbors.get_neighbors(id) {
+            for &f_neighbor in f_neighbors.get_neighbors(id) {
                 let r_vec = vector(
                     &position_eval[id],
-                    &sample_positions[neighbor],
+                    &sample_positions[f_neighbor],
                 );
-                let err = if sample_volumes[neighbor] < rest_volume[neighbor] {
-                    rest_volume[neighbor] / sample_volumes[neighbor] - 1.
+                let err = if sample_volumes[f_neighbor] < rest_volume[f_neighbor] {
+                    rest_volume[f_neighbor] / sample_volumes[f_neighbor] - 1.
                 } else {
                     continue;
                 };
                 accu += err
-                    * sample_volumes[neighbor]
+                    * sample_volumes[f_neighbor]
                     * K::kernel_function(
                         &r_vec,
                         params.kernel_support_radius,
                     );
             }
             // // add contribution from boundary
-            // for &boundary_neighbor in boundary.get_neighbors(id) {
+            // for &b_neighbor in boundary.get_neighbors(id) {
             //     let r_vec = vector(
             //         &position_eval[id],
-            //         boundary.pos_now(boundary_neighbor),
+            //         boundary.pos_now(b_neighbor),
             //     );
-            //     accu += *boundary.density(boundary_neighbor)
-            //         *boundary.volume(boundary_neighbor)
+            //     accu += *boundary.density(b_neighbor)
+            //         *boundary.volume(b_neighbor)
             //         * K::kernel_function(
             //             &r_vec,
             //             params.kernel_support_radius,
@@ -246,7 +246,7 @@ pub fn get_pressure<K: KernelFn>(
         mut [pressure],
         ref [
             pos_now_eval = position_eval,
-            neighbors = neighboring_samples,
+            f_neighbors = neighboring_samples,
             sample_positions = sample_positions,
             sample_volumes = sample_volumes,
             sample_pressure = sample_pressure,
@@ -256,26 +256,26 @@ pub fn get_pressure<K: KernelFn>(
         |id, id_pressure| {
             let mut accu = 0.;
             // add velocity for every neighbor
-            for &neighbor in neighbors.get_neighbors(id) {
+            for &f_neighbor in f_neighbors.get_neighbors(id) {
                 let r_vec = vector(
                     &pos_now_eval[id],
-                    &sample_positions[neighbor],
+                    &sample_positions[f_neighbor],
                 );
-                accu += sample_pressure[neighbor]
-                    * sample_volumes[neighbor]
+                accu += sample_pressure[f_neighbor]
+                    * sample_volumes[f_neighbor]
                     * K::kernel_function(
                         &r_vec,
                         params.kernel_support_radius,
                     );
             }
             // // add contribution from boundary
-            // for &boundary_neighbor in boundary.get_neighbors(id) {
+            // for &b_neighbor in boundary.get_neighbors(id) {
             //     let r_vec = vector(
             //         &pos_now_eval[id],
-            //         boundary.pos_now(boundary_neighbor),
+            //         boundary.pos_now(b_neighbor),
             //     );
-            //     accu += *boundary.vel_now(boundary_neighbor)
-            //         * *boundary.volume(boundary_neighbor)
+            //     accu += *boundary.vel_now(b_neighbor)
+            //         * *boundary.volume(b_neighbor)
             //         * K::kernel_function(
             //             &r_vec,
             //             params.kernel_support_radius,
@@ -303,7 +303,7 @@ pub fn get_kinetic_energy<K: KernelFn>(
         mut [kinetic_energy],
         ref [
             pos_now_eval = position_eval,
-            neighbors = neighboring_samples,
+            f_neighbors = neighboring_samples,
             sample_positions = sample_positions,
             sample_velocities = sample_velocities,
             sample_volumes = sample_volumes,
@@ -314,28 +314,28 @@ pub fn get_kinetic_energy<K: KernelFn>(
         |id, id_kinetic_energy| {
             let mut accu = 0.;
             // add velocity for every neighbor
-            for &neighbor in neighbors.get_neighbors(id) {
+            for &f_neighbor in f_neighbors.get_neighbors(id) {
                 let r_vec = vector(
                     &pos_now_eval[id],
-                    &sample_positions[neighbor],
+                    &sample_positions[f_neighbor],
                 );
-                accu += 0.5 * sample_masses[neighbor]
-                    * sample_velocities[neighbor].norm_squared()
-                    * sample_volumes[neighbor]
+                accu += 0.5 * sample_masses[f_neighbor]
+                    * sample_velocities[f_neighbor].norm_squared()
+                    * sample_volumes[f_neighbor]
                     * K::kernel_function(
                         &r_vec,
                         params.kernel_support_radius,
                     );
             }
             // // add contribution from boundary
-            // for &boundary_neighbor in boundary.get_neighbors(id) {
+            // for &b_neighbor in boundary.get_neighbors(id) {
             //     let r_vec = vector(
             //         &pos_now_eval[id],
-            //         boundary.pos_now(boundary_neighbor),
+            //         boundary.pos_now(b_neighbor),
             //     );
-            //     accu += 0.5 * boundary.density(boundary_neighbor)
-            //         * boundary.vel_now(boundary_neighbor).norm_squared()
-            //         * boundary.volume(boundary_neighbor).powi(2)
+            //     accu += 0.5 * boundary.density(b_neighbor)
+            //         * boundary.vel_now(b_neighbor).norm_squared()
+            //         * boundary.volume(b_neighbor).powi(2)
             //         * K::kernel_function(
             //                 &r_vec,
             //             params.kernel_support_radius,
