@@ -57,7 +57,7 @@ pub enum GravityMode {
     },
 }
 
-/// Add gravity acceleration to all fluid particles and dynamic boundaries,
+/// Add gravity acceleration to all fluid samples and dynamic boundaries,
 /// according to `mode`.
 pub fn add_gravity_acceleration<B: BoundaryHandling>(
     fluid: &mut Fluid,
@@ -100,7 +100,7 @@ pub fn add_gravity_acceleration<B: BoundaryHandling>(
     }
 }
 
-/// Calculate viscosity acceleration at current time and add it to respective particles
+/// Calculate viscosity acceleration at current time and add it to respective fluid samples
 pub fn add_viscosity_acceleration<K: KernelFn>(
     fluid: &mut Fluid,
     boundary: &mut impl BoundaryHandling,

@@ -935,15 +935,15 @@ impl<'a> SDFnWrapper<'a> {
     ) -> Result<f64, EvaluationError> {
         let sd_center = match self.sdfn.function(point) {
             Ok(v) => v,
-            Err(_) => return Ok(0.0), // pruned cell → outside band → treat as 0
+            Err(_) => return Ok(0.0), // pruned cell → outside band → treat as volume 0
         };
 
-        // All points in the ball are outside kernel support → integral is exactly 0
+        // All points in the ball are farther away from the boundary than kernel support and therefore for all point the cubic_extension_fn is 0 → integral is exactly 0
         if sd_center >= 2.0 * kernel_support_radius {
             return Ok(0.0);
         }
 
-        // All points in the ball are inside the surface → integrand is exactly 1
+        // For all points in the ball the cubic_extension_fn is 1 → integrand is the complete ball volume
         if sd_center <= -kernel_support_radius {
             return Ok(4.0 / 3.0 * std::f64::consts::PI * kernel_support_radius.powi(3));
         }

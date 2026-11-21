@@ -178,6 +178,7 @@ impl ContactProblem {
     }
 }
 
+/// Per contact cell variables, which define an iteration
 #[derive(Debug, Default, Clone)]
 pub struct ContactIterate {
     pub(super) p: Vec<f64>,     // p_c^k
@@ -291,6 +292,7 @@ impl ContactIterate {
     }
 }
 
+/// Per rigid body variables
 #[derive(Debug, Default, Clone)]
 pub struct BodyScratch {
     pub(super) extra_force: Vec<Vector3<f64>>,
