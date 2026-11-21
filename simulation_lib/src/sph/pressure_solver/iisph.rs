@@ -376,8 +376,7 @@ impl IISPH {
             TerminationCondition::AfterIteration(number) => solver_iteration > *number,
             TerminationCondition::TargetDensityError(tde) => {
                 let min_solver_iterations = 2;
-                let max_solver_iteration = u32::MAX;
-                // let max_solver_iteration = 100;
+                let max_solver_iteration = 5000;
                 (solver_iteration > min_solver_iterations && predicted_density_error < *tde)
                     || solver_iteration >= max_solver_iteration
             }
