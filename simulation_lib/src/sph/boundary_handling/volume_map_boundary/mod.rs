@@ -850,7 +850,7 @@ impl DiscretizedBoundaryFields {
         let vm = CubicSerendipityDiscretization::new(
             x_min,
             x_max,
-            Some(0.),
+            None,
             None,
             dx,
             &|p| {
