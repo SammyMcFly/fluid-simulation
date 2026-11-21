@@ -3,16 +3,19 @@ mod fluid_pressure;
 
 use fluid_pressure::{FluidIterate, FluidProblem, FluidScratch};
 
+use crate::iteration::zip_enumerate_mut;
 use crate::lcp_solver::{LcpSolver, LcpSolverVariant};
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
-use crate::sph::pressure_solver::add_pressure_acceleration;
 use crate::sph::pressure_solver::add_pressure_acceleration2;
 use crate::sph::pressure_solver::{PressureSolver, SolverMeasurementInfo};
 use crate::sph::setup::input::Parameters;
+
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
 
 #[allow(dead_code)]
 pub enum TerminationCondition {
@@ -152,6 +155,13 @@ impl LCPSPH {
         it.update_residuals::<K>(problem, fluid, boundary, params, scratch);
         assert!(it.v_err.iter().all(|v| v.is_finite()), "NaN/Inf in v_err");
 
+        zip_enumerate_mut!(
+            mut [fluid.pressure],
+            ref [],
+            |_id, id_pressure| {
+                *id_pressure = 0.;
+            }
+        );
         let p1 = problem.jacobi_step(&fluid.pressure, it);
         it.solver.start(&mut fluid.pressure, p1);
 
