@@ -20,8 +20,7 @@ use crate::utilities::triangle_mesh::MeshContainer;
 use crate::utilities::triangle_mesh::RenderMesh;
 use crate::utilities::vector;
 
-use nalgebra::Isometry3;
-use nalgebra::{Point3, Vector3};
+use nalgebra::{Isometry3, Matrix3, Point3, Vector3};
 use parry3d_f64::mass_properties::MassProperties;
 use parry3d_f64::shape::Shape;
 use rayon::prelude::*;
@@ -63,10 +62,10 @@ impl BoundaryHandling for StaticSampleBoundary {
         let position = sample_triangle_mesh_surface(trimesh, 0.7 * rest_density_grid_spacing);
         let len = position.len();
         let boundary = BoundaryType::StaticBoundary {
-            // boundary_id: boundary.boundary_id,
             position,
             velocity: vec![Vector3::zeros(); len],
             volume: vec![0.; len],
+            contr_grad_pairs: vec![vec![]; len],
             render_mesh: mesh.render_mesh(boundary.render_vertex_normals).clone(),
             render_mesh_id: boundary.boundary_id,
             boundary_neighbor_list: NeighborList::default(),
@@ -117,6 +116,7 @@ impl BoundaryHandling for StaticSampleBoundary {
             position: vec![Point3::origin(); len],
             velocity: vec![Vector3::zeros(); len],
             volume: vec![0.; len],
+            contr_grad_pairs: vec![vec![]; len],
             render_mesh: mesh.render_mesh(boundary.render_vertex_normals).clone(),
             render_mesh_id: boundary.boundary_id,
             state: Box::new(RigidBodyMotion::new(
@@ -154,7 +154,7 @@ impl BoundaryHandling for StaticSampleBoundary {
         }
     }
 
-    fn rebuild_neighbor_list(
+    fn rebuild_neighbor_list<K: KernelFn>(
         &mut self,
         neighbor_search: &mut impl NeighborSearch,
         search_range: f64,
@@ -162,13 +162,30 @@ impl BoundaryHandling for StaticSampleBoundary {
         kernel_support_radius: f64,
     ) {
         for b in &mut self.boundaries {
-            let (boundary_position, neighbor_list) = b.position_and_boundary_neighbor_list_mut();
-            neighbor_search.rebuild_neighbor_list(
-                search_range,
-                positions,
-                boundary_position,
-                neighbor_list,
-            );
+            {
+                let (boundary_position, neighbor_list) =
+                    b.position_and_boundary_neighbor_list_mut();
+                neighbor_search.rebuild_neighbor_list(
+                    search_range,
+                    positions,
+                    boundary_position,
+                    neighbor_list,
+                );
+            }
+            let pair_grads: Vec<Vec<Vector3<f64>>> = positions
+                .iter()
+                .enumerate()
+                .map(|(id, pos)| {
+                    b.get_neighbors(id, RequestMode::Normal)
+                        .iter()
+                        .map(|&bn| {
+                            let r_vec = vector(b.position(bn), pos);
+                            b.volume(bn) * K::kernel_gradient(&r_vec, kernel_support_radius)
+                        })
+                        .collect()
+                })
+                .collect();
+            *b.contribution_gradients_mut() = pair_grads;
         }
     }
 
@@ -293,6 +310,8 @@ pub enum BoundaryType {
         velocity: Vec<Vector3<f64>>,
         /// volume (necessary for sph fluid)
         volume: Vec<f64>,
+        /// contribution gradient G_f (necessary for lcp pressure solver)
+        contr_grad_pairs: Vec<Vec<Vector3<f64>>>,
         render_mesh: RenderMesh,
         render_mesh_id: u32,
         /// List of boundary neighbors
@@ -305,6 +324,8 @@ pub enum BoundaryType {
         velocity: Vec<Vector3<f64>>,
         /// volume (necessary for sph fluid)
         volume: Vec<f64>,
+        /// contribution gradient G_f (necessary for lcp pressure solver)
+        contr_grad_pairs: Vec<Vec<Vector3<f64>>>,
         render_mesh: RenderMesh,
         render_mesh_id: u32,
         state: Box<RigidBodyMotion>,
@@ -330,6 +351,10 @@ impl Boundary for BoundaryType {
         self.volumes()[id]
     }
 
+    fn contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
+        &self.contribution_gradients()[id]
+    }
+
     fn add_acceleration(&mut self, acceleration: Vector3<f64>) {
         let force = match self {
             Self::StaticBoundary { .. } => None,
@@ -349,6 +374,27 @@ impl Boundary for BoundaryType {
         match self {
             Self::StaticBoundary { .. } => None,
             Self::DynamicBoundary { state, .. } => Some(state.center_of_mass()),
+        }
+    }
+
+    fn mass(&self) -> Option<f64> {
+        match self {
+            Self::StaticBoundary { .. } => None,
+            Self::DynamicBoundary { state, .. } => Some(state.mass()),
+        }
+    }
+
+    fn inv_inertia_world(&self) -> Option<Matrix3<f64>> {
+        match self {
+            Self::StaticBoundary { .. } => None,
+            Self::DynamicBoundary { state, .. } => Some(state.inv_inertia_world()),
+        }
+    }
+
+    fn body_velocity_at(&self, position: &Point3<f64>) -> Vector3<f64> {
+        match self {
+            Self::StaticBoundary { .. } => Vector3::zeros(),
+            Self::DynamicBoundary { state, .. } => state.velocity_at(position),
         }
     }
 }
@@ -409,7 +455,7 @@ impl BoundaryType {
                     ref [position_body = position_body],
                     |id, id_pos, id_vel| {
                         *id_pos = state.local_to_world(&position_body[id]);
-                        *id_vel = state.velocity_at_point(id_pos);
+                        *id_vel = state.velocity_at(id_pos);
                     }
                 );
             }
@@ -465,6 +511,28 @@ impl BoundaryType {
         match self {
             Self::StaticBoundary { volume, .. } => volume,
             Self::DynamicBoundary { volume, .. } => volume,
+        }
+    }
+
+    fn contribution_gradients(&self) -> &Vec<Vec<Vector3<f64>>> {
+        match self {
+            Self::StaticBoundary {
+                contr_grad_pairs, ..
+            } => contr_grad_pairs,
+            Self::DynamicBoundary {
+                contr_grad_pairs, ..
+            } => contr_grad_pairs,
+        }
+    }
+
+    fn contribution_gradients_mut(&mut self) -> &mut Vec<Vec<Vector3<f64>>> {
+        match self {
+            Self::StaticBoundary {
+                contr_grad_pairs, ..
+            } => contr_grad_pairs,
+            Self::DynamicBoundary {
+                contr_grad_pairs, ..
+            } => contr_grad_pairs,
         }
     }
 
@@ -604,6 +672,7 @@ mod tests {
             position: vec![Point3::origin(); len],
             velocity: vec![Vector3::zeros(); len],
             volume: vec![0.; len],
+            contr_grad_pairs: vec![vec![]; len],
             render_mesh: RenderMesh::default(),
             render_mesh_id: 0,
             state: Box::new(RigidBodyMotion::new(
@@ -625,6 +694,7 @@ mod tests {
             position,
             velocity: vec![Vector3::zeros(); len],
             volume: vec![0.; len],
+            contr_grad_pairs: vec![vec![]; len],
             render_mesh: RenderMesh::default(),
             render_mesh_id: 0,
             boundary_neighbor_list: NeighborList::default(),

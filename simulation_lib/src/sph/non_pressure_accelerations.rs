@@ -358,12 +358,28 @@ mod tests {
             self.samples[id].volume
         }
 
+        fn contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
+            unimplemented!()
+        }
+
         fn add_acceleration(&mut self, acceleration: Vector3<f64>) {
             self.accumulated_acceleration += acceleration;
         }
 
         fn center_of_mass(&self) -> Option<Point3<f64>> {
             self.center_of_mass
+        }
+
+        fn mass(&self) -> Option<f64> {
+            unimplemented!()
+        }
+
+        fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
+            unimplemented!()
+        }
+
+        fn body_velocity_at(&self, position: &Point3<f64>) -> Vector3<f64> {
+            unimplemented!()
         }
     }
 
@@ -421,7 +437,7 @@ mod tests {
         ) {
         }
 
-        fn rebuild_neighbor_list(
+        fn rebuild_neighbor_list<K: KernelFn>(
             &mut self,
             _neighbor_search: &mut impl NeighborSearch,
             _within_range: f64,

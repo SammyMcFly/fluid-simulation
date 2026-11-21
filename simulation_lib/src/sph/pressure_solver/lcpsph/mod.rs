@@ -40,6 +40,8 @@ impl PressureSolver for LCPSPH {
     const POSITION_SLOTS: usize = 1; // kept alive only for the currently-dead `with_pred_positions=true` path
     const VELOCITY_SLOTS: usize = 1; // live: written by `set_pred_vel_by_applying_acc`, read by `set_source_term_vp`/`set_diagonal_element`
 
+    const SUPPORTS_DYNAMIC_BOUNDARIES: bool = false;
+
     fn new(params: &Parameters) -> Self {
         Self {
             target_density_error: params.target_density_error / 100.,

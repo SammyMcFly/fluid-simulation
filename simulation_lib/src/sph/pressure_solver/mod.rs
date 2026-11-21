@@ -169,19 +169,17 @@ fn add_pressure_acceleration<K: KernelFn>(
             }
 
             for (i, b) in boundary.iter().enumerate() {
-                for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
+                for (&b_neighbor, &b_neighbor_contr_grad) in b.get_neighbors(id, RequestMode::Normal).iter().zip(b.contribution_gradients(id)) {
                     let weighting = params.boundary_pressure_acceleration_weighting;
-                    let r_vec = vector(b.position(boundary_neighbor), &pos[id]);
-                    let force = 2. * weighting * volume[id]
-                        * b.volume(boundary_neighbor)
-                        * pressure[id]
-                        * K::kernel_gradient(&r_vec, params.kernel_support_radius);
+                    let force = weighting
+                        * 2.
+                        * volume[id] * pressure[id] * b_neighbor_contr_grad;
 
                     if mirror_forces_onto_boundary && b.is_dynamic() {
                         local_forces.push(ForceOntoBoundary {
                             id: i,
                             force,
-                            force_location: *b.position(boundary_neighbor),
+                            force_location: *b.position(b_neighbor),
                         });
                     }
                     accu -= force / mass[id];
@@ -203,8 +201,9 @@ fn add_pressure_acceleration<K: KernelFn>(
 }
 
 /// Locally calculate pressure acceleration according to
-/// - Probst et al. 2023
-/// and add it to respective samples.
+/// - Treumann 2026
+///
+/// and add it to respective fluid samples.
 ///
 /// If `custom_target` is `None`, `fluid.acceleration` is used as the target.
 /// If `mirror_forces_onto_boundary` is `true`, the reaction force onto each
@@ -256,18 +255,14 @@ fn add_pressure_acceleration2<K: KernelFn>(
             }
 
             for (i, b) in boundary.iter().enumerate() {
-                for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
-                    let weighting = params.boundary_pressure_acceleration_weighting;
-                    let r_vec = vector(b.position(boundary_neighbor), &pos[id]);
-                    let force = weighting
-                        * rest_volume[id] * b.volume(boundary_neighbor) * pressure[id] // rest_volume[id]
-                        * K::kernel_gradient(&r_vec, params.kernel_support_radius);
+                for (&b_neighbor, &b_neighbor_contr_grad) in b.get_neighbors(id, RequestMode::Normal).iter().zip(b.contribution_gradients(id)) {
+                    let force = rest_volume[id] * pressure[id] * b_neighbor_contr_grad;
 
                     if mirror_forces_onto_boundary && b.is_dynamic() {
                         local_forces.push(ForceOntoBoundary {
                             id: i,
                             force,
-                            force_location: *b.position(boundary_neighbor),
+                            force_location: *b.position(b_neighbor),
                         });
                     }
                     accu -= force / mass[id];
@@ -446,12 +441,28 @@ mod tests {
             self.samples[id].volume
         }
 
+        fn contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
+            todo!()
+        }
+
         fn add_acceleration(&mut self, acceleration: Vector3<f64>) {
             self.accumulated_acceleration += acceleration;
         }
 
         fn center_of_mass(&self) -> Option<Point3<f64>> {
             self.center_of_mass
+        }
+
+        fn mass(&self) -> Option<f64> {
+            unimplemented!()
+        }
+
+        fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
+            unimplemented!()
+        }
+
+        fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
+            unimplemented!()
         }
     }
 
@@ -507,7 +518,7 @@ mod tests {
         ) {
         }
 
-        fn rebuild_neighbor_list(
+        fn rebuild_neighbor_list<K: KernelFn>(
             &mut self,
             _neighbor_search: &mut impl NeighborSearch,
             _within_range: f64,

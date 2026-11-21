@@ -19,7 +19,7 @@ use crate::{
 };
 
 use bincode::{Decode, Encode};
-use nalgebra::{Point3, Vector3};
+use nalgebra::{Matrix3, Point3, Vector3};
 use serde::{Deserialize, Serialize};
 
 /// Errors that can occur while constructing a boundary
@@ -69,7 +69,7 @@ pub trait BoundaryHandling: Send + Sync + Clone {
         boundary_rest_volume_weighting: f64,
     );
 
-    fn rebuild_neighbor_list(
+    fn rebuild_neighbor_list<K: KernelFn>(
         &mut self,
         neighbor_search: &mut impl NeighborSearch,
         search_range: f64,
@@ -112,6 +112,9 @@ pub trait Boundary: Send + Sync {
 
     fn volume(&self, id: usize) -> f64;
 
+    /// Gradienten G_f, ausgerichtet an `get_neighbors(id, RequestMode::Normal)`.
+    fn contribution_gradients(&self, id: usize) -> &[Vector3<f64>];
+
     fn is_dynamic(&self) -> bool {
         self.center_of_mass().is_some()
     }
@@ -119,6 +122,14 @@ pub trait Boundary: Send + Sync {
     fn add_acceleration(&mut self, acceleration: Vector3<f64>);
 
     fn center_of_mass(&self) -> Option<Point3<f64>>;
+
+    /// Total body mass.
+    fn mass(&self) -> Option<f64>;
+
+    /// World-frame inverse inertia tensor at the current orientation.
+    fn inv_inertia_world(&self) -> Option<Matrix3<f64>>;
+
+    fn body_velocity_at(&self, position: &Point3<f64>) -> Vector3<f64>;
 }
 
 #[derive(Debug, Clone, Copy, Default)]

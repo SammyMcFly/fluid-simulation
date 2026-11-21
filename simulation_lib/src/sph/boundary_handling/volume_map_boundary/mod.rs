@@ -25,10 +25,10 @@ use crate::utilities::discretization::{
     CubicSerendipityDiscretization, DiscretizationError, EvaluationError,
     gauss_legendre_integrate_ball,
 };
-use crate::utilities::euler_deg_to_quaternion;
 use crate::utilities::triangle_mesh::{MeshContainer, RenderMesh};
+use crate::utilities::{euler_deg_to_quaternion, vector};
 
-use nalgebra::{Isometry3, Point3, Vector3};
+use nalgebra::{Isometry3, Matrix3, Point3, Vector3};
 use num_traits::Zero;
 use parry3d_f64::mass_properties::MassProperties;
 use parry3d_f64::math::Pose;
@@ -429,7 +429,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
     ) {
     }
 
-    fn rebuild_neighbor_list(
+    fn rebuild_neighbor_list<K: KernelFn>(
         &mut self,
         _neighbor_search: &mut impl NeighborSearch,
         search_range: f64,
@@ -451,6 +451,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                 pos: Vec<Point3<f64>>,
                 vel: Vec<Vector3<f64>>,
                 vol: Vec<f64>,
+                contr_grad: Vec<Vector3<f64>>,
                 v_pos: Vec<Point3<f64>>,
                 v_vel: Vec<Vector3<f64>>,
                 v_vol: Vec<f64>,
@@ -468,6 +469,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                         pos: Vec::new(),
                         vel: Vec::new(),
                         vol: Vec::new(),
+                        contr_grad: Vec::new(),
                         v_pos: Vec::new(),
                         v_vel: Vec::new(),
                         v_vol: Vec::new(),
@@ -500,31 +502,42 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                         return r;
                     }
 
-                    // Clamp volume to v_max range to avoid excessive volumes due to cubic serendipity interpolation
-                    let volume = volume.min(ball_volume(search_range));
+                    let v_max = ball_volume(kernel_support_radius);
+                    let (volume, volume_gradient) =
+                        match (b.volume_map_value(pos), b.volume_map_gradient(pos)) {
+                            // kein Beitrag (oder Interpolationsfehler) -> kein Nachbar
+                            (Ok(v), Ok(g)) if v > 0. => {
+                                if v >= v_max {
+                                    (v_max, Vector3::zeros()) // Clamp excessive volumes due to cubic serendipity interpolation: value constant -> gradient 0
+                                } else {
+                                    (v, g)
+                                }
+                            }
+                            _ => {
+                                r.discard = Some((DiscardReason::VolumeZero, f64::NAN));
+                                return r;
+                            }
+                        };
 
                     let point_on_boundary = pos
                         - signed_distance_gradient / signed_distance_gradient.norm()
                             * Self::distance(signed_distance, kernel_support_radius);
-                    // #[cfg(feature = "logging")]
-                    // {
-                    //     // Der Vektor von der Fluid-Position zum Boundary-Punkt sollte
-                    //     // (näherungsweise) in Richtung des NEGATIVEN Gradienten zeigen,
-                    //     // und bei Annäherung an den Rand sollte signed_distance_gradient
-                    //     // nahezu konstant bleiben (Eikonal-Bedingung |∇Φ|≈1).
-                    //     tracing::warn!(
-                    //         pos = ?pos,
-                    //         signed_distance,
-                    //         grad = ?signed_distance_gradient,
-                    //         point_on_boundary = ?point_on_boundary,
-                    //         dist_check = (point_on_boundary - pos).norm(),
-                    //         "boundary sample debug"
-                    //     );
-                    // }
+
+                    let r_vec = vector(&point_on_boundary, pos);
+                    let d = r_vec.norm();
+                    let dw_dd =
+                        K::kernel_gradient(&Vector3::new(d, 0., 0.), kernel_support_radius).x;
+                    let contr_grad = K::kernel_function(&r_vec, kernel_support_radius)
+                        * volume_gradient
+                        + volume
+                            * dw_dd
+                            * Self::distance_derivative(signed_distance, kernel_support_radius)
+                            * signed_distance_gradient;
 
                     r.pos.push(point_on_boundary);
-                    r.vel.push(b.velocity_at_point_on_boundary(&point_on_boundary));
+                    r.vel.push(b.body_velocity_at(&point_on_boundary));
                     r.vol.push(volume);
+                    r.contr_grad.push(contr_grad);
 
                     #[cfg(feature = "logging")]
                     tracing::debug!(
@@ -559,10 +572,10 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                         p_visc_4,
                     ]);
                     r.v_vel.extend(&[
-                        b.velocity_at_point_on_boundary(&p_visc_1),
-                        b.velocity_at_point_on_boundary(&p_visc_2),
-                        b.velocity_at_point_on_boundary(&p_visc_3),
-                        b.velocity_at_point_on_boundary(&p_visc_4),
+                        b.body_velocity_at(&p_visc_1),
+                        b.body_velocity_at(&p_visc_2),
+                        b.body_velocity_at(&p_visc_3),
+                        b.body_velocity_at(&p_visc_4),
                     ]);
                     r.v_vol.extend_from_slice(&[0.25 * volume; 4]);
 
@@ -592,15 +605,26 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
             // Sequential write-back
             b.boundary_neighbor_list_mut()
                 .rebuild(num_samples, 0, |nl| {
-                    let (neighbor_pos, neighbor_vel, neighbor_vol, neighbor_indices) =
-                        nl.neighbors_mut();
+                    let (
+                        neighbor_pos,
+                        neighbor_vel,
+                        neighbor_vol,
+                        neighbor_contr_grad,
+                        neighbor_indices,
+                    ) = nl.neighbors_mut();
                     for (i, r) in results.iter().enumerate() {
-                        for (j, ((pos, vel), vol)) in
-                            r.pos.iter().zip(&r.vel).zip(&r.vol).enumerate()
+                        for (j, (((pos, vel), vol), contr_grad)) in r
+                            .pos
+                            .iter()
+                            .zip(&r.vel)
+                            .zip(&r.vol)
+                            .zip(&r.contr_grad)
+                            .enumerate()
                         {
                             neighbor_pos[i].push(*pos);
                             neighbor_vel[i].push(*vel);
                             neighbor_vol[i].push(*vol);
+                            neighbor_contr_grad[i].push(*contr_grad);
                             neighbor_indices[i].push(j);
                         }
                     }
@@ -610,15 +634,20 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
 
             b.boundary_neighbor_list_viscosity_mut()
                 .rebuild(num_samples, len, |nl| {
-                    let (neighbor_v_pos, neighbor_v_vel, neighbor_v_vol, neighbor_v_indices) =
-                        nl.neighbors_mut();
+                    let (
+                        neighbor_v_pos,
+                        neighbor_v_vel,
+                        neighbor_v_vol,
+                        _neighbor_v_contr_grad,
+                        neighbor_v_indices,
+                    ) = nl.neighbors_mut();
                     for (i, r) in results.iter().enumerate() {
                         for j in 0..(r.v_pos.len() / 4) {
                             let base = 4 * j;
                             for k in 0..4 {
-                                neighbor_v_pos[i].push(r.v_pos[4 * j + k]);
-                                neighbor_v_vel[i].push(r.v_vel[4 * j + k]);
-                                neighbor_v_vol[i].push(r.v_vol[4 * j + k]);
+                                neighbor_v_pos[i].push(r.v_pos[base + k]);
+                                neighbor_v_vel[i].push(r.v_vel[base + k]);
+                                neighbor_v_vol[i].push(r.v_vol[base + k]);
                             }
                             neighbor_v_indices[i].extend_from_slice(&[
                                 base,
@@ -1029,6 +1058,10 @@ impl Boundary for BoundaryType {
         }
     }
 
+    fn contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
+        self.boundary_neighbor_list().contr_grads_of(id)
+    }
+
     fn add_acceleration(&mut self, acceleration: Vector3<f64>) {
         let force = match self {
             Self::StaticBoundary { .. } => None,
@@ -1048,6 +1081,28 @@ impl Boundary for BoundaryType {
         match self {
             Self::StaticBoundary { .. } => None,
             Self::DynamicBoundary { state, .. } => Some(state.center_of_mass()),
+        }
+    }
+
+    fn mass(&self) -> Option<f64> {
+        match self {
+            Self::StaticBoundary { .. } => None,
+            Self::DynamicBoundary { state, .. } => Some(state.mass()),
+        }
+    }
+
+    fn inv_inertia_world(&self) -> Option<Matrix3<f64>> {
+        match self {
+            Self::StaticBoundary { .. } => None,
+            Self::DynamicBoundary { state, .. } => Some(state.inv_inertia_world()),
+        }
+    }
+
+    /// Velocity at a point on the boundary.
+    fn body_velocity_at(&self, position: &Point3<f64>) -> Vector3<f64> {
+        match self {
+            Self::StaticBoundary { .. } => Vector3::zero(),
+            Self::DynamicBoundary { state, .. } => state.velocity_at(position),
         }
     }
 }
@@ -1130,11 +1185,17 @@ impl BoundaryType {
         }
     }
 
-    /// Velocity at a point on the boundary.
-    fn velocity_at_point_on_boundary(&self, p_world: &Point3<f64>) -> Vector3<f64> {
+    /// Volume gradient at a WORLD-space point, returned in WORLD coords.
+    fn volume_map_gradient(&self, p_world: &Point3<f64>) -> Result<Vector3<f64>, EvaluationError> {
         match self {
-            Self::StaticBoundary { .. } => Vector3::zero(),
-            Self::DynamicBoundary { state, .. } => state.velocity_at_point(p_world),
+            Self::StaticBoundary { volume_map, .. } => volume_map.gradient(p_world),
+            Self::DynamicBoundary {
+                volume_map, state, ..
+            } => {
+                let p_local = state.world_to_local(p_world);
+                let grad_local = volume_map.gradient(&p_local)?;
+                Ok(state.local_to_world_vector(&grad_local))
+            }
         }
     }
 
@@ -1311,6 +1372,7 @@ mod neighbor_list {
         positions: Vec<Point3<f64>>,
         velocities: Vec<Vector3<f64>>,
         volumes: Vec<f64>,
+        contr_grads: Vec<Vector3<f64>>,
         /// Flat neighbor list
         indices: Vec<usize>,
         /// Index list to point to start of the neighbor list of each sample
@@ -1319,6 +1381,7 @@ mod neighbor_list {
         unflattened_positions: Vec<Vec<Point3<f64>>>,
         unflattened_velocities: Vec<Vec<Vector3<f64>>>,
         unflattened_volumes: Vec<Vec<f64>>,
+        unflattened_contr_grads: Vec<Vec<Vector3<f64>>>,
         unflattened_indices: Vec<Vec<usize>>,
     }
 
@@ -1329,6 +1392,7 @@ mod neighbor_list {
         positions: &'a mut Vec<Vec<Point3<f64>>>,
         velocities: &'a mut Vec<Vec<Vector3<f64>>>,
         volumes: &'a mut Vec<Vec<f64>>,
+        contr_grads: &'a mut Vec<Vec<Vector3<f64>>>,
         indices: &'a mut Vec<Vec<usize>>,
     }
 
@@ -1339,9 +1403,16 @@ mod neighbor_list {
             &mut Vec<Vec<Point3<f64>>>,
             &mut Vec<Vec<Vector3<f64>>>,
             &mut Vec<Vec<f64>>,
+            &mut Vec<Vec<Vector3<f64>>>,
             &mut Vec<Vec<usize>>,
         ) {
-            (self.positions, self.velocities, self.volumes, self.indices)
+            (
+                self.positions,
+                self.velocities,
+                self.volumes,
+                self.contr_grads,
+                self.indices,
+            )
         }
     }
 
@@ -1363,6 +1434,7 @@ mod neighbor_list {
             self.unflattened_positions.resize(len, Vec::new());
             self.unflattened_velocities.resize(len, Vec::new());
             self.unflattened_volumes.resize(len, Vec::new());
+            self.unflattened_contr_grads.resize(len, Vec::new());
             self.unflattened_indices.resize(len, Vec::new());
         }
 
@@ -1370,16 +1442,18 @@ mod neighbor_list {
             self.positions.clear();
             self.velocities.clear();
             self.volumes.clear();
+            self.contr_grads.clear();
             self.indices.clear();
             self.offsets.clear();
             zip_enumerate_mut!(
-                mut [self.unflattened_indices, self.unflattened_positions, self.unflattened_velocities, self.unflattened_volumes],
+                mut [self.unflattened_indices, self.unflattened_positions, self.unflattened_velocities, self.unflattened_volumes, self.unflattened_contr_grads],
                 ref [],
-                |_id, id_index, id_pos, id_vel, id_vol| {
+                |_id, id_index, id_pos, id_vel, id_vol, id_con| {
                     id_index.clear();
                     id_pos.clear();
                     id_vel.clear();
                     id_vol.clear();
+                    id_con.clear();
                 }
             );
         }
@@ -1389,6 +1463,7 @@ mod neighbor_list {
             self.positions.clear();
             self.velocities.clear();
             self.volumes.clear();
+            self.contr_grads.clear();
             self.indices.clear();
             self.offsets.clear();
 
@@ -1398,24 +1473,51 @@ mod neighbor_list {
             self.positions.reserve(total_neighbors);
             self.velocities.reserve(total_neighbors);
             self.volumes.reserve(total_neighbors);
+            self.contr_grads.reserve(total_neighbors);
             self.indices.reserve(total_neighbors);
             self.offsets.reserve(num_particles + 1);
 
             self.offsets.push(0);
-            for (((nbr_pos, nbr_vel), nbr_vol), idcs) in self
-                .unflattened_positions
-                .iter()
-                .zip(&self.unflattened_velocities)
-                .zip(&self.unflattened_volumes)
-                .zip(&self.unflattened_indices)
-            {
-                let offset_bc_of_previous_samples_neighbors = self.positions.len();
-                self.positions.extend_from_slice(nbr_pos);
-                self.velocities.extend_from_slice(nbr_vel);
-                self.volumes.extend_from_slice(nbr_vol);
-                for &local_idx in idcs {
-                    self.indices
-                        .push(global_offset + offset_bc_of_previous_samples_neighbors + local_idx);
+            if self.unflattened_contr_grads.is_empty() {
+                // allow it to work without contr_grads
+                for (((nbr_pos, nbr_vel), nbr_vol), idcs) in self
+                    .unflattened_positions
+                    .iter()
+                    .zip(&self.unflattened_velocities)
+                    .zip(&self.unflattened_volumes)
+                    .zip(&self.unflattened_indices)
+                {
+                    let offset_bc_of_previous_samples_neighbors = self.positions.len();
+                    self.positions.extend_from_slice(nbr_pos);
+                    self.velocities.extend_from_slice(nbr_vel);
+                    self.volumes.extend_from_slice(nbr_vol);
+                    for &local_idx in idcs {
+                        self.indices.push(
+                            global_offset + offset_bc_of_previous_samples_neighbors + local_idx,
+                        );
+                    }
+                    self.offsets.push(self.indices.len());
+                }
+            } else {
+                for ((((nbr_pos, nbr_vel), nbr_vol), nbr_con), idcs) in self
+                    .unflattened_positions
+                    .iter()
+                    .zip(&self.unflattened_velocities)
+                    .zip(&self.unflattened_volumes)
+                    .zip(&self.unflattened_contr_grads)
+                    .zip(&self.unflattened_indices)
+                {
+                    let offset_bc_of_previous_samples_neighbors = self.positions.len();
+                    self.positions.extend_from_slice(nbr_pos);
+                    self.velocities.extend_from_slice(nbr_vel);
+                    self.volumes.extend_from_slice(nbr_vol);
+                    self.contr_grads.extend_from_slice(nbr_con);
+                    for &local_idx in idcs {
+                        self.indices.push(
+                            global_offset + offset_bc_of_previous_samples_neighbors + local_idx,
+                        );
+                    }
+                    self.offsets.push(self.indices.len());
                 }
                 self.offsets.push(self.indices.len());
             }
@@ -1441,6 +1543,7 @@ mod neighbor_list {
                 positions: &mut self.unflattened_positions,
                 velocities: &mut self.unflattened_velocities,
                 volumes: &mut self.unflattened_volumes,
+                contr_grads: &mut self.unflattened_contr_grads,
                 indices: &mut self.unflattened_indices,
             };
             fill(&mut builder);
@@ -1471,6 +1574,10 @@ mod neighbor_list {
             I: SliceIndex<[f64]>,
         {
             &self.volumes[id]
+        }
+
+        pub fn contr_grads_of(&self, id: usize) -> &[Vector3<f64>] {
+            &self.contr_grads[self.offsets[id]..self.offsets[id + 1]]
         }
     }
 
@@ -1504,10 +1611,11 @@ mod neighbor_list {
             // count.
             let mut nl = NeighborList::default();
             nl.rebuild(2, 0, |b| {
-                let (positions, velocities, volumes, indices) = b.neighbors_mut();
+                let (positions, velocities, volumes, contr_grad, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(1., 0., 0.)];
                 velocities[0] = vec![vel(0.1, 0., 0.)];
                 volumes[0] = vec![0.5];
+                contr_grad[0] = vec![Vector3::zeros()];
                 indices[0] = vec![0];
             });
 
@@ -1539,10 +1647,11 @@ mod neighbor_list {
         fn rebuild_single_particle_with_neighbor() {
             let mut nl = NeighborList::default();
             nl.rebuild(1, 0, |b| {
-                let (positions, velocities, volumes, indices) = b.neighbors_mut();
+                let (positions, velocities, volumes, contr_grad, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(2., 3., 4.)];
                 velocities[0] = vec![vel(0.5, 0.6, 0.7)];
                 volumes[0] = vec![1.25];
+                contr_grad[0] = vec![Vector3::zeros()];
                 indices[0] = vec![0];
             });
 
@@ -1556,15 +1665,17 @@ mod neighbor_list {
         fn rebuild_multiple_particles_preserves_order() {
             let mut nl = NeighborList::default();
             nl.rebuild(2, 0, |b| {
-                let (positions, velocities, volumes, indices) = b.neighbors_mut();
+                let (positions, velocities, volumes, contr_grad, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(1., 0., 0.), pos(2., 0., 0.)];
                 velocities[0] = vec![vel(0.1, 0., 0.), vel(0.2, 0., 0.)];
                 volumes[0] = vec![0.1, 0.2];
+                contr_grad[0] = vec![Vector3::zeros()];
                 indices[0] = vec![0, 1];
 
                 positions[1] = vec![pos(9., 0., 0.)];
                 velocities[1] = vec![vel(0.9, 0., 0.)];
                 volumes[1] = vec![0.9];
+                contr_grad[1] = vec![Vector3::zeros()];
                 indices[1] = vec![0];
             });
 
@@ -1590,10 +1701,11 @@ mod neighbor_list {
             let global_offset = 100;
             let mut nl = NeighborList::default();
             nl.rebuild(1, global_offset, |b| {
-                let (positions, velocities, volumes, indices) = b.neighbors_mut();
+                let (positions, velocities, volumes, contr_grad, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(5., 5., 5.)];
                 velocities[0] = vec![vel(1., 1., 1.)];
                 volumes[0] = vec![0.42];
+                contr_grad[0] = vec![Vector3::zeros()];
                 indices[0] = vec![0];
             });
 
@@ -1616,15 +1728,17 @@ mod neighbor_list {
             // neighbor (local index 0) must land at flat slot 2.
             let mut nl = NeighborList::default();
             nl.rebuild(2, 0, |b| {
-                let (positions, velocities, volumes, indices) = b.neighbors_mut();
+                let (positions, velocities, volumes, contr_grad, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(1., 0., 0.), pos(2., 0., 0.)];
                 velocities[0] = vec![vel(0., 0., 0.), vel(0., 0., 0.)];
                 volumes[0] = vec![0., 0.];
+                contr_grad[0] = vec![Vector3::zeros()];
                 indices[0] = vec![0, 1];
 
                 positions[1] = vec![pos(9., 9., 9.)];
                 velocities[1] = vec![vel(0., 0., 0.)];
                 volumes[1] = vec![0.];
+                contr_grad[1] = vec![Vector3::zeros()];
                 indices[1] = vec![0]; // local index 0 within particle 1's own data
             });
 
@@ -1639,7 +1753,7 @@ mod neighbor_list {
         fn resize_grows() {
             let mut nl = NeighborList::default();
             nl.rebuild(2, 0, |b| {
-                let (positions, _, _, indices) = b.neighbors_mut();
+                let (positions, _, _, _, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(1., 0., 0.)];
                 indices[0] = vec![0];
             });
@@ -1660,7 +1774,7 @@ mod neighbor_list {
         fn resize_shrinks() {
             let mut nl = NeighborList::default();
             nl.rebuild(5, 0, |b| {
-                let (positions, _, _, indices) = b.neighbors_mut();
+                let (positions, _, _, _, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(1., 0., 0.)];
                 indices[0] = vec![0];
             });
@@ -1675,10 +1789,11 @@ mod neighbor_list {
         fn clear_resets_all_unflattened_data() {
             let mut nl = NeighborList::default();
             nl.rebuild(2, 0, |b| {
-                let (positions, velocities, volumes, indices) = b.neighbors_mut();
+                let (positions, velocities, volumes, contr_grad, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(1., 0., 0.)];
                 velocities[0] = vec![vel(1., 0., 0.)];
                 volumes[0] = vec![1.];
+                contr_grad[0] = vec![Vector3::zeros()];
                 indices[0] = vec![0];
             });
 
@@ -1699,7 +1814,7 @@ mod neighbor_list {
             // stale data from before the shrink.
             let mut nl = NeighborList::default();
             nl.rebuild(3, 0, |b| {
-                let (positions, _, _, indices) = b.neighbors_mut();
+                let (positions, _, _, _, indices) = b.neighbors_mut();
                 for i in 0..3 {
                     positions[i] = vec![pos(i as f64, 0., 0.)];
                     indices[i] = vec![0];
@@ -1707,13 +1822,13 @@ mod neighbor_list {
             });
 
             nl.rebuild(1, 0, |b| {
-                let (positions, _, _, indices) = b.neighbors_mut();
+                let (positions, _, _, _, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(99., 0., 0.)];
                 indices[0] = vec![0];
             });
 
             nl.rebuild(3, 0, |b| {
-                let (positions, _, _, indices) = b.neighbors_mut();
+                let (positions, _, _, _, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(42., 0., 0.)];
                 indices[0] = vec![0];
                 // slots 1, 2 intentionally left untouched by `fill`
@@ -1734,7 +1849,7 @@ mod neighbor_list {
         fn rebuild_fill_noop_clears_previous_data() {
             let mut nl = NeighborList::default();
             nl.rebuild(2, 0, |b| {
-                let (positions, _, _, indices) = b.neighbors_mut();
+                let (positions, _, _, _, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(1., 0., 0.)];
                 indices[0] = vec![0];
             });
@@ -1752,18 +1867,20 @@ mod neighbor_list {
         fn rebuild_called_twice_replaces_data() {
             let mut nl = NeighborList::default();
             nl.rebuild(1, 0, |b| {
-                let (positions, velocities, volumes, indices) = b.neighbors_mut();
+                let (positions, velocities, volumes, contr_grad, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(1., 0., 0.)];
                 velocities[0] = vec![vel(1., 0., 0.)];
                 volumes[0] = vec![1.];
+                contr_grad[0] = vec![Vector3::zeros()];
                 indices[0] = vec![0];
             });
 
             nl.rebuild(1, 0, |b| {
-                let (positions, velocities, volumes, indices) = b.neighbors_mut();
+                let (positions, velocities, volumes, contr_grad, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(2., 0., 0.), pos(3., 0., 0.)];
                 velocities[0] = vec![vel(2., 0., 0.), vel(3., 0., 0.)];
                 volumes[0] = vec![2., 3.];
+                contr_grad[0] = vec![Vector3::zeros(), Vector3::zeros()];
                 indices[0] = vec![0, 1];
             });
 
@@ -1778,15 +1895,17 @@ mod neighbor_list {
         fn get_data_length_consistency() {
             let mut nl = NeighborList::default();
             nl.rebuild(4, 0, |b| {
-                let (positions, velocities, volumes, indices) = b.neighbors_mut();
+                let (positions, velocities, volumes, contr_grad, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(1., 0., 0.), pos(2., 0., 0.), pos(3., 0., 0.)];
                 velocities[0] = vec![vel(0., 0., 0.); 3];
                 volumes[0] = vec![0.; 3];
+                contr_grad[0] = vec![Vector3::zeros()];
                 indices[0] = vec![0, 1, 2];
 
                 positions[2] = vec![pos(4., 0., 0.); 4];
                 velocities[2] = vec![vel(0., 0., 0.); 4];
                 volumes[2] = vec![0.; 4];
+                contr_grad[2] = vec![Vector3::zeros()];
                 indices[2] = vec![0, 1, 2, 3];
             });
 
@@ -1805,10 +1924,11 @@ mod neighbor_list {
             // rather than a single element.
             let mut nl = NeighborList::default();
             nl.rebuild(1, 0, |b| {
-                let (positions, velocities, volumes, indices) = b.neighbors_mut();
+                let (positions, velocities, volumes, contr_grad, indices) = b.neighbors_mut();
                 positions[0] = vec![pos(1., 0., 0.), pos(2., 0., 0.), pos(3., 0., 0.)];
                 velocities[0] = vec![vel(1., 0., 0.), vel(2., 0., 0.), vel(3., 0., 0.)];
                 volumes[0] = vec![1., 2., 3.];
+                contr_grad[0] = vec![Vector3::zeros()];
                 indices[0] = vec![0, 1, 2];
             });
 
@@ -1822,11 +1942,12 @@ mod neighbor_list {
             let n = 1000;
             let mut nl = NeighborList::default();
             nl.rebuild(n, 0, |b| {
-                let (positions, velocities, volumes, indices) = b.neighbors_mut();
+                let (positions, velocities, volumes, contr_grad, indices) = b.neighbors_mut();
                 for i in 0..n {
                     positions[i] = vec![pos(i as f64, 0., 0.)];
                     velocities[i] = vec![vel(0., 0., 0.)];
                     volumes[i] = vec![1.0];
+                    contr_grad[0] = vec![Vector3::zeros()];
                     indices[i] = vec![0];
                 }
             });
@@ -2106,18 +2227,23 @@ mod tests {
             }],
             broad_phase: Default::default(),
             rest_density_grid_spacing: 0.0,
-            kernel_support_radius: 0.0,
+            kernel_support_radius: 0.2,
             contact_problem: ContactProblem::default(),
             contact_iterate: ContactIterate::default(),
             body_scratch: BodyScratch::default(),
         };
 
         let within_range = 0.5;
-        let rest_density_grid_spacing = 0.1;
+        let kernel_support_radius = 0.2;
         let mut ns = crate::neighbor_search::SpatialHashing::new(within_range);
         let positions = vec![Point3::new(0.1, 0.0, 0.0)];
 
-        vm.rebuild_neighbor_list(&mut ns, within_range, &positions, kernel_support_radius);
+        vm.rebuild_neighbor_list::<CubicBSpline3D>(
+            &mut ns,
+            within_range,
+            &positions,
+            kernel_support_radius,
+        );
 
         let boundary = &vm.boundaries[0];
         let n_normal = boundary.boundary_neighbor_list().len();
@@ -2152,7 +2278,7 @@ mod tests {
         // points (`p_visc_1..4`) were correctly positioned via named `let`
         // bindings, but `r.v_vel` was populated with
         // `std::iter::repeat_n(Vector3::zero(), 4)` instead of actually
-        // evaluating `b.velocity_at_point_on_boundary(&p_visc_i)` at each point
+        // evaluating `b.velocity_at(&p_visc_i)` at each point
         // -- silently zeroing every boundary-viscosity velocity, regardless of
         // the boundary's actual motion.
         //
@@ -2234,11 +2360,16 @@ mod tests {
         };
 
         let within_range = 0.5;
-        let rest_density_grid_spacing = 0.1;
+        let kernel_support_radius = 0.2;
         let mut ns = crate::neighbor_search::SpatialHashing::new(within_range);
         let positions = vec![Point3::new(0.1, 0.0, 0.0)];
 
-        vm.rebuild_neighbor_list(&mut ns, within_range, &positions, kernel_support_radius);
+        vm.rebuild_neighbor_list::<CubicBSpline3D>(
+            &mut ns,
+            within_range,
+            &positions,
+            kernel_support_radius,
+        );
 
         let boundary = &vm.boundaries[0];
         let n_normal = boundary.boundary_neighbor_list().len();

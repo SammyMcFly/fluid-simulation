@@ -895,9 +895,21 @@ mod tests {
             fn volume(&self, _id: usize) -> f64 {
                 self.vol
             }
+            fn contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
+                unimplemented!()
+            }
             fn add_acceleration(&mut self, _a: Vector3<f64>) {}
             fn center_of_mass(&self) -> Option<Point3<f64>> {
                 None
+            }
+            fn mass(&self) -> Option<f64> {
+                unimplemented!()
+            }
+            fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
+                unimplemented!()
+            }
+            fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
+                unimplemented!()
             }
         }
         #[derive(Clone, Default)]
@@ -930,7 +942,7 @@ mod tests {
                 unimplemented!("not exercised by iisph tests")
             }
             fn initialize<K: KernelFn>(&mut self, _n: &mut impl NeighborSearch, _k: f64, _w: f64) {}
-            fn rebuild_neighbor_list(
+            fn rebuild_neighbor_list<K: KernelFn>(
                 &mut self,
                 _n: &mut impl NeighborSearch,
                 _r: f64,

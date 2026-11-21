@@ -132,7 +132,7 @@ impl RigidBodyMotion {
         self.linear_velocity
     }
 
-    pub fn velocity_at_point(&self, p_world: &Point3<f64>) -> Vector3<f64> {
+    pub fn velocity_at(&self, p_world: &Point3<f64>) -> Vector3<f64> {
         self.linear_velocity
             + self
                 .angular_velocity

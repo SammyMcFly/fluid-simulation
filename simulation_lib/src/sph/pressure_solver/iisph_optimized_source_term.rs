@@ -373,11 +373,23 @@ mod tests {
         fn volume(&self, id: usize) -> f64 {
             self.samples[id].volume
         }
+        fn contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
+            todo!()
+        }
         fn add_acceleration(&mut self, acceleration: Vector3<f64>) {
             self.accumulated_acceleration += acceleration;
         }
         fn center_of_mass(&self) -> Option<Point3<f64>> {
             self.center_of_mass
+        }
+        fn mass(&self) -> Option<f64> {
+            unimplemented!()
+        }
+        fn inv_inertia_world(&self) -> Option<Matrix3<f64>> {
+            unimplemented!()
+        }
+        fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
+            unimplemented!()
         }
     }
 
@@ -422,7 +434,7 @@ mod tests {
             unimplemented!("not exercised by IISPHwOST tests")
         }
         fn initialize<K: KernelFn>(&mut self, _n: &mut impl NeighborSearch, _k: f64, _w: f64) {}
-        fn rebuild_neighbor_list(
+        fn rebuild_neighbor_list<K: KernelFn>(
             &mut self,
             _n: &mut impl NeighborSearch,
             _r: f64,

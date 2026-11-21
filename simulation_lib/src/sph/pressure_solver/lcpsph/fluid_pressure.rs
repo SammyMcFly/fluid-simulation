@@ -149,79 +149,6 @@ impl FluidScratch {
     }
 }
 
-fn compute_diagonal<K: KernelFn>(
-    fluid: &Fluid,
-    boundary: &impl BoundaryHandling,
-    params: &SystemParameters,
-    time_increment: f64,
-    diagonal: &mut [f64],
-) {
-    let mut d_p_f_v_f = vec![Vector3::zeros(); fluid.len()];
-    zip_enumerate_mut!(
-        mut [d_p_f_v_f],
-        ref [fluid = fluid, boundary = boundary],
-        |id, rep| {
-            let mut accu = Vector3::zeros();
-            for &neighbor in fluid.neighbor_list.get_neighbors(id) {
-                let r_vec = vector(&fluid.position[neighbor], &fluid.position[id]);
-                accu -= fluid.volume[id] * fluid.volume[neighbor] * K::kernel_gradient(&r_vec, params.kernel_support_radius);
-            }
-
-            for b in boundary.iter() {
-                for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
-                    let weighting = params.boundary_pressure_acceleration_weighting;
-                    let r_vec = vector(b.position(boundary_neighbor), &fluid.position[id]);
-                    accu -= 2. * weighting * fluid.volume[id] * b.volume(boundary_neighbor) * K::kernel_gradient(&r_vec, params.kernel_support_radius);
-                }
-            }
-            *rep = time_increment / fluid.mass[id] * accu;
-        }
-    );
-    // let mut d_p_f_F_fk = vec![Vector3::zeros(); fluid.len()];
-    // for_each_mut!(
-    //     mut [d_p_f_F_fk],
-    //     ref [fluid = fluid],
-    //     |id, rep| {
-    //         for &neighbor in fluid.neighbor_list.get_neighbors(id) {
-    //             let r_vec = vector(&fluid.position[neighbor], &fluid.position[id]);
-    //             *rep -= fluid.volume[id] * fluid.volume[neighbor] * K::kernel_gradient(&r_vec, params.kernel_support_radius);
-    //         }
-    //     }
-    // );
-    zip_enumerate_mut!(
-        mut [diagonal],
-        ref [fluid = fluid, boundary = boundary, d_p_f_v_f = d_p_f_v_f],
-        |id, a_ff| {
-            let mut accu = 0.;
-
-            for &neighbor in fluid.neighbor_list.get_neighbors(id) {
-                let r_vec = vector(&fluid.position[neighbor], &fluid.position[id]);
-                accu += (d_p_f_v_f[id] - time_increment / fluid.mass[neighbor] * fluid.volume[id] * fluid.volume[neighbor] * K::kernel_gradient(&r_vec, params.kernel_support_radius)).dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
-            }
-
-            for b in boundary.iter() {
-                for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
-                    let r_vec = vector(b.position(boundary_neighbor), &fluid.position[id]);
-                    accu += (d_p_f_v_f[id]
-                        // - time_increment / fluid.mass[neighbor] * fluid.volume[id] * fluid.volume[neighbor] * K::kernel_gradient(&r_vec, params.kernel_support_radius)
-                        ).dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
-                }
-            }
-            *a_ff = - fluid.rest_volume[id] * time_increment * accu;
-            let n_boundary: usize = boundary.iter()
-                .map(|b| b.get_neighbors(id, RequestMode::Normal).len())
-                .sum();
-            #[cfg(feature = "logging")]
-            if (*a_ff <= 0.0 || a_ff.abs() < 1e-12) && n_boundary > 0 {
-                tracing::warn!(
-                    id, a_ff = *a_ff, n_fluid_neighbors = fluid.neighbor_list.get_neighbors(id).len(), n_boundary_neighbors = n_boundary,
-                    "suspiciously small/negative diagonal element"
-                );
-            }
-        }
-    )
-}
-
 fn compute_diagonal2<K: KernelFn>(
     fluid: &Fluid,
     boundary: &impl BoundaryHandling,
@@ -229,58 +156,40 @@ fn compute_diagonal2<K: KernelFn>(
     time_increment: f64,
     diagonal: &mut [f64],
 ) {
-    let mut d_p_f_v_f = vec![Vector3::zeros(); fluid.len()];
+    let mut kappa = vec![Vector3::zeros(); fluid.len()];
+    let mut term_2 = vec![0.; fluid.len()];
+    let mut term_3 = vec![0.; fluid.len()];
     zip_enumerate_mut!(
-        mut [d_p_f_v_f],
+        mut [kappa, term_2, term_3],
         ref [fluid = fluid, boundary = boundary],
-        |id, rep| {
+        |id, id_kappa, id_t2, id_t3| {
             let mut accu = Vector3::zeros();
-            for &neighbor in fluid.neighbor_list.get_neighbors(id) {
-                let r_vec = vector(&fluid.position[neighbor], &fluid.position[id]);
-                accu -= fluid.rest_volume[id] * fluid.rest_volume[id] * K::kernel_gradient(&r_vec, params.kernel_support_radius);
+            let mut accu2 = 0.;
+            let mut accu3 = 0.;
+            for &f_neighbor in fluid.neighbor_list.get_neighbors(id) {
+                let r_vec = vector(&fluid.position[f_neighbor], &fluid.position[id]);
+                accu += fluid.rest_volume[f_neighbor] * K::kernel_gradient(&r_vec, params.kernel_support_radius);
+                accu2 += fluid.rest_volume[f_neighbor] * fluid.rest_volume[f_neighbor] / fluid.mass[f_neighbor] * K::kernel_gradient(&r_vec, params.kernel_support_radius).norm_squared();
             }
-
             for b in boundary.iter() {
-                for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
-                    let weighting = params.boundary_pressure_acceleration_weighting;
-                    let r_vec = vector(b.position(boundary_neighbor), &fluid.position[id]);
-                    accu -= weighting * fluid.rest_volume[id] * b.volume(boundary_neighbor) * K::kernel_gradient(&r_vec, params.kernel_support_radius); // fluid.rest_volume[id]
+                for &b_neighbor_contr_grad in b.contribution_gradients(id) {
+                    accu += b_neighbor_contr_grad;
+                    if b.is_dynamic() {
+                        let r_f_cross_g_f = (fluid.position[id] - b.center_of_mass().unwrap()).cross(&b_neighbor_contr_grad);
+                        accu3 += b_neighbor_contr_grad.norm_squared() / b.mass().unwrap() + r_f_cross_g_f.dot(&(b.inv_inertia_world().unwrap() * r_f_cross_g_f));
+                    }
                 }
             }
-            *rep = time_increment / fluid.mass[id] * accu;
+            *id_kappa = accu;
+            *id_t2 = accu2;
+            *id_t3 = accu3;
         }
     );
-    // let mut d_p_f_F_fk = vec![Vector3::zeros(); fluid.len()];
-    // for_each_mut!(
-    //     mut [d_p_f_F_fk],
-    //     ref [fluid = fluid],
-    //     |id, rep| {
-    //         for &neighbor in fluid.neighbor_list.get_neighbors(id) {
-    //             let r_vec = vector(&fluid.position[neighbor], &fluid.position[id]);
-    //             *rep -= fluid.volume[id] * fluid.volume[neighbor] * K::kernel_gradient(&r_vec, params.kernel_support_radius);
-    //         }
-    //     }
-    // );
     zip_enumerate_mut!(
         mut [diagonal],
-        ref [fluid = fluid, boundary = boundary, d_p_f_v_f = d_p_f_v_f],
+        ref [fluid = fluid, kappa = kappa, term_2 = term_2],
         |id, a_ff| {
-            let mut accu = 0.;
-
-            for &neighbor in fluid.neighbor_list.get_neighbors(id) {
-                let r_vec = vector(&fluid.position[neighbor], &fluid.position[id]);
-                accu += fluid.rest_volume[id] * (d_p_f_v_f[id] - time_increment / fluid.mass[neighbor] * fluid.rest_volume[id] * fluid.rest_volume[id] * K::kernel_gradient(&r_vec, params.kernel_support_radius)).dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
-            }
-
-            for b in boundary.iter() {
-                for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
-                    let r_vec = vector(b.position(boundary_neighbor), &fluid.position[id]);
-                    accu += b.volume(boundary_neighbor) * (d_p_f_v_f[id]
-                        // - time_increment / fluid.mass[neighbor] * fluid.volume[id] * fluid.volume[neighbor] * K::kernel_gradient(&r_vec, params.kernel_support_radius)
-                        ).dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
-                }
-            }
-            *a_ff = - time_increment * accu;
+            *a_ff = time_increment.powi(2) * fluid.rest_volume[id] * (kappa[id].norm_squared() / fluid.mass[id] + term_2[id] + term_3[id]);
         }
     )
 }
@@ -313,17 +222,15 @@ fn predicted_volume_error<K: KernelFn>(
         |id, v_err| {
             let mut accu = 0.;
 
-            for &neighbor in fluid.neighbor_list.get_neighbors(id) {
-                let r_vec = vector(&fluid.position[neighbor], &fluid.position[id]);
-                accu +=  fluid.rest_volume[neighbor]
-                    * (fluid.solver_velocity_slots[0][id] - fluid.solver_velocity_slots[0][neighbor]).dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
+            for &f_neighbor in fluid.neighbor_list.get_neighbors(id) {
+                let r_vec = vector(&fluid.position[f_neighbor], &fluid.position[id]);
+                accu +=  fluid.rest_volume[f_neighbor]
+                    * (fluid.solver_velocity_slots[0][id] - fluid.solver_velocity_slots[0][f_neighbor]).dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
             }
 
             for b in boundary.iter() {
-                for &boundary_neighbor in b.get_neighbors(id, RequestMode::Normal) {
-                    let r_vec = vector(b.position(boundary_neighbor), &fluid.position[id]);
-                    accu +=  b.volume(boundary_neighbor)
-                        * (fluid.solver_velocity_slots[0][id] - b.velocity(boundary_neighbor)).dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
+                for b_neighbor_contr_grad in b.contribution_gradients(id) {
+                    accu += (fluid.solver_velocity_slots[0][id] - b.body_velocity_at(&fluid.position[id])).dot(b_neighbor_contr_grad);
                 }
             }
             *v_err = 1. - fluid.rest_volume[id] / fluid.volume[id]

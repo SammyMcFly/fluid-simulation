@@ -253,7 +253,7 @@ impl<
             &self.fluid.position,
             &mut neighbor_list,
         );
-        self.boundary.rebuild_neighbor_list(
+        self.boundary.rebuild_neighbor_list::<K>(
             &mut self.neighbor_search,
             self.parameters.kernel_support_radius,
             positions,
@@ -683,7 +683,7 @@ impl<
             &mut self.neighbor_search,
             self.parameters.kernel_support_radius,
         );
-        self.boundary.rebuild_neighbor_list(
+        self.boundary.rebuild_neighbor_list::<K>(
             &mut self.neighbor_search,
             self.parameters.kernel_support_radius,
             &self.fluid.position,
