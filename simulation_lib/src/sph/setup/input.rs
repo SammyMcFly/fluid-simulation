@@ -32,7 +32,7 @@ use crate::sph::GravityMode;
 use crate::sph::boundary_handling::BoundaryHandlingVariant;
 use crate::sph::integration_schemes::IntegrationSchemeVariant;
 use crate::sph::kernel::KernelFnVariant;
-use crate::sph::pressure_solver::PressureSolverVariant;
+use crate::sph::acceleration::PressureSolverVariant;
 
 /// Errors that can occur while loading and validating the parameter or scene
 /// configuration files.

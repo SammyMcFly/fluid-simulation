@@ -162,6 +162,7 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
         }
 
         // ── Start: erster Jacobi-Schritt mit p = 0 ──
+        iterate.reset(n);
         iterate.update_residuals(problem, &mut self.boundaries);
         let (p1, lambda1) = problem.jacobi_step(iterate);
 
@@ -703,11 +704,13 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         });
     }
 
-    fn step_forward_in_time(&mut self, time_increment: f64) {
+    fn solve_contact_lcp(&mut self, time_increment: f64) {
         // Rigid-rigid contact: it adds to forces and torques to bodies due to contact handling.
         self.generate_contact_cells(time_increment);
         self.solve_for_p_c(Self::FB_TOLERANCE_PRESSURE, Self::FB_TOLERANCE_FRICTION);
+    }
 
+    fn step_forward_in_time(&mut self, time_increment: f64) {
         self.boundaries.feature_iter_mut().for_each(|id_b| {
             id_b.step_forward_in_time(time_increment);
         });

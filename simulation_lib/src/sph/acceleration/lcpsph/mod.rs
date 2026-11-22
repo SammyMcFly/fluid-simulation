@@ -5,10 +5,13 @@ use crate::iteration::FeatureIterMut;
 use crate::lcp_solver::{LcpSolver, LcpSolverVariant};
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
+use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
+use crate::sph::acceleration::helpers::reset_acceleration;
+use crate::sph::acceleration::helpers::viscosity_acceleration::add_viscosity_acceleration;
+use crate::sph::acceleration::{AccelerationScheme, SolverMeasurementInfo};
 use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
-use crate::sph::pressure_solver::{PressureSolver, SolverMeasurementInfo};
 use crate::sph::setup::input::Parameters;
 
 use fluid_pressure::{FluidIterate, FluidProblem};
@@ -37,7 +40,7 @@ pub struct LCPSPH {
     pub predicted_density_error: f64,
 }
 
-impl PressureSolver for LCPSPH {
+impl AccelerationScheme for LCPSPH {
     const VELOCITY_SLOTS: usize = 1; // live: written by `set_pred_vel_by_applying_acc`, read by `set_source_term_vp`/`set_diagonal_element`
     const ACCELERATION_SLOTS: usize = 1;
 
@@ -57,13 +60,36 @@ impl PressureSolver for LCPSPH {
         self.iterate.set_solver(variant);
     }
 
-    fn solve_and_add_acceleration<K: KernelFn>(
+    fn set_acceleration<K: KernelFn>(
         &mut self,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
+        // reset acceleration
+        reset_acceleration(fluid);
+        // add gravity acceleration
+        add_gravity_acceleration(
+            &fluid.position,
+            boundary,
+            params.gravity_mode,
+            &mut fluid.acceleration,
+        );
+        // add viscosity acceleration
+        let forces_onto_boundary = add_viscosity_acceleration::<K>(
+            &fluid.position,
+            &fluid.velocity,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.neighbor_list,
+            boundary,
+            params,
+            &mut fluid.acceleration,
+        );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
         // solve pressure equation system
         self.resolve_pressure_globally::<K>(
             fluid,
@@ -81,7 +107,7 @@ impl PressureSolver for LCPSPH {
                 *id_extra_acc = Vector3::zeros();
             });
         boundary.commit_extra_force_and_torque();
-        boundary.reset_extra_forces();
+        boundary.solve_contact_lcp(params.time_increment);
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {

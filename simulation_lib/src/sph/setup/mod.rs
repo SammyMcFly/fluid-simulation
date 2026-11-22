@@ -11,8 +11,8 @@ use crate::sph::fluid::{Fluid, Len};
 use crate::sph::integration_schemes::IntegrationScheme;
 use crate::sph::integration_schemes::*;
 use crate::sph::kernel::*;
-use crate::sph::pressure_solver::PressureSolver;
-use crate::sph::pressure_solver::*;
+use crate::sph::acceleration::AccelerationScheme;
+use crate::sph::acceleration::*;
 use crate::sph::{SPHSystem, SerSystemCheckpoint, System};
 use crate::sph::{SystemCheckpoint, SystemParameters};
 use crate::utilities::triangle_mesh::{MeshHandle, MeshLibrary};
@@ -92,7 +92,7 @@ fn reborrow_progress<'a>(
 pub struct SystemConstructor<
     K: KernelFn,
     I: IntegrationScheme,
-    P: PressureSolver,
+    A: AccelerationScheme,
     N: NeighborSearch,
     B: BoundaryHandling,
 > {
@@ -108,12 +108,17 @@ pub struct SystemConstructor<
     pub initial_current_time: f64,
     _kernel_fn: std::marker::PhantomData<K>,
     pub integrator: I,
-    pub pressure_solver: P,
+    pub pressure_solver: A,
     pub neighbor_search: N,
 }
 
-impl<K: KernelFn, I: IntegrationScheme, P: PressureSolver, N: NeighborSearch, B: BoundaryHandling>
-    SystemConstructor<K, I, P, N, B>
+impl<
+    K: KernelFn,
+    I: IntegrationScheme,
+    A: AccelerationScheme,
+    N: NeighborSearch,
+    B: BoundaryHandling,
+> SystemConstructor<K, I, A, N, B>
 {
     pub fn new(
         procs: &Procedures,
@@ -123,7 +128,7 @@ impl<K: KernelFn, I: IntegrationScheme, P: PressureSolver, N: NeighborSearch, B:
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<Self, SetupError> {
         let integrator = I::default();
-        let mut pressure_solver: P = P::new(params);
+        let mut pressure_solver: A = A::new(params);
         pressure_solver.set_lcp_solver(procs.pressure_lcp_solver);
         let mut neighbor_search = N::new(params.kernel_support_radius);
 
@@ -236,13 +241,13 @@ impl<K: KernelFn, I: IntegrationScheme, P: PressureSolver, N: NeighborSearch, B:
             params.boundary_rest_volume_weighting,
         );
 
-        if P::MANAGES_OWN_INTEGRATION != I::COMMITS_SOLVER_PREDICTION {
+        if A::MANAGES_OWN_INTEGRATION != I::COMMITS_SOLVER_PREDICTION {
             return Err(SetupError::IncompatibleIntegrationPairing);
         }
 
         // Reject pressure-solver/boundary combinations known to produce incorrect
         // fluid-boundary coupling — see `PressureSolver::SUPPORTS_DYNAMIC_BOUNDARIES`.
-        if !P::SUPPORTS_DYNAMIC_BOUNDARIES && boundary.iter().any(|b| b.is_dynamic()) {
+        if !A::SUPPORTS_DYNAMIC_BOUNDARIES && boundary.iter().any(|b| b.is_dynamic()) {
             return Err(SetupError::IncompatibleDynamicBoundary);
         }
 
@@ -298,10 +303,10 @@ impl<K: KernelFn, I: IntegrationScheme, P: PressureSolver, N: NeighborSearch, B:
 }
 
 macro_rules! create {
-    ($procs:expr, $params:expr, $scene:expr, $state:expr, $cb:expr, $K:ty, $I:ty, $P:ty, $N:ty, $B:ty) => {{
+    ($procs:expr, $params:expr, $scene:expr, $state:expr, $cb:expr, $K:ty, $I:ty, $A:ty, $N:ty, $B:ty) => {{
         let constructor =
-            SystemConstructor::<$K, $I, $P, $N, $B>::new($procs, $params, $scene, $state, $cb)?;
-        let system = System::<$K, $I, $P, $N, $B>::new_boxed(constructor);
+            SystemConstructor::<$K, $I, $A, $N, $B>::new($procs, $params, $scene, $state, $cb)?;
+        let system = System::<$K, $I, $A, $N, $B>::new_boxed(constructor);
         Ok(system)
     }};
 }
@@ -315,7 +320,7 @@ pub fn new_boxed_system3d(
 ) -> Result<Box<dyn SPHSystem>, SetupError> {
     // Nest macros to build the cartesian product without writing each combination
     macro_rules! with_boundary {
-        ($K:ty, $I:ty, $P:ty, $N:ty) => {
+        ($K:ty, $I:ty, $A:ty, $N:ty) => {
             match procs.boundary_handling {
                 BoundaryHandlingVariant::StaticSampleBoundary => {
                     create!(
@@ -326,7 +331,7 @@ pub fn new_boxed_system3d(
                         progress_cb,
                         $K,
                         $I,
-                        $P,
+                        $A,
                         $N,
                         StaticSampleBoundary
                     )
@@ -340,7 +345,7 @@ pub fn new_boxed_system3d(
                         progress_cb,
                         $K,
                         $I,
-                        $P,
+                        $A,
                         $N,
                         VolumeMapBoundary
                     )
@@ -350,9 +355,9 @@ pub fn new_boxed_system3d(
     }
 
     macro_rules! with_neighbor {
-        ($K:ty, $I:ty, $P:ty) => {
+        ($K:ty, $I:ty, $A:ty) => {
             match procs.neighbor_search {
-                NeighborSearchVariant::SpatialHashing => with_boundary!($K, $I, $P, SpatialHashing),
+                NeighborSearchVariant::SpatialHashing => with_boundary!($K, $I, $A, SpatialHashing),
             }
         };
     }

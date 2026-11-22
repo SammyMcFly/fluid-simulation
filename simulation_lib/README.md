@@ -32,12 +32,12 @@ This crate is generic over the numerical building blocks of an SPH simulation �
 The core simulation type is generic over five abstract procedures:
 
 ```rust
-pub struct System<K: KernelFn, I: IntegrationScheme, P: PressureSolver, N: NeighborSearch, B: BoundaryHandling> {
+pub struct System<K: KernelFn, I: IntegrationScheme, A: PressureSolver, N: NeighborSearch, B: BoundaryHandling> {
     fluid: Fluid,
     fluid_neighbor_list: NeighborList,
     boundary: B,
     integrator: I,
-    pressure_solver: P,
+    acceleration_scheme: A,
     neighbor_search: N,
     parameters: SystemParameters,
     properties: CurrentSystemProperties,
@@ -50,7 +50,7 @@ pub struct System<K: KernelFn, I: IntegrationScheme, P: PressureSolver, N: Neigh
 |---|---|---|
 | `K` | `KernelFn` | `CubicBSpline3D` |
 | `I` | `IntegrationScheme` | `ExplicitEuler`, `EulerCromer`, `Verlet`, `TakePredicted` |
-| `P` | `PressureSolver` | `SESPH`, `SESPHwSplitting`, `IISPH`, `IISPHwOST` |
+| `A` | `AccelerationScheme` | `SESPH`, `SESPHwSplitting`, `IISPH`, `IISPHwOST` |
 | `N` | `NeighborSearch` | `SpatialHashing` |
 | `B` | `BoundaryHandling` | `StaticSampleBoundary`, `VolumeMapBoundary` |
 
@@ -68,10 +68,10 @@ Procedures (from .toml)
        NeighborSearchVariant, BoundaryHandlingVariant
             │
             ▼  (macro expansion, cartesian product)
-    SystemConstructor<K, I, P, N, B>::new(params, scene, state)
+    SystemConstructor<K, I, A, N, B>::new(params, scene, state)
             │
             ▼
-    System::<K, I, P, N, B>::new_boxed(constructor)  ->  Box<dyn SPHSystem>
+    System::<K, I, A, N, B>::new_boxed(constructor)  ->  Box<dyn SPHSystem>
 ```
 
 `Parameters` and `Scene` (also from `.toml`) supply numeric constants and the scene graph (fluid/boundary mesh instances with transforms), which `SystemConstructor` uses to sample particles (`utilities::sampling`) and build boundary representations. If a saved state file is supplied, `SystemConstructor` restores fluid samples, dynamic boundary pose/velocity and the elapsed simulation time/step count from it instead of sampling fresh geometry from the scene (see Checkpointing and state persistence).
@@ -98,7 +98,7 @@ Each call to `SPHSystem::step_forward_in_time` runs:
    f. update CurrentSystemProperties (avg. density, [CFL time step if enabled])
 ```
 
-Every stage is implemented via the `for_each!` macro (per-particle loop, sequential or `rayon`-parallel depending on the `parallel` feature) and dispatches to the concrete `K`, `N`, `B`, `P` chosen at construction time.
+Every stage is implemented via the `for_each!` macro (per-particle loop, sequential or `rayon`-parallel depending on the `parallel` feature) and dispatches to the concrete `K`, `N`, `B`, `A` chosen at construction time.
 
 ### Data flow to the frontend
 

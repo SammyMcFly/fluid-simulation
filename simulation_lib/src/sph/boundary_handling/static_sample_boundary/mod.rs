@@ -247,6 +247,10 @@ impl BoundaryHandling for StaticSampleBoundary {
         });
     }
 
+    fn solve_contact_lcp(&mut self, _time_increment: f64) {
+        unimplemented!()
+    }
+
     fn step_forward_in_time(&mut self, dt: f64) {
         for b in &mut self.boundaries {
             b.step_forward_in_time(dt);

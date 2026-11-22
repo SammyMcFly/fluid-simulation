@@ -5,11 +5,15 @@ use rayon::iter::ParallelIterator;
 use crate::iteration::FeatureIterMut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
+use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
+use crate::sph::acceleration::helpers::pressure_acceleration::add_pressure_acceleration;
+use crate::sph::acceleration::helpers::reset_acceleration;
+use crate::sph::acceleration::helpers::set_pred_vel_by_applying_acc;
+use crate::sph::acceleration::helpers::viscosity_acceleration::add_viscosity_acceleration;
+use crate::sph::acceleration::{AccelerationScheme, SolverMeasurementInfo};
 use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
-use crate::sph::pressure_solver::{PressureSolver, SolverMeasurementInfo};
-use crate::sph::pressure_solver::{add_pressure_acceleration, set_pred_vel_by_applying_acc};
 use crate::sph::setup::input::Parameters;
 use crate::utilities::vector;
 
@@ -19,7 +23,7 @@ pub struct SESPHwSplitting {
     density_pred: Vec<f64>,
 }
 
-impl PressureSolver for SESPHwSplitting {
+impl AccelerationScheme for SESPHwSplitting {
     const VELOCITY_SLOTS: usize = 1;
 
     fn new(params: &Parameters) -> Self {
@@ -29,13 +33,37 @@ impl PressureSolver for SESPHwSplitting {
         }
     }
 
-    fn solve_and_add_acceleration<K: KernelFn>(
+    fn set_acceleration<K: KernelFn>(
         &mut self,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
+        // reset acceleration
+        reset_acceleration(fluid);
+        // add gravity acceleration
+        add_gravity_acceleration(
+            &fluid.position,
+            boundary,
+            params.gravity_mode,
+            &mut fluid.acceleration,
+        );
+        // add viscosity acceleration
+        let forces_onto_boundary = add_viscosity_acceleration::<K>(
+            &fluid.position,
+            &fluid.velocity,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.neighbor_list,
+            boundary,
+            params,
+            &mut fluid.acceleration,
+        );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
+
         self.resize_scratch(fluid.len());
         // perform splitting step conditionally
         set_pred_vel_by_applying_acc(fluid, params, false);
@@ -71,6 +99,7 @@ impl PressureSolver for SESPHwSplitting {
         for force in forces_onto_boundary {
             boundary.add_force(&force);
         }
+        boundary.solve_contact_lcp(params.time_increment);
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
@@ -132,7 +161,8 @@ mod tests {
     use super::*;
     use crate::iteration::{FeatureIter, FeatureIterMut};
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
-    use crate::sph::GravityMode;
+    #[cfg(feature = "cfl_time_step")]
+    use crate::sph::acceleration::helpers::gravity::GravityMode;
     use crate::sph::boundary_handling::{
         Boundary, BoundaryCheckpoint, BoundaryConstructionError, ForceOntoBoundary,
         VolumeMapBoundary,
@@ -403,6 +433,9 @@ mod tests {
         fn commit_extra_force_and_torque(&mut self) {
             unimplemented!()
         }
+        fn solve_contact_lcp(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
         fn step_forward_in_time(&mut self, _dt: f64) {}
         fn get_fluid_depth(&self, _v: f64) -> f64 {
             0.0
@@ -565,7 +598,7 @@ mod tests {
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let mut properties = CurrentSystemProperties::default();
 
-        solver.solve_and_add_acceleration::<CubicBSpline3D>(
+        solver.set_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
             &params,
@@ -597,7 +630,7 @@ mod tests {
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let mut properties = CurrentSystemProperties::default();
 
-        solver.solve_and_add_acceleration::<CubicBSpline3D>(
+        solver.set_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
             &params,
@@ -656,7 +689,7 @@ mod tests {
         });
         let mut properties = CurrentSystemProperties::default();
 
-        solver.solve_and_add_acceleration::<CubicBSpline3D>(
+        solver.set_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
             &params,

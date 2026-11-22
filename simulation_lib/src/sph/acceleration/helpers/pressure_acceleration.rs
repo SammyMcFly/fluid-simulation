@@ -1,118 +1,13 @@
-//! Pressure solver algorithm module
-pub mod iisph;
-pub mod iisph_optimized_source_term;
-pub mod lcpsph;
-pub mod sesph;
-pub mod sesph_with_splitting;
+//! Pressure acceleration module
+use nalgebra::{Point3, Vector3};
 
-pub use iisph::IISPH;
-pub use iisph_optimized_source_term::IISPHwOST;
-pub use lcpsph::LCPSPH;
-pub use sesph::SESPH;
-pub use sesph_with_splitting::SESPHwSplitting;
-
-use crate::iteration::{flat_collect_mut, zip_enumerate_mut};
-use crate::lcp_solver::LcpSolverVariant;
+use crate::iteration::flat_collect_mut;
 use crate::neighbor_search::NeighborList;
-use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::ForceOntoBoundary;
 use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
-use crate::sph::fluid::Fluid;
 use crate::sph::kernel::KernelFn;
-use crate::sph::setup::input::Parameters;
 use crate::utilities::vector;
-
-use nalgebra::{Point3, Vector3};
-use serde::Deserialize;
-
-#[derive(Debug, Deserialize)]
-pub enum PressureSolverVariant {
-    SESPH,
-    SESPHwSplitting,
-    IISPH,
-    IISPHwOST,
-    LCPSPH,
-}
-
-pub trait PressureSolver: Send + Sync + Clone {
-    /// Number of `Fluid::solver_position_slots` this solver requires.
-    const POSITION_SLOTS: usize = 0;
-    /// Number of `Fluid::solver_velocity_slots` this solver requires.
-    const VELOCITY_SLOTS: usize = 0;
-    /// Number of `Fluid::solver_velocity_slots` this solver requires.
-    const ACCELERATION_SLOTS: usize = 0;
-
-    /// Whether this solver stages its final result into `Fluid`'s generic
-    /// `solver_position_slots`/`solver_velocity_slots` for a paired
-    /// `IntegrationScheme` to commit (via `COMMITS_SOLVER_PREDICTION`),
-    /// rather than only ever writing `fluid.acceleration`. Checked in
-    /// `SystemConstructor::new`.
-    const MANAGES_OWN_INTEGRATION: bool = false;
-
-    /// Whether this solver correctly supports two-way coupling with
-    /// *dynamic* (rigid-body) boundaries.
-    ///
-    /// Defaults to `true`; override to `false` for solvers with this
-    /// limitation. Checked in `SystemConstructor::new`, which refuses to
-    /// build a system pairing such a solver with a scene that defines at
-    /// least one dynamic boundary.
-    const SUPPORTS_DYNAMIC_BOUNDARIES: bool = true;
-
-    fn new(params: &Parameters) -> Self;
-
-    /// Selects the LCP solver variant. Solvers without an LCP solve ignore it.
-    fn set_lcp_solver(&mut self, _variant: LcpSolverVariant) {}
-
-    /// Compute pressure
-    ///
-    /// Contract: Non-pressure accelerations (gravity, viscosity) are already
-    /// accumulated in `fluid.acceleration` before this is called.
-    fn solve_and_add_acceleration<K: KernelFn>(
-        &mut self,
-        fluid: &mut Fluid,
-        boundary: &mut impl BoundaryHandling,
-        params: &SystemParameters,
-        properties: &mut CurrentSystemProperties,
-    );
-
-    /// Return solver-specific measurement data
-    fn measurement_info(&self) -> SolverMeasurementInfo {
-        SolverMeasurementInfo::default()
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct SolverMeasurementInfo {
-    pub stiffness: f64,
-    /// Target density error in percent of the rest density, not a fraction.
-    pub target_density_error: f64,
-    pub solver_iterations: u32,
-    pub relaxation_factor: f64,
-    /// Predicted density error in percent of the rest density, not a fraction.
-    pub predicted_density_error: f64,
-}
-
-/// calculate and set predicted velocity due to currently set acceleration
-fn set_pred_vel_by_applying_acc(fluid: &mut Fluid, params: &SystemParameters, to_pred_vel: bool) {
-    zip_enumerate_mut!(
-        mut [fluid.solver_velocity_slots[0]],
-        ref [
-            vel_now = fluid.velocity,
-            acceleration = fluid.acceleration,
-        ],
-        |id, id_velocity_pred| {
-            // select velocity
-            let base_vel = if to_pred_vel {
-                *id_velocity_pred
-            } else {
-                vel_now[id]
-            };
-            let vel = base_vel + params.time_increment * acceleration[id];
-            *id_velocity_pred = vel;
-        }
-    );
-}
 
 /// Locally calculate pressure acceleration according to
 /// - Colagrossi and Landrini 2003
@@ -123,7 +18,7 @@ fn set_pred_vel_by_applying_acc(fluid: &mut Fluid, params: &SystemParameters, to
 ///
 /// The function return the mirrored force that act on the boundary.
 #[allow(clippy::too_many_arguments)]
-fn add_pressure_acceleration<K: KernelFn>(
+pub fn add_pressure_acceleration<K: KernelFn>(
     fluid_positon: &[Point3<f64>],
     fluid_mass: &[f64],
     fluid_volume: &[f64],
@@ -190,7 +85,7 @@ fn add_pressure_acceleration<K: KernelFn>(
 ///
 /// The function returns the mirrored forces that act on the boundary.
 #[allow(clippy::too_many_arguments)]
-fn add_pressure_acceleration2<K: KernelFn>(
+pub fn add_pressure_acceleration2<K: KernelFn>(
     fluid_position: &[Point3<f64>],
     fluid_mass: &[f64],
     fluid_rest_volume: &[f64],
@@ -252,15 +147,16 @@ mod tests {
     use crate::iteration::{FeatureIter, FeatureIterMut};
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
     use crate::render_info::BoundaryVisualization;
-    use crate::sph::GravityMode;
+    #[cfg(feature = "cfl_time_step")]
+    use crate::sph::acceleration::helpers::gravity::GravityMode;
     use crate::sph::boundary_handling::{
         Boundary, BoundaryCheckpoint, BoundaryConstructionError, VolumeMapBoundary,
     };
-    use crate::sph::fluid::Len;
+    use crate::sph::fluid::{Fluid, Len};
     use crate::sph::kernel::CubicBSpline3D;
     use crate::sph::setup::input::{DynamicBoundaryDef, StaticBoundaryDef};
     use crate::utilities::triangle_mesh::MeshContainer;
-    use nalgebra::Point3;
+    use nalgebra::{Point3, Vector3};
     use parry3d_f64::math::Vec3;
     use parry3d_f64::shape::TriMesh;
     #[cfg(feature = "parallel")]
@@ -531,6 +427,9 @@ mod tests {
         fn commit_extra_force_and_torque(&mut self) {
             unimplemented!()
         }
+        fn solve_contact_lcp(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
         fn step_forward_in_time(&mut self, _dt: f64) {
             unimplemented!()
         }
@@ -546,79 +445,6 @@ mod tests {
         fn restore_from_checkpoint(&mut self, _state: &BoundaryCheckpoint) {
             unimplemented!()
         }
-    }
-
-    // ─── set_pred_vel_by_applying_acc ────────────────────────────────────
-
-    #[test]
-    fn set_pred_vel_from_velocity_matches_formula_and_ignores_stale_pred() {
-        let dt = 0.1;
-        let params = make_params(dt, 1.0, 0.3, 0.0);
-        let mut fluid = with_solver_slots(fluid_with_at_least(1));
-        fluid.velocity[0] = Vector3::new(1.0, 2.0, 3.0);
-        fluid.acceleration[0] = Vector3::new(0.0, 0.0, -9.81);
-        // Deliberately stale garbage: with `to_pred_vel == false`, this must
-        // be fully overwritten, never read from.
-        fluid.solver_velocity_slots[0][0] = Vector3::new(999.0, 999.0, 999.0);
-
-        set_pred_vel_by_applying_acc(&mut fluid, &params, false);
-
-        let expected = fluid.velocity[0] + dt * fluid.acceleration[0];
-        assert!((fluid.solver_velocity_slots[0][0] - expected).norm() < 1e-12);
-    }
-
-    #[test]
-    fn set_pred_vel_from_pred_vel_compounds_across_repeated_calls() {
-        // With `to_pred_vel == true`, each call reads the CURRENT
-        // `velocity_pred` (not `velocity`) as the base — so calling this
-        // twice in a row must compound: v_pred_2 = v_pred_1 + dt*acc, not
-        // reset back to `velocity + dt*acc` each time.
-        let dt = 0.1;
-        let params = make_params(dt, 1.0, 0.3, 0.0);
-        let mut fluid = with_solver_slots(fluid_with_at_least(1));
-        fluid.velocity[0] = Vector3::new(5.0, 5.0, 5.0); // must be ignored entirely
-        fluid.acceleration[0] = Vector3::new(1.0, 0.0, 0.0);
-        fluid.solver_velocity_slots[0][0] = Vector3::new(0.0, 0.0, 0.0);
-
-        set_pred_vel_by_applying_acc(&mut fluid, &params, true);
-        assert!((fluid.solver_velocity_slots[0][0] - Vector3::new(dt, 0.0, 0.0)).norm() < 1e-12);
-
-        set_pred_vel_by_applying_acc(&mut fluid, &params, true);
-        assert!(
-            (fluid.solver_velocity_slots[0][0] - Vector3::new(2.0 * dt, 0.0, 0.0)).norm() < 1e-12
-        );
-    }
-
-    #[test]
-    fn set_pred_vel_with_zero_acceleration_leaves_the_base_velocity_unchanged() {
-        let params = make_params(0.1, 1.0, 0.3, 0.0);
-        let mut fluid = with_solver_slots(fluid_with_at_least(1));
-        let v = Vector3::new(2.0, -1.0, 0.5);
-        fluid.velocity[0] = v;
-        fluid.acceleration[0] = Vector3::zeros();
-
-        set_pred_vel_by_applying_acc(&mut fluid, &params, false);
-        assert!((fluid.solver_velocity_slots[0][0] - v).norm() < 1e-12);
-    }
-
-    #[test]
-    fn set_pred_vel_updates_every_particle_independently() {
-        let dt = 0.1;
-        let params = make_params(dt, 1.0, 0.3, 0.0);
-        let mut fluid = with_solver_slots(fluid_with_at_least(2));
-        fluid.velocity[0] = Vector3::new(1.0, 0.0, 0.0);
-        fluid.acceleration[0] = Vector3::new(1.0, 0.0, 0.0);
-        fluid.velocity[1] = Vector3::new(0.0, 2.0, 0.0);
-        fluid.acceleration[1] = Vector3::new(0.0, 1.0, 0.0);
-
-        set_pred_vel_by_applying_acc(&mut fluid, &params, false);
-
-        assert!(
-            (fluid.solver_velocity_slots[0][0] - Vector3::new(1.0 + dt, 0.0, 0.0)).norm() < 1e-12
-        );
-        assert!(
-            (fluid.solver_velocity_slots[0][1] - Vector3::new(0.0, 2.0 + dt, 0.0)).norm() < 1e-12
-        );
     }
 
     // ─── add_pressure_acceleration: fluid-fluid contribution ─────────────

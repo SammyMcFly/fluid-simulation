@@ -19,12 +19,15 @@
 use crate::iteration::{FeatureIterMut, zip_enumerate_mut};
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
+use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
+use crate::sph::acceleration::helpers::pressure_acceleration::add_pressure_acceleration;
+use crate::sph::acceleration::helpers::viscosity_acceleration::add_viscosity_acceleration;
+use crate::sph::acceleration::helpers::{reset_acceleration, set_pred_vel_by_applying_acc};
+use crate::sph::acceleration::iisph::{IISPH, TerminationCondition};
+use crate::sph::acceleration::{AccelerationScheme, SolverMeasurementInfo};
 use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
-use crate::sph::pressure_solver::iisph::{IISPH, TerminationCondition};
-use crate::sph::pressure_solver::{PressureSolver, SolverMeasurementInfo};
-use crate::sph::pressure_solver::{add_pressure_acceleration, set_pred_vel_by_applying_acc};
 use crate::sph::setup::input::Parameters;
 use crate::utilities::{Outer, vector};
 
@@ -37,7 +40,7 @@ pub struct IISPHwOST {
     inner: IISPH,
 }
 
-impl PressureSolver for IISPHwOST {
+impl AccelerationScheme for IISPHwOST {
     const POSITION_SLOTS: usize = 1;
     const VELOCITY_SLOTS: usize = 1;
     const MANAGES_OWN_INTEGRATION: bool = true;
@@ -49,27 +52,49 @@ impl PressureSolver for IISPHwOST {
         }
     }
 
-    fn solve_and_add_acceleration<K: KernelFn>(
+    fn set_acceleration<K: KernelFn>(
         &mut self,
         fluid: &mut Fluid,
-        boundaries: &mut impl BoundaryHandling,
+        boundary: &mut impl BoundaryHandling,
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
-        self.inner.resize_scratch(fluid.len());
+        // reset acceleration
+        reset_acceleration(fluid);
+        // add gravity acceleration
+        add_gravity_acceleration(
+            &fluid.position,
+            boundary,
+            params.gravity_mode,
+            &mut fluid.acceleration,
+        );
+        // add viscosity acceleration
+        let forces_onto_boundary = add_viscosity_acceleration::<K>(
+            &fluid.position,
+            &fluid.velocity,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.neighbor_list,
+            boundary,
+            params,
+            &mut fluid.acceleration,
+        );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
 
+        self.inner.resize_scratch(fluid.len());
         // solve EQS1
         {
             // set predicted velocity by applying non-pressure acceleration
             set_pred_vel_by_applying_acc(fluid, params, false);
             // set source term
-            self.inner
-                .set_source_term_vde::<K>(fluid, boundaries, params);
+            self.inner.set_source_term_vde::<K>(fluid, boundary, params);
             // self.set_source_term_vp(false);
             // solve pressure equation system
             self.inner.resolve_pressure_globally::<K>(
                 fluid,
-                boundaries,
+                boundary,
                 params,
                 false,
                 TerminationCondition::AfterIteration(3),
@@ -83,13 +108,13 @@ impl PressureSolver for IISPHwOST {
                 &fluid.volume,
                 &fluid.pressure,
                 &fluid.neighbor_list,
-                boundaries,
+                boundary,
                 params,
                 true,
                 &mut fluid.acceleration,
             );
             for force in forces_onto_boundary {
-                boundaries.add_force(&force);
+                boundary.add_force(&force);
             }
         }
         // println!("pressure acc eq1: {}", self.particles[200].acc());
@@ -110,11 +135,11 @@ impl PressureSolver for IISPHwOST {
         {
             // set source term
             self.inner
-                .set_source_term_vp::<K>(fluid, boundaries, params, false);
+                .set_source_term_vp::<K>(fluid, boundary, params, false);
             // solve pressure equation system
             self.inner.resolve_pressure_globally::<K>(
                 fluid,
-                boundaries,
+                boundary,
                 params,
                 false,
                 TerminationCondition::TargetDensityError(self.inner.target_density_error),
@@ -127,13 +152,13 @@ impl PressureSolver for IISPHwOST {
                 &fluid.volume,
                 &fluid.pressure,
                 &fluid.neighbor_list,
-                boundaries,
+                boundary,
                 params,
                 true,
                 &mut fluid.acceleration,
             );
             for force in forces_onto_boundary {
-                boundaries.add_force(&force);
+                boundary.add_force(&force);
             }
         }
         // write new positions and resampled velocities to predicted velocity and position field of each particle
@@ -146,7 +171,7 @@ impl PressureSolver for IISPHwOST {
                     acceleration = fluid.acceleration,
                     volume = fluid.volume,
                     f_neighbors = fluid.neighbor_list,
-                    boundary = boundaries,
+                    boundary = boundary,
                 ],
                 |id, id_position_pred, id_pressure_acc_f| {
                     // calculate new position and store it intermediately
@@ -212,6 +237,8 @@ impl PressureSolver for IISPHwOST {
             &mut fluid.integrator_velocity_slots[0],
             &mut fluid.solver_velocity_slots[0],
         );
+
+        boundary.solve_contact_lcp(params.time_increment);
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
@@ -230,7 +257,8 @@ mod tests {
     use super::*;
     use crate::iteration::{FeatureIter, FeatureIterMut};
     use crate::neighbor_search::NeighborSearch;
-    use crate::sph::GravityMode;
+    #[cfg(feature = "cfl_time_step")]
+    use crate::sph::acceleration::helpers::gravity::GravityMode;
     use crate::sph::boundary_handling::{
         Boundary, BoundaryCheckpoint, BoundaryConstructionError, ForceOntoBoundary,
         VolumeMapBoundary,
@@ -518,6 +546,9 @@ mod tests {
         fn commit_extra_force_and_torque(&mut self) {
             unimplemented!()
         }
+        fn solve_contact_lcp(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
         fn step_forward_in_time(&mut self, _dt: f64) {
             unimplemented!()
         }
@@ -607,7 +638,7 @@ mod tests {
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let mut properties = CurrentSystemProperties::default();
 
-        solver.solve_and_add_acceleration::<CubicBSpline3D>(
+        solver.set_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
             &params,
@@ -676,7 +707,7 @@ mod tests {
         });
         let mut properties = CurrentSystemProperties::default();
 
-        solver.solve_and_add_acceleration::<CubicBSpline3D>(
+        solver.set_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
             &params,
@@ -721,7 +752,7 @@ mod tests {
         });
         let mut properties = CurrentSystemProperties::default();
 
-        solver.solve_and_add_acceleration::<CubicBSpline3D>(
+        solver.set_acceleration::<CubicBSpline3D>(
             &mut fluid,
             &mut boundary,
             &params,

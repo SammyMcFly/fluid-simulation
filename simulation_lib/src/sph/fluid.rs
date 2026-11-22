@@ -160,7 +160,7 @@ impl Fluid {
         // Slots are intentionally left untouched here: `extend` is only ever
         // called (via `add_samples`) before `resize_slots` runs, so they're
         // still empty at this point. `resize_slots` sizes them correctly
-        // afterward, once `I`/`P` are known.
+        // afterward, once `I`/`A` are known.
         assert!(
             self.integrator_position_slots.is_empty()
                 && self.integrator_velocity_slots.is_empty()
@@ -441,7 +441,7 @@ impl From<FluidCheckpoint> for Fluid {
             rest_volume: fluid_checkpoint.rest_volume,
             volume: vec![0.; len],
             pressure: vec![0.; len],
-            // Left empty on purpose -- sized via `resize_slots` once `I`/`P`
+            // Left empty on purpose -- sized via `resize_slots` once `I`/`A`
             // are known; see `SPHSystem::continue_from_checkpoint`.
             integrator_position_slots: fluid_checkpoint.integrator_position_slots,
             integrator_velocity_slots: fluid_checkpoint.integrator_velocity_slots,

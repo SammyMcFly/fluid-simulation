@@ -5,11 +5,14 @@ use rayon::iter::ParallelIterator;
 use crate::iteration::FeatureIterMut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
+use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
+use crate::sph::acceleration::helpers::pressure_acceleration::add_pressure_acceleration;
+use crate::sph::acceleration::helpers::reset_acceleration;
+use crate::sph::acceleration::helpers::viscosity_acceleration::add_viscosity_acceleration;
+use crate::sph::acceleration::{AccelerationScheme, SolverMeasurementInfo};
 use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::fluid::Fluid;
 use crate::sph::kernel::KernelFn;
-use crate::sph::pressure_solver::add_pressure_acceleration;
-use crate::sph::pressure_solver::{PressureSolver, SolverMeasurementInfo};
 use crate::sph::setup::input::Parameters;
 
 #[derive(Clone)]
@@ -17,7 +20,7 @@ pub struct SESPH {
     stiffness: f64,
 }
 
-impl PressureSolver for SESPH {
+impl AccelerationScheme for SESPH {
     fn new(params: &Parameters) -> Self {
         Self {
             stiffness: params.stiffness,
@@ -27,13 +30,37 @@ impl PressureSolver for SESPH {
     // Calculate and update pressure for all particles for the current point in time.
     ///
     /// Function uses a state equation to calculate the pressure locally.
-    fn solve_and_add_acceleration<K: KernelFn>(
+    fn set_acceleration<K: KernelFn>(
         &mut self,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
+        // reset acceleration
+        reset_acceleration(fluid);
+        // add gravity acceleration
+        add_gravity_acceleration(
+            &fluid.position,
+            boundary,
+            params.gravity_mode,
+            &mut fluid.acceleration,
+        );
+        // add viscosity acceleration
+        let forces_onto_boundary = add_viscosity_acceleration::<K>(
+            &fluid.position,
+            &fluid.velocity,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.neighbor_list,
+            boundary,
+            params,
+            &mut fluid.acceleration,
+        );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
+        // calculate pressure
         {
             fluid
                 .pressure
@@ -64,6 +91,7 @@ impl PressureSolver for SESPH {
         for force in forces_onto_boundary {
             boundary.add_force(&force);
         }
+        boundary.solve_contact_lcp(params.time_increment);
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {

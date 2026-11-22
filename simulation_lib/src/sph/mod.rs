@@ -2,32 +2,30 @@
 //!
 //! Contains the simulated system, the information of the individual samples
 //! and provides the methods for propagating the system in time.
+pub mod acceleration;
 pub mod boundary_handling;
 pub mod fluid;
 pub mod integration_schemes;
 pub mod kernel;
-mod non_pressure_accelerations;
-pub mod pressure_solver;
 mod quantities;
 pub mod setup;
 
+use acceleration::AccelerationScheme;
 use fluid::*;
 use integration_schemes::IntegrationScheme;
 use kernel::KernelFn;
-use pressure_solver::PressureSolver;
 use quantities::get_volume;
 
 use crate::measurement::Measurement;
 use crate::neighbor_search::{NeighborList, NeighborSearch};
 use crate::render_info::{BoundaryVisualization, ScalarQuantity};
+use crate::sph::acceleration::helpers::gravity::GravityMode;
 use crate::sph::boundary_handling::{BoundaryCheckpoint, BoundaryHandling, SerBoundaryCheckpoint};
-use crate::sph::non_pressure_accelerations::*;
 use crate::sph::quantities::{
     get_density, get_density_error, get_kinetic_energy, get_pressure, get_speed,
 };
 use crate::utilities::triangle_mesh::RenderMesh;
 use crate::utilities::vector;
-pub use non_pressure_accelerations::GravityMode;
 
 use bincode::{Decode, Encode};
 use dyn_clone::DynClone;
@@ -75,7 +73,7 @@ dyn_clone::clone_trait_object!(SPHSystem);
 pub struct System<
     K: KernelFn,
     I: IntegrationScheme,
-    P: PressureSolver,
+    A: AccelerationScheme,
     N: NeighborSearch,
     B: BoundaryHandling,
 > {
@@ -90,17 +88,17 @@ pub struct System<
     boundary: B,
     _kernel_fn: std::marker::PhantomData<K>,
     integrator: I,
-    pressure_solver: P,
+    acceleration_scheme: A,
     neighbor_search: N,
 }
 
 impl<
     K: KernelFn + Clone + 'static,
     I: IntegrationScheme + Clone + 'static,
-    P: PressureSolver + Clone + 'static,
+    A: AccelerationScheme + Clone + 'static,
     N: NeighborSearch + Clone + 'static,
     B: BoundaryHandling + Clone + 'static,
-> SPHSystem for System<K, I, P, N, B>
+> SPHSystem for System<K, I, A, N, B>
 {
     fn time(&self) -> f64 {
         #[cfg(not(feature = "cfl_time_step"))]
@@ -159,7 +157,7 @@ impl<
         //     );
         // }
 
-        let solver_info = self.pressure_solver.measurement_info();
+        let solver_info = self.acceleration_scheme.measurement_info();
 
         Measurement {
             time: self.time(),
@@ -370,9 +368,9 @@ impl<
         self.fluid.resize_slots(
             I::POSITION_SLOTS,
             I::VELOCITY_SLOTS,
-            P::POSITION_SLOTS,
-            P::VELOCITY_SLOTS,
-            P::ACCELERATION_SLOTS,
+            A::POSITION_SLOTS,
+            A::VELOCITY_SLOTS,
+            A::ACCELERATION_SLOTS,
         );
         self.boundary
             .restore_from_checkpoint(checkpoint.get_boundary());
@@ -383,12 +381,12 @@ impl<
 impl<
     K: KernelFn + Clone + 'static,
     I: IntegrationScheme + Clone + 'static,
-    P: PressureSolver + Clone + 'static,
+    A: AccelerationScheme + Clone + 'static,
     N: NeighborSearch + Clone + 'static,
     B: BoundaryHandling + Clone + 'static,
-> System<K, I, P, N, B>
+> System<K, I, A, N, B>
 {
-    pub fn new_boxed(constructor: setup::SystemConstructor<K, I, P, N, B>) -> Box<dyn SPHSystem> {
+    pub fn new_boxed(constructor: setup::SystemConstructor<K, I, A, N, B>) -> Box<dyn SPHSystem> {
         let mut system = Self {
             fluid: constructor.fluid,
             boundary: constructor.boundary,
@@ -397,15 +395,15 @@ impl<
             properties: CurrentSystemProperties::default(),
             _kernel_fn: std::marker::PhantomData,
             integrator: constructor.integrator,
-            pressure_solver: constructor.pressure_solver,
+            acceleration_scheme: constructor.pressure_solver,
             neighbor_search: constructor.neighbor_search,
         };
         system.fluid.resize_slots(
             I::POSITION_SLOTS,
             I::VELOCITY_SLOTS,
-            P::POSITION_SLOTS,
-            P::VELOCITY_SLOTS,
-            P::ACCELERATION_SLOTS,
+            A::POSITION_SLOTS,
+            A::VELOCITY_SLOTS,
+            A::ACCELERATION_SLOTS,
         );
         #[cfg(feature = "cfl_time_step")]
         {
@@ -639,43 +637,6 @@ impl<
     //     Ok(())
     // }
 
-    /// Calculate acceleration at current time
-    ///
-    /// Supports: Gravity, viscosity and pressure acceleration
-    // #[cfg(feature = "local_pressure")]
-    fn calc_acceleration(&mut self) {
-        // reset acceleration
-        reset_acceleration(&mut self.fluid);
-        // add gravity acceleration
-        add_gravity_acceleration(
-            &self.fluid.position,
-            &mut self.boundary,
-            self.parameters.gravity_mode,
-            &mut self.fluid.acceleration,
-        );
-        // add viscosity acceleration
-        let forces_onto_boundary = add_viscosity_acceleration::<K>(
-            &self.fluid.position,
-            &self.fluid.velocity,
-            &self.fluid.mass,
-            &self.fluid.volume,
-            &self.fluid.neighbor_list,
-            &self.boundary,
-            &self.parameters,
-            &mut self.fluid.acceleration,
-        );
-        for force in forces_onto_boundary {
-            self.boundary.add_force(&force);
-        }
-        // compute pressure
-        self.pressure_solver.solve_and_add_acceleration::<K>(
-            &mut self.fluid,
-            &mut self.boundary,
-            &self.parameters,
-            &mut self.properties,
-        );
-    }
-
     /// Update particle properties and uniform grid
     fn update(&mut self) {
         // drop irrelevant particles, i.e. particles below threshold
@@ -716,7 +677,12 @@ impl<
             &self.parameters,
         );
         // calculate new accelerations
-        self.calc_acceleration();
+        self.acceleration_scheme.set_acceleration::<K>(
+            &mut self.fluid,
+            &mut self.boundary,
+            &self.parameters,
+            &mut self.properties,
+        );
         // update properties
         self.properties.update(self.calc_average_mass_density());
         // // take and store additional measurements

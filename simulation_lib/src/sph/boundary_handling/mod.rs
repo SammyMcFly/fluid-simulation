@@ -103,7 +103,9 @@ pub trait BoundaryHandling: Send + Sync + Clone {
 
     fn commit_extra_force_and_torque(&mut self);
 
-    fn step_forward_in_time(&mut self, dt: f64);
+    fn solve_contact_lcp(&mut self, time_increment: f64);
+
+    fn step_forward_in_time(&mut self, time_increment: f64);
 
     fn get_fluid_depth(&self, fluid_volume: f64) -> f64;
 

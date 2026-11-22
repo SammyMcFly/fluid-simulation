@@ -62,7 +62,7 @@ The `.csv` measurement files are produced by the `--measurement-file` flag.
 The simulation core is generic over five traits:
 
 ```text
-System<K: KernelFn, I: IntegrationScheme, P: PressureSolver, N: NeighborSearch, B: BoundaryHandling>
+System<K: KernelFn, I: IntegrationScheme, A: PressureSolver, N: NeighborSearch, B: BoundaryHandling>
 ```
 
 | Trait | Responsibility | Examples |

@@ -1,28 +1,13 @@
-//! Acceleration module
-use crate::iteration::{FeatureIterMut, flat_collect_mut};
-use crate::neighbor_search::NeighborList;
-use crate::sph::SystemParameters;
+//! Gravity (acceleration) module
+use crate::iteration::FeatureIterMut;
 use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::boundary_handling::ForceOntoBoundary;
-use crate::sph::boundary_handling::RequestMode;
-use crate::sph::fluid::Fluid;
-use crate::sph::kernel::KernelFn;
 use crate::sph::vector;
 
 use nalgebra::{Point3, Vector3};
 #[cfg(feature = "parallel")]
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use serde::Deserialize;
-
-/// reset acceleration, i. e. set it to 0.
-pub fn reset_acceleration(fluid: &mut Fluid) {
-    fluid
-        .acceleration
-        .feature_iter_mut()
-        .for_each(|id_acceleration| {
-            *id_acceleration = Vector3::zeros();
-        });
-}
 
 /// Small regularization term (relative to the squared distance) to avoid a
 /// singular/unstable acceleration for particles very close to the
@@ -110,102 +95,18 @@ pub fn add_gravity_acceleration<B: BoundaryHandling>(
     }
 }
 
-/// Calculate viscosity acceleration at current time and add it to respective fluid samples.
-///
-/// The function return the mirrored forces that act on the boundary.
-pub fn add_viscosity_acceleration<K: KernelFn>(
-    fluid_positon: &[Point3<f64>],
-    fluid_velocity: &[Vector3<f64>],
-    fluid_mass: &[f64],
-    fluid_volume: &[f64],
-    fluid_neighbors: &NeighborList,
-    boundary: &impl BoundaryHandling,
-    params: &SystemParameters,
-    acceleration_target: &mut Vec<Vector3<f64>>,
-) -> Vec<ForceOntoBoundary> {
-    flat_collect_mut!(
-        mut [acceleration_target],
-        ref [
-            f_positon = fluid_positon,
-            f_velocity = fluid_velocity,
-            f_mass = fluid_mass,
-            f_volume = fluid_volume,
-            f_neighbors = fluid_neighbors,
-            boundary = boundary
-        ],
-        |id, id_acceleration, forces_onto_b| {
-            let mut accu = Vector3::zeros();
-            // add viscostiy acceleration from other moving particles
-            for &f_neighbor in f_neighbors.get_neighbors(id) {
-                let r_vec = vector(
-                    &f_positon[f_neighbor],
-                    &f_positon[id],
-                );
-                accu += params.fluid_viscosity
-                    * 2.
-                    * (3. + 2.)
-                    * f_volume[f_neighbor]
-                    * (f_velocity[id] - f_velocity[f_neighbor])
-                        .dot(&(f_positon[id] - f_positon[f_neighbor]))
-                    / ((f_positon[id] - f_positon[f_neighbor])
-                        .norm_squared()
-                        + 0.01 * params.rest_density_grid_spacing.powi(2))
-                    * K::kernel_gradient(
-                        &r_vec,
-                        params.kernel_support_radius,
-                    );
-            }
-            // add viscostiy acceleration contribution from boundary
-            for (i, b) in boundary.iter().enumerate() {
-                for &b_neighbor in b.get_neighbors(id, RequestMode::ViscosityAcceleration) {
-                    let r_vec = vector(
-                        b.neighbor_position(b_neighbor),
-                        &f_positon[id],
-                    );
-                    let acceleration = params.boundary_viscosity
-                        * 2.
-                        * (3. + 2.)
-                        * b.neighbor_volume(b_neighbor)
-                        * (f_velocity[id] - *b.neighbor_velocity(b_neighbor))
-                            .dot(
-                                &(f_positon[id]
-                                    - *b.neighbor_position(b_neighbor)),
-                            )
-                        / ((f_positon[id]
-                            - *b.neighbor_position(b_neighbor))
-                        .norm_squared()
-                            + 0.01 * params.rest_density_grid_spacing.powi(2))
-                        * K::kernel_gradient(
-                            &r_vec,
-                            params.kernel_support_radius,
-                        );
-                    let force = f_mass[id] * acceleration;
-                    if b.is_dynamic() {
-                        forces_onto_b.push(ForceOntoBoundary {
-                            id: i,
-                            force: -force,
-                            force_location: *b.neighbor_position(b_neighbor),
-                        });
-                    }
-                    accu += acceleration;
-                }
-            }
-            *id_acceleration += accu;
-        }
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::iteration::FeatureIter;
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
     use crate::render_info::BoundaryVisualization;
+    use crate::sph::SystemParameters;
     use crate::sph::boundary_handling::{
-        Boundary, BoundaryCheckpoint, BoundaryConstructionError, VolumeMapBoundary,
+        Boundary, BoundaryCheckpoint, BoundaryConstructionError, RequestMode, VolumeMapBoundary,
     };
-    use crate::sph::fluid::Len;
-    use crate::sph::kernel::CubicBSpline3D;
+    use crate::sph::fluid::{Fluid, Len};
+    use crate::sph::kernel::KernelFn;
     use crate::sph::setup::input::{DynamicBoundaryDef, StaticBoundaryDef};
     use crate::utilities::triangle_mesh::MeshContainer;
     use nalgebra::Point3;
@@ -500,6 +401,9 @@ mod tests {
         fn commit_extra_force_and_torque(&mut self) {
             unimplemented!()
         }
+        fn solve_contact_lcp(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
         fn step_forward_in_time(&mut self, _dt: f64) {}
 
         fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
@@ -512,29 +416,6 @@ mod tests {
             BoundaryCheckpoint::default()
         }
         fn restore_from_checkpoint(&mut self, _state: &BoundaryCheckpoint) {}
-    }
-
-    // ─── reset_acceleration ─────────────────────────────────────────────
-
-    #[test]
-    fn reset_acceleration_zeroes_all_particles() {
-        let mut fluid = fluid_with_at_least(3);
-        fluid.acceleration[0] = Vector3::new(1.0, 2.0, 3.0);
-        fluid.acceleration[1] = Vector3::new(-1.0, 0.0, 5.0);
-        fluid.acceleration[2] = Vector3::new(0.5, 0.5, 0.5);
-
-        reset_acceleration(&mut fluid);
-
-        for a in &fluid.acceleration {
-            assert_eq!(*a, Vector3::zeros());
-        }
-    }
-
-    #[test]
-    fn reset_acceleration_on_empty_fluid_does_not_panic() {
-        let mut fluid = Fluid::new();
-        reset_acceleration(&mut fluid);
-        assert!(fluid.acceleration.is_empty());
     }
 
     // ─── add_gravity_acceleration: fluid particles ─────────────────────
@@ -736,323 +617,5 @@ mod tests {
         // which skips boundaries without one (see
         // `gravity_does_not_call_add_acceleration_on_boundaries_without_a_center_of_mass`).
         assert_eq!(boundary.entries[0].accumulated_acceleration, expected);
-    }
-
-    // ─── add_viscosity_acceleration: fluid-fluid ────────────────────────
-
-    #[test]
-    fn add_viscosity_acceleration_matches_manual_formula_for_fluid_fluid_pairs() {
-        let h = 1.0;
-        let dx = 0.3;
-        let params = make_params(5.0, 5.0, h, dx);
-
-        let mut fluid = fluid_with_at_least(3);
-        let positions = [
-            Point3::new(0.0, 0.0, 0.0),
-            Point3::new(0.3, 0.0, 0.0),
-            Point3::new(0.0, 0.3, 0.0),
-        ];
-        let velocities = [
-            Vector3::new(1.0, 0.0, 0.0),
-            Vector3::new(0.0, 1.0, 0.0),
-            Vector3::new(0.0, 0.0, 1.0),
-        ];
-        let volumes = [0.02, 0.025, 0.03];
-        for i in 0..3 {
-            fluid.position[i] = positions[i];
-            fluid.velocity[i] = velocities[i];
-            fluid.volume[i] = volumes[i];
-            fluid.mass[i] = 0.5;
-            fluid.acceleration[i] = Vector3::zeros();
-        }
-
-        let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
-        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
-        add_viscosity_acceleration::<CubicBSpline3D>(
-            &fluid.position,
-            &fluid.velocity,
-            &fluid.mass,
-            &fluid.volume,
-            &fluid.neighbor_list,
-            &boundary,
-            &params,
-            &mut fluid.acceleration,
-        );
-
-        for id in 0..3 {
-            let mut expected = Vector3::zeros();
-            for &j in neighbor_list.get_neighbors(id) {
-                let r_vec = vector(&positions[j], &positions[id]);
-                expected += params.fluid_viscosity
-                    * 2.0
-                    * (3.0 + 2.0)
-                    * volumes[j]
-                    * (velocities[id] - velocities[j]).dot(&(positions[id] - positions[j]))
-                    / ((positions[id] - positions[j]).norm_squared() + 0.01 * dx.powi(2))
-                    * CubicBSpline3D::kernel_gradient(&r_vec, h);
-            }
-            assert!((fluid.acceleration[id] - expected).norm() < 1e-9, "id={id}");
-        }
-    }
-
-    #[test]
-    fn identical_velocities_produce_zero_fluid_fluid_viscosity_acceleration() {
-        // No relative motion between neighbors -> no shear -> no viscous
-        // force, regardless of proximity or viscosity strength.
-        let h = 1.0;
-        let params = make_params(5.0, 5.0, h, 0.3);
-        let mut fluid = fluid_with_at_least(2);
-        fluid.position[0] = Point3::new(0.0, 0.0, 0.0);
-        fluid.position[1] = Point3::new(0.3, 0.0, 0.0);
-        let v = Vector3::new(2.0, -1.0, 0.5);
-        fluid.velocity[0] = v;
-        fluid.velocity[1] = v;
-        fluid.volume[0] = 0.02;
-        fluid.volume[1] = 0.02;
-        fluid.acceleration[0] = Vector3::zeros();
-        fluid.acceleration[1] = Vector3::zeros();
-
-        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
-        add_viscosity_acceleration::<CubicBSpline3D>(
-            &fluid.position,
-            &fluid.velocity,
-            &fluid.mass,
-            &fluid.volume,
-            &fluid.neighbor_list,
-            &boundary,
-            &params,
-            &mut fluid.acceleration,
-        );
-
-        assert!(fluid.acceleration[0].norm() < 1e-12);
-        assert!(fluid.acceleration[1].norm() < 1e-12);
-    }
-
-    #[test]
-    fn viscosity_acceleration_scales_linearly_with_fluid_viscosity_parameter() {
-        let h = 1.0;
-        let dx = 0.3;
-
-        let run = |mu: f64| {
-            let params = make_params(mu, mu, h, dx);
-            let mut fluid = fluid_with_at_least(2);
-            fluid.position[0] = Point3::new(0.0, 0.0, 0.0);
-            fluid.position[1] = Point3::new(0.3, 0.0, 0.0);
-            fluid.velocity[0] = Vector3::new(1.0, 0.0, 0.0);
-            fluid.velocity[1] = Vector3::new(-1.0, 0.0, 0.0);
-            fluid.volume[0] = 0.02;
-            fluid.volume[1] = 0.02;
-            fluid.acceleration[0] = Vector3::zeros();
-            fluid.acceleration[1] = Vector3::zeros();
-
-            let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
-            add_viscosity_acceleration::<CubicBSpline3D>(
-                &fluid.position,
-                &fluid.velocity,
-                &fluid.mass,
-                &fluid.volume,
-                &fluid.neighbor_list,
-                &boundary,
-                &params,
-                &mut fluid.acceleration,
-            );
-            fluid.acceleration[0]
-        };
-
-        let a1 = run(2.0);
-        let a2 = run(4.0);
-        assert!((a2 - 2.0 * a1).norm() < 1e-9);
-    }
-
-    #[test]
-    fn add_viscosity_acceleration_with_no_boundaries_only_applies_fluid_fluid_terms() {
-        let h = 1.0;
-        let params = make_params(5.0, 5.0, h, 0.3);
-        let mut fluid = fluid_with_at_least(1);
-        fluid.position[0] = Point3::origin();
-        fluid.velocity[0] = Vector3::new(1.0, 0.0, 0.0);
-        fluid.volume[0] = 0.02;
-        fluid.acceleration[0] = Vector3::zeros();
-
-        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
-        add_viscosity_acceleration::<CubicBSpline3D>(
-            &fluid.position,
-            &fluid.velocity,
-            &fluid.mass,
-            &fluid.volume,
-            &fluid.neighbor_list,
-            &boundary,
-            &params,
-            &mut fluid.acceleration,
-        );
-
-        assert_eq!(fluid.acceleration[0], Vector3::zeros());
-    }
-
-    // ─── add_viscosity_acceleration: boundary contribution ──────────────
-
-    #[test]
-    fn add_viscosity_acceleration_includes_boundary_contribution() {
-        let h = 1.0;
-        let dx = 0.3;
-        let params = make_params(0.0, 5.0, h, dx); // isolate the boundary term
-
-        let mut fluid = fluid_with_at_least(1);
-        fluid.position[0] = Point3::new(0.0, 0.0, 0.0);
-        fluid.velocity[0] = Vector3::new(1.0, 0.0, 0.0);
-        fluid.volume[0] = 0.02;
-        fluid.mass[0] = 0.5;
-        fluid.acceleration[0] = Vector3::zeros();
-
-        let boundary_pos = Point3::new(0.2, 0.0, 0.0);
-        let boundary_vol = 0.01;
-        let mut boundary = MockBoundary::default();
-        boundary.entries.push(MockBoundaryEntry {
-            samples: vec![MockSample {
-                position: boundary_pos,
-                velocity: Vector3::zeros(),
-                volume: boundary_vol,
-            }],
-            neighbors_viscosity: vec![vec![0]],
-            neighbors_normal: vec![vec![]],
-            center_of_mass: None, // static -> no reaction force expected
-            ..Default::default()
-        });
-
-        add_viscosity_acceleration::<CubicBSpline3D>(
-            &fluid.position,
-            &fluid.velocity,
-            &fluid.mass,
-            &fluid.volume,
-            &fluid.neighbor_list,
-            &boundary,
-            &params,
-            &mut fluid.acceleration,
-        );
-
-        let r_vec = vector(&boundary_pos, &fluid.position[0]);
-        let expected = params.boundary_viscosity
-            * 2.0
-            * (3.0 + 2.0)
-            * boundary_vol
-            * (fluid.velocity[0] - Vector3::zeros()).dot(&(fluid.position[0] - boundary_pos))
-            / ((fluid.position[0] - boundary_pos).norm_squared() + 0.01 * dx.powi(2))
-            * CubicBSpline3D::kernel_gradient(&r_vec, h);
-
-        assert!((fluid.acceleration[0] - expected).norm() < 1e-9);
-    }
-
-    #[test]
-    fn add_viscosity_acceleration_registers_newtons_third_law_reaction_force_on_dynamic_boundaries()
-    {
-        let h = 1.0;
-        let dx = 0.3;
-        let params = make_params(0.0, 5.0, h, dx);
-
-        let mut fluid = fluid_with_at_least(1);
-        fluid.position[0] = Point3::new(0.0, 0.0, 0.0);
-        fluid.velocity[0] = Vector3::new(1.0, 0.0, 0.0);
-        fluid.volume[0] = 0.02;
-        fluid.mass[0] = 0.5;
-        fluid.acceleration[0] = Vector3::zeros();
-
-        let boundary_pos = Point3::new(0.2, 0.0, 0.0);
-        let mut boundary = MockBoundary::default();
-        boundary.entries.push(MockBoundaryEntry {
-            samples: vec![MockSample {
-                position: boundary_pos,
-                velocity: Vector3::zeros(),
-                volume: 0.01,
-            }],
-            neighbors_viscosity: vec![vec![0]],
-            neighbors_normal: vec![vec![]],
-            center_of_mass: Some(Point3::new(5.0, 0.0, 0.0)), // dynamic
-            ..Default::default()
-        });
-
-        let forces_onto_boundary = add_viscosity_acceleration::<CubicBSpline3D>(
-            &fluid.position,
-            &fluid.velocity,
-            &fluid.mass,
-            &fluid.volume,
-            &fluid.neighbor_list,
-            &boundary,
-            &params,
-            &mut fluid.acceleration,
-        );
-        for f in forces_onto_boundary {
-            boundary.add_force(&f);
-        }
-
-        // Force felt by the fluid particle (boundary-only, since
-        // fluid_viscosity == 0.0 here). Newton's third law demands the
-        // registered reaction force be exactly its negation.
-        let force_on_fluid = fluid.mass[0] * fluid.acceleration[0];
-
-        assert_eq!(boundary.recorded_forces.len(), 1);
-        let recorded = boundary.recorded_forces[0];
-        assert_eq!(recorded.id, 0);
-        assert!((recorded.force - (-force_on_fluid)).norm() < 1e-9);
-        assert_eq!(recorded.force_location, boundary_pos);
-    }
-
-    #[test]
-    fn add_viscosity_acceleration_handles_multiple_fluid_particles_independently() {
-        let h = 1.0;
-        let dx = 0.3;
-        let params = make_params(0.0, 5.0, h, dx);
-
-        let mut fluid = fluid_with_at_least(2);
-        fluid.position[0] = Point3::new(0.0, 0.0, 0.0);
-        fluid.position[1] = Point3::new(0.0, 1.0, 0.0);
-        fluid.velocity[0] = Vector3::new(1.0, 0.0, 0.0);
-        fluid.velocity[1] = Vector3::new(0.0, 1.0, 0.0);
-        fluid.volume[0] = 0.02;
-        fluid.volume[1] = 0.02;
-        fluid.mass[0] = 0.5;
-        fluid.mass[1] = 0.5;
-        fluid.acceleration[0] = Vector3::zeros();
-        fluid.acceleration[1] = Vector3::zeros();
-
-        let mut boundary = MockBoundary::default();
-        boundary.entries.push(MockBoundaryEntry {
-            samples: vec![
-                MockSample {
-                    position: Point3::new(0.2, 0.0, 0.0),
-                    velocity: Vector3::zeros(),
-                    volume: 0.01,
-                },
-                MockSample {
-                    position: Point3::new(0.0, 1.2, 0.0),
-                    velocity: Vector3::zeros(),
-                    volume: 0.01,
-                },
-            ],
-            neighbors_viscosity: vec![vec![0], vec![1]],
-            neighbors_normal: vec![vec![], vec![]],
-            center_of_mass: Some(Point3::new(10.0, 0.0, 0.0)),
-            ..Default::default()
-        });
-
-        add_viscosity_acceleration::<CubicBSpline3D>(
-            &fluid.position,
-            &fluid.velocity,
-            &fluid.mass,
-            &fluid.volume,
-            &fluid.neighbor_list,
-            &boundary,
-            &params,
-            &mut fluid.acceleration,
-        );
-
-        assert!(
-            fluid.acceleration[0].x.abs() > 1e-12,
-            "particle 0 should feel a boundary viscosity effect along x"
-        );
-        assert!(
-            fluid.acceleration[1].y.abs() > 1e-12,
-            "particle 1 should feel a boundary viscosity effect along y"
-        );
-        assert_eq!(boundary.recorded_forces.len(), 2);
     }
 }
