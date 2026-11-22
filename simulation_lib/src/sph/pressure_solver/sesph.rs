@@ -1,5 +1,8 @@
 //! State equation SPH (SESPH) or weakly compressible SPH (WCSPH) pressure solver
-use crate::iteration::zip_enumerate_mut;
+use rayon::iter::IndexedParallelIterator;
+use rayon::iter::ParallelIterator;
+
+use crate::iteration::FeatureIterMut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::BoundaryHandling;
@@ -32,22 +35,19 @@ impl PressureSolver for SESPH {
         _properties: &mut CurrentSystemProperties,
     ) {
         {
-            zip_enumerate_mut!(
-                mut [fluid.pressure],
-                ref [
-                    volume = fluid.volume,
-                    rest_volume = fluid.rest_volume,
-                ],
-                |id, id_pressure| {
+            fluid
+                .pressure
+                .feature_iter_mut()
+                .enumerate()
+                .for_each(|(id, id_pressure)| {
                     // select density
-                    let id_volume = volume[id];
+                    let id_volume = fluid.volume[id];
                     // calc pressure with state equation
-                    *id_pressure = self.stiffness
-                        * f64::max(rest_volume[id] / id_volume - 1., 0.);
+                    *id_pressure =
+                        self.stiffness * f64::max(fluid.rest_volume[id] / id_volume - 1., 0.);
                     // #[cfg(feature = "logging")]
                     // tracing::debug!("pressure: {}", pressure);
-                }
-            );
+                });
         }
         // add pressure acceleration (compute from pressure)
         let forces_onto_boundary = add_pressure_acceleration::<K>(

@@ -491,13 +491,14 @@ impl<
     /// Calculate average mass density error over all fluid particles
     fn calc_average_mass_density_error(&self) -> f64 {
         #[cfg(not(feature = "parallel"))]
-        let (total_mass_density, count) = {
+        let (total_mass_density_error, count) = {
             self.fluid
                 .volume
                 .iter()
-                .map(|volume| {
-                    if *volume < self.parameters.rest_volume {
-                        self.parameters.rest_volume / volume
+                .zip(&self.fluid.rest_volume)
+                .map(|(volume, rest_vol)| {
+                    if *volume < *rest_vol {
+                        rest_vol / volume
                     } else {
                         1.
                     }

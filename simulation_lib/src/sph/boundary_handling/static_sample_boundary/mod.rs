@@ -23,6 +23,7 @@ use crate::utilities::vector;
 use nalgebra::{Isometry3, Matrix3, Point3, Vector3};
 use parry3d_f64::mass_properties::MassProperties;
 use parry3d_f64::shape::Shape;
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
 #[derive(Debug, Default, Clone)]
@@ -241,13 +242,9 @@ impl BoundaryHandling for StaticSampleBoundary {
     }
 
     fn commit_extra_force_and_torque(&mut self) {
-        zip_enumerate_mut!(
-            mut [self.boundaries],
-            ref [],
-            |_id, id_b| {
-                id_b.commit_extra_force_and_torque();
-            }
-        );
+        self.boundaries.feature_iter_mut().for_each(|id_b| {
+            id_b.commit_extra_force_and_torque();
+        });
     }
 
     fn step_forward_in_time(&mut self, dt: f64) {

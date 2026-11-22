@@ -16,7 +16,7 @@
 //!
 //! To prevent silent failures, the combination of this solver running with dynamic
 //! boundaries is guarded from running.
-use crate::iteration::zip_enumerate_mut;
+use crate::iteration::{FeatureIterMut, zip_enumerate_mut};
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
@@ -29,6 +29,8 @@ use crate::sph::setup::input::Parameters;
 use crate::utilities::{Outer, vector};
 
 use nalgebra::Matrix3;
+#[cfg(feature = "parallel")]
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 #[derive(Clone)]
 pub struct IISPHwOST {
@@ -96,16 +98,13 @@ impl PressureSolver for IISPHwOST {
             // set predicted velocity
             set_pred_vel_by_applying_acc(fluid, params, true);
             // set predicted position
-            zip_enumerate_mut!(
-                mut [fluid.solver_position_slots[0]],
-                ref [
-                    pos_now = fluid.position,
-                    vel_pred = fluid.solver_velocity_slots[0],
-                ],
-                |id, id_position_pred| {
-                    *id_position_pred = pos_now[id] + params.time_increment * vel_pred[id];
-                }
-            );
+            fluid.solver_position_slots[0]
+                .feature_iter_mut()
+                .enumerate()
+                .for_each(|(id, id_position_pred)| {
+                    *id_position_pred = fluid.position[id]
+                        + params.time_increment * fluid.solver_velocity_slots[0][id];
+                });
         }
         // solve EQS2
         {
@@ -194,15 +193,12 @@ impl PressureSolver for IISPHwOST {
                 }
             );
             // move velocity from pressure_acc_f to predicted velocity
-            zip_enumerate_mut!(
-                mut [fluid.solver_velocity_slots[0]],
-                ref [
-                    pressure_acc_f = self.inner.pressure_acc_f,
-                ],
-                |id, id_vel_pred| {
-                    *id_vel_pred = pressure_acc_f[id];
-                }
-            );
+            fluid.solver_velocity_slots[0]
+                .feature_iter_mut()
+                .enumerate()
+                .for_each(|(id, id_vel_pred)| {
+                    *id_vel_pred = self.inner.pressure_acc_f[id];
+                });
         }
         // pressure acceleration is applied to particle movement implicitly
         // resulting in the velocity and position predictions

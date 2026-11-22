@@ -3,7 +3,6 @@ mod rigid_body_motion;
 mod static_sample_boundary;
 mod volume_map_boundary;
 
-use rayon::iter::IndexedParallelIterator;
 pub use rigid_body_motion::{
     RigidBodyMotion, RigidBodyMotionCheckpoint, SerRigidBodyMotionCheckpoint,
 };
@@ -21,6 +20,8 @@ use crate::{
 
 use bincode::{Decode, Encode};
 use nalgebra::{Matrix3, Point3, Vector3};
+#[cfg(feature = "parallel")]
+use rayon::iter::IndexedParallelIterator;
 use serde::{Deserialize, Serialize};
 
 /// Errors that can occur while constructing a boundary

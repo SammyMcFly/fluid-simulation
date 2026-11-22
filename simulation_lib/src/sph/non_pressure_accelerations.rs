@@ -1,5 +1,5 @@
 //! Acceleration module
-use crate::iteration::{FeatureIterMut, flat_collect_mut, zip_enumerate_mut};
+use crate::iteration::{FeatureIterMut, flat_collect_mut};
 use crate::neighbor_search::NeighborList;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::BoundaryHandling;
@@ -16,13 +16,12 @@ use serde::Deserialize;
 
 /// reset acceleration, i. e. set it to 0.
 pub fn reset_acceleration(fluid: &mut Fluid) {
-    zip_enumerate_mut!(
-        mut [fluid.acceleration],
-        ref [],
-        |_id, id_acceleration| {
+    fluid
+        .acceleration
+        .feature_iter_mut()
+        .for_each(|id_acceleration| {
             *id_acceleration = Vector3::zeros();
-        }
-    );
+        });
 }
 
 /// Small regularization term (relative to the squared distance) to avoid a
@@ -64,18 +63,16 @@ pub fn add_gravity_acceleration<B: BoundaryHandling>(
     fluid_positon: &[Point3<f64>],
     boundary: &mut B,
     mode: GravityMode,
-    acceleration_target: &mut Vec<Vector3<f64>>,
+    acceleration_target: &mut [Vector3<f64>],
 ) {
     let strength_of_gravity = 9.81;
     match mode {
         GravityMode::Uniform => {
-            zip_enumerate_mut!(
-                mut [acceleration_target],
-                ref [],
-                |_id, id_acceleration| {
+            acceleration_target
+                .feature_iter_mut()
+                .for_each(|id_acceleration| {
                     *id_acceleration += Vector3::new(0.0, 0.0, -strength_of_gravity);
-                }
-            );
+                });
             boundary.feature_iter_mut().for_each(|b| {
                 if let (Some(mass), Some(com)) = (b.mass(), b.center_of_mass()) {
                     b.add_force(&ForceOntoBoundary {
@@ -770,14 +767,14 @@ mod tests {
         }
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
-        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
+        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_viscosity_acceleration::<CubicBSpline3D>(
             &fluid.position,
             &fluid.velocity,
             &fluid.mass,
             &fluid.volume,
             &fluid.neighbor_list,
-            &mut boundary,
+            &boundary,
             &params,
             &mut fluid.acceleration,
         );
@@ -815,14 +812,14 @@ mod tests {
         fluid.acceleration[0] = Vector3::zeros();
         fluid.acceleration[1] = Vector3::zeros();
 
-        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
+        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_viscosity_acceleration::<CubicBSpline3D>(
             &fluid.position,
             &fluid.velocity,
             &fluid.mass,
             &fluid.volume,
             &fluid.neighbor_list,
-            &mut boundary,
+            &boundary,
             &params,
             &mut fluid.acceleration,
         );
@@ -848,14 +845,14 @@ mod tests {
             fluid.acceleration[0] = Vector3::zeros();
             fluid.acceleration[1] = Vector3::zeros();
 
-            let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
+            let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
             add_viscosity_acceleration::<CubicBSpline3D>(
                 &fluid.position,
                 &fluid.velocity,
                 &fluid.mass,
                 &fluid.volume,
                 &fluid.neighbor_list,
-                &mut boundary,
+                &boundary,
                 &params,
                 &mut fluid.acceleration,
             );
@@ -877,14 +874,14 @@ mod tests {
         fluid.volume[0] = 0.02;
         fluid.acceleration[0] = Vector3::zeros();
 
-        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
+        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_viscosity_acceleration::<CubicBSpline3D>(
             &fluid.position,
             &fluid.velocity,
             &fluid.mass,
             &fluid.volume,
             &fluid.neighbor_list,
-            &mut boundary,
+            &boundary,
             &params,
             &mut fluid.acceleration,
         );
@@ -895,8 +892,7 @@ mod tests {
     // ─── add_viscosity_acceleration: boundary contribution ──────────────
 
     #[test]
-    fn add_viscosity_acceleration_includes_boundary_contribution_and_skips_reaction_force_for_static_boundaries()
-     {
+    fn add_viscosity_acceleration_includes_boundary_contribution() {
         let h = 1.0;
         let dx = 0.3;
         let params = make_params(0.0, 5.0, h, dx); // isolate the boundary term
@@ -929,7 +925,7 @@ mod tests {
             &fluid.mass,
             &fluid.volume,
             &fluid.neighbor_list,
-            &mut boundary,
+            &boundary,
             &params,
             &mut fluid.acceleration,
         );
@@ -944,10 +940,6 @@ mod tests {
             * CubicBSpline3D::kernel_gradient(&r_vec, h);
 
         assert!((fluid.acceleration[0] - expected).norm() < 1e-9);
-        assert!(
-            boundary.recorded_forces.is_empty(),
-            "a static boundary must not receive a reaction force"
-        );
     }
 
     #[test]
@@ -978,16 +970,19 @@ mod tests {
             ..Default::default()
         });
 
-        add_viscosity_acceleration::<CubicBSpline3D>(
+        let forces_onto_boundary = add_viscosity_acceleration::<CubicBSpline3D>(
             &fluid.position,
             &fluid.velocity,
             &fluid.mass,
             &fluid.volume,
             &fluid.neighbor_list,
-            &mut boundary,
+            &boundary,
             &params,
             &mut fluid.acceleration,
         );
+        for f in forces_onto_boundary {
+            boundary.add_force(&f);
+        }
 
         // Force felt by the fluid particle (boundary-only, since
         // fluid_viscosity == 0.0 here). Newton's third law demands the
@@ -1045,7 +1040,7 @@ mod tests {
             &fluid.mass,
             &fluid.volume,
             &fluid.neighbor_list,
-            &mut boundary,
+            &boundary,
             &params,
             &mut fluid.acceleration,
         );

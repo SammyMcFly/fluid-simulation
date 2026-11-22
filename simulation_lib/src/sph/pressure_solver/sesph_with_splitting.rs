@@ -1,5 +1,8 @@
 //! State equation SPH (SESPH) or weakly compressible SPH (WCSPH) pressure solver
-use crate::iteration::zip_enumerate_mut;
+use rayon::iter::IndexedParallelIterator;
+use rayon::iter::ParallelIterator;
+
+use crate::iteration::FeatureIterMut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
@@ -39,23 +42,19 @@ impl PressureSolver for SESPHwSplitting {
         self.calc_predicted_density::<K>(fluid, boundary, params);
         // compute pressure
         {
-            zip_enumerate_mut!(
-                mut [fluid.pressure],
-                ref [
-                    density_pred = self.density_pred,
-                    mass = fluid.mass,
-                    rest_volume = fluid.rest_volume,
-                ],
-                |id, id_pressure| {
+            fluid
+                .pressure
+                .feature_iter_mut()
+                .enumerate()
+                .for_each(|(id, id_pressure)| {
                     // select density
-                    let id_volume = mass[id] / density_pred[id];
+                    let id_volume = fluid.mass[id] / self.density_pred[id];
                     // calc pressure with state equation
-                    *id_pressure = self.stiffness
-                        * f64::max(rest_volume[id] / id_volume - 1., 0.);
+                    *id_pressure =
+                        self.stiffness * f64::max(fluid.rest_volume[id] / id_volume - 1., 0.);
                     // #[cfg(feature = "logging")]
                     // tracing::debug!("pressure: {}", pressure);
-                }
-            );
+                });
         }
         // add pressure acceleration (compute from pressure)
         let forces_onto_boundary = add_pressure_acceleration::<K>(
@@ -93,62 +92,38 @@ impl SESPHwSplitting {
         boundary: &impl BoundaryHandling,
         params: &SystemParameters,
     ) {
-        zip_enumerate_mut!(
-            mut [self.density_pred],
-            ref [
-                pos_now = fluid.position,
-                vel_pred = fluid.solver_velocity_slots[0],
-                mass = fluid.mass,
-                rest_volume = fluid.rest_volume,
-                f_neighbors = fluid.neighbor_list,
-                boundary = boundary,
-            ],
-            |id, density_pred| {
+        self.density_pred
+            .feature_iter_mut()
+            .enumerate()
+            .for_each(|(id, density_pred)| {
                 // reset density
                 let mut accu = 0.;
                 // add density for every neighbor
-                for &f_neighbor in f_neighbors.get_neighbors(id) {
-                    let r_vec = vector(
-                        &pos_now[f_neighbor],
-                        &pos_now[id],
-                    );
-                    accu += mass[f_neighbor]
-                        * K::kernel_function(
-                            &r_vec,
-                            params.kernel_support_radius,
-                        )
+                for &f_neighbor in fluid.neighbor_list.get_neighbors(id) {
+                    let r_vec = vector(&fluid.position[f_neighbor], &fluid.position[id]);
+                    accu += fluid.mass[f_neighbor]
+                        * K::kernel_function(&r_vec, params.kernel_support_radius)
                         + params.time_increment
-                            * (vel_pred[id] - vel_pred[f_neighbor]).dot(&K::kernel_gradient(
-                                &r_vec,
-                                params.kernel_support_radius,
-                            ));
+                            * (fluid.solver_velocity_slots[0][id]
+                                - fluid.solver_velocity_slots[0][f_neighbor])
+                                .dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
                 }
                 // add density for every boundary neighbor (mirror mass of moving sample onto boundary sample)
                 for b in boundary.iter() {
                     for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
-                        let r_vec = vector(
-                            b.neighbor_position(b_neighbor),
-                            &pos_now[id],
-                        );
-                        accu += b.neighbor_volume(b_neighbor)
-                            * mass[id]/rest_volume[id]
-                            * K::kernel_function(
-                                &r_vec,
-                                params.kernel_support_radius,
-                            )
+                        let r_vec = vector(b.neighbor_position(b_neighbor), &fluid.position[id]);
+                        accu += b.neighbor_volume(b_neighbor) * fluid.mass[id]
+                            / fluid.rest_volume[id]
+                            * K::kernel_function(&r_vec, params.kernel_support_radius)
                             + params.time_increment
-                                * vel_pred[id]
-                                    .dot(&K::kernel_gradient(
-                                        &r_vec,
-                                        params.kernel_support_radius,
-                                    ));
+                                * fluid.solver_velocity_slots[0][id]
+                                    .dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
                     }
                 }
                 *density_pred = accu;
                 // #[cfg(feature = "logging")]
                 // tracing::debug!("density: {}", fluid.density());
-            }
-        );
+            });
     }
 }
 

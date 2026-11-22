@@ -5,8 +5,6 @@ pub mod spatial_hashing;
 
 pub use spatial_hashing::SpatialHashing;
 
-use crate::iteration::zip_enumerate_mut;
-
 use nalgebra::Point3;
 use serde::Deserialize;
 
@@ -37,7 +35,11 @@ pub fn distance(from: &Point3<f64>, to: &Point3<f64>) -> f64 {
 pub use neighbor_list::NeighborList;
 
 mod neighbor_list {
-    use super::*;
+    #[cfg(feature = "parallel")]
+    use rayon::iter::ParallelIterator;
+
+    use crate::iteration::FeatureIterMut;
+
     /// Struct that stores neighbors of samples in a flat array.
     ///
     /// The only way to (re)populate this list is [`NeighborList::rebuild`],
@@ -107,13 +109,11 @@ mod neighbor_list {
         fn clear(&mut self) {
             self.indices.clear();
             self.offsets.clear();
-            zip_enumerate_mut!(
-                mut [self.unflattened_indices],
-                ref [],
-                |_id, id_neighbors| {
+            self.unflattened_indices
+                .feature_iter_mut()
+                .for_each(|id_neighbors| {
                     id_neighbors.clear();
-                }
-            );
+                });
         }
 
         /// Flatten neighbor list

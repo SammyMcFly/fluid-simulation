@@ -9,6 +9,7 @@ use crate::sph::pressure_solver::add_pressure_acceleration2;
 use crate::utilities::{filtered_mean_fischer_burmeister, vector};
 
 use nalgebra::Vector3;
+#[cfg(feature = "parallel")]
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 /// Data that is fixed during the solve of one time step.
@@ -217,13 +218,14 @@ fn compute_diagonal2<K: KernelFn>(
             *id_t3 = accu3;
         }
     );
-    zip_enumerate_mut!(
-        mut [diagonal],
-        ref [fluid = fluid, kappa = kappa, term_2 = term_2],
-        |id, a_ff| {
-            *a_ff = time_increment.powi(2) * fluid.rest_volume[id] * (kappa[id].norm_squared() / fluid.mass[id] + term_2[id] + term_3[id]);
-        }
-    )
+    diagonal
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, a_ff)| {
+            *a_ff = time_increment.powi(2)
+                * fluid.rest_volume[id]
+                * (kappa[id].norm_squared() / fluid.mass[id] + term_2[id] + term_3[id]);
+        });
 }
 
 fn compute_trial_velocities(
@@ -255,32 +257,35 @@ fn predicted_volume_error<K: KernelFn>(
     time_increment: f64,
     v_err: &mut [f64],
 ) {
-    zip_enumerate_mut!(
-        mut [v_err],
-        ref [fluid = fluid, boundary = boundary],
-        |id, v_err| {
+    v_err
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, v_err)| {
             let mut accu = 0.;
 
             for &f_neighbor in fluid.neighbor_list.get_neighbors(id) {
                 let r_vec = vector(&fluid.position[f_neighbor], &fluid.position[id]);
-                accu +=  fluid.rest_volume[f_neighbor]
-                    * (fluid.solver_velocity_slots[0][id] - fluid.solver_velocity_slots[0][f_neighbor]).dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
+                accu += fluid.rest_volume[f_neighbor]
+                    * (fluid.solver_velocity_slots[0][id]
+                        - fluid.solver_velocity_slots[0][f_neighbor])
+                        .dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
             }
 
             for b in boundary.iter() {
                 let trial_velocity_at = if b.is_dynamic() {
-                   b.predicted_velocity() + b.predicted_angular_velocity().cross(&(fluid.position[id] - b.center_of_mass().unwrap()))
+                    b.predicted_velocity()
+                        + b.predicted_angular_velocity()
+                            .cross(&(fluid.position[id] - b.center_of_mass().unwrap()))
                 } else {
                     Vector3::zeros()
                 };
                 for b_neighbor_contr_grad in b.neighbor_contribution_gradients(id) {
-                    accu += (fluid.solver_velocity_slots[0][id] - trial_velocity_at).dot(b_neighbor_contr_grad);
+                    accu += (fluid.solver_velocity_slots[0][id] - trial_velocity_at)
+                        .dot(b_neighbor_contr_grad);
                 }
             }
-            *v_err = 1. - fluid.rest_volume[id] / fluid.volume[id]
-                - time_increment * accu;
-        }
-    );
+            *v_err = 1. - fluid.rest_volume[id] / fluid.volume[id] - time_increment * accu;
+        });
 }
 
 #[cfg(test)]

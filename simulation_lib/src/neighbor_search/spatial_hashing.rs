@@ -1,8 +1,9 @@
 //! Spatial hashing neighbor search algorithm
-use crate::iteration::zip_enumerate_mut;
+use crate::iteration::FeatureIterMut;
 use crate::neighbor_search::{NeighborSearch, distance};
 
 use nalgebra::{Point3, Vector3};
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use rustc_hash::FxHashMap; // Faster than: // use std::collections::HashMap;
 
 type UniformGridCell = Vector3<i32>;
@@ -136,21 +137,20 @@ impl NeighborSearch for SpatialHashing {
         Self::populate(&mut self.cells, sample_positions, self.cell_size);
 
         neighbor_list.rebuild(positions.len(), |nl| {
-            zip_enumerate_mut!(
-                mut [nl.neighbors_mut()],
-                ref [pos = positions, neighbor_pos = sample_positions],
-                |id, id_neighbors| {
+            nl.neighbors_mut()
+                .feature_iter_mut()
+                .enumerate()
+                .for_each(|(id, id_neighbors)| {
                     // update neighbors
                     let neighbors = Self::get_particles_in_range(
                         &self.cells,
-                        &pos[id],
-                        neighbor_pos,
+                        &positions[id],
+                        sample_positions,
                         self.cell_size,
                         search_range,
                     );
                     *id_neighbors = neighbors;
-                }
-            );
+                });
         });
     }
 }

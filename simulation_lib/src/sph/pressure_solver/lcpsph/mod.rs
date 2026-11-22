@@ -13,6 +13,7 @@ use crate::sph::setup::input::Parameters;
 
 use fluid_pressure::{FluidIterate, FluidProblem};
 use nalgebra::Vector3;
+#[cfg(feature = "parallel")]
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 #[allow(dead_code)]

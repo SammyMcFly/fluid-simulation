@@ -7,7 +7,10 @@ pub use nncg_clamp::NncgClamp;
 pub use nncg_reset::NncgReset;
 pub use projected_jacobi::ProjectedJacobi;
 
-use crate::iteration::zip_enumerate_mut;
+#[cfg(feature = "parallel")]
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+
+use crate::iteration::FeatureIterMut;
 
 use nalgebra::Vector3;
 use serde::Deserialize;
@@ -164,21 +167,20 @@ impl<T: BlockValue> NncgCore<T> {
     where
         F: Fn(usize, T) -> Option<T> + Sync,
     {
-        zip_enumerate_mut!(
-            mut [x, self.s],
-            ref [x_jacobi = x_jacobi, grad = grad, accept = accept, beta_ref = beta],
-            |i, x_i, s_i| {
-                match accept(i, x_jacobi[i] + *s_i * *beta_ref) {
+        x.feature_iter_mut()
+            .zip(self.s.feature_iter_mut())
+            .enumerate()
+            .for_each(
+                |(i, (x_i, s_i))| match accept(i, x_jacobi[i] + *s_i * beta) {
                     Some(v) => {
-                        *s_i = *s_i * *beta_ref - grad[i];
+                        *s_i = *s_i * beta - grad[i];
                         *x_i = v;
                     }
                     None => {
                         *x_i = x_jacobi[i];
                         *s_i = T::default();
                     }
-                }
-            }
-        );
+                },
+            );
     }
 }

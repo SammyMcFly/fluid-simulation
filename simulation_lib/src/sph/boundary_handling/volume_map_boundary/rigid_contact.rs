@@ -1,13 +1,13 @@
 //! Rigid contact handling for VolumeMapsBoundary
 use crate::collision_detection::BoundingVolume;
-use crate::iteration::{FeatureIterMut, flat_collect};
+use crate::collision_detection::WorldAABB;
+use crate::iteration::{FeatureIter, FeatureIterMut, flat_collect};
 use crate::lcp_solver::{AnyLcpSolver, LcpSolver, LcpSolverVariant};
 use crate::sph::boundary_handling::Boundary;
 use crate::sph::boundary_handling::volume_map_boundary::{
     BoundaryType, cubic_extension_fn, cubic_extension_fn_derivative,
 };
 use crate::utilities::{Outer, mean_fischer_burmeister};
-use crate::{collision_detection::WorldAABB, iteration::zip_enumerate_mut};
 
 use gauss_quad::GaussLegendre;
 use nalgebra::{Matrix3, Point3, Vector3};
@@ -524,78 +524,77 @@ pub fn compute_diagonal(
     boundaries: &[BoundaryType],
     time_increment: f64,
 ) {
-    zip_enumerate_mut!(
-        mut [active_cells],
-        ref [boundaries = boundaries],
-        |_id, cell| {
-            let com_a = boundaries[cell.body_a].motion().map(|m| m.center_of_mass());
-            let com_b = boundaries[cell.body_b].motion().map(|m| m.center_of_mass());
+    active_cells.feature_iter_mut().for_each(|cell| {
+        let com_a = boundaries[cell.body_a].motion().map(|m| m.center_of_mass());
+        let com_b = boundaries[cell.body_b].motion().map(|m| m.center_of_mass());
 
-            let mut x_c_times_v_c = Point3::origin();
-            let mut f_a = Vector3::zeros();
-            let mut tau_a_u = Vector3::zeros();
-            let mut tau_b_u = Vector3::zeros();
+        let mut x_c_times_v_c = Point3::origin();
+        let mut f_a = Vector3::zeros();
+        let mut tau_a_u = Vector3::zeros();
+        let mut tau_b_u = Vector3::zeros();
 
-            for qp in &cell.quad_points {
-                let w_g = qp.weight * qp.s_a * qp.s_b;
-                x_c_times_v_c += w_g * qp.pos.coords;
+        for qp in &cell.quad_points {
+            let w_g = qp.weight * qp.s_a * qp.s_b;
+            x_c_times_v_c += w_g * qp.pos.coords;
 
-                let d_g = 0.5 * qp.weight * (qp.s_prime_a * qp.s_b * qp.grad_phi_a_world - qp.s_prime_b * qp.s_a * qp.grad_phi_b_world);
-                f_a += d_g;
-                if let Some(c) = com_a {
-                    tau_a_u += (qp.pos - c).cross(&d_g);
-                }
-
-                if let Some(c) = com_b {
-                    tau_b_u -= (qp.pos - c).cross(&d_g);
-                }
+            let d_g = 0.5
+                * qp.weight
+                * (qp.s_prime_a * qp.s_b * qp.grad_phi_a_world
+                    - qp.s_prime_b * qp.s_a * qp.grad_phi_b_world);
+            f_a += d_g;
+            if let Some(c) = com_a {
+                tau_a_u += (qp.pos - c).cross(&d_g);
             }
 
-            cell.volume_center = x_c_times_v_c / cell.volume;
-            cell.f_a = f_a;
-            cell.tau_a_u = tau_a_u;
-            cell.f_b = - f_a;
-            cell.tau_b_u = tau_b_u;
-            let normal_a = cell.f_a / cell.f_a.norm().max(1e-15);
-            cell.tangential_projection = Matrix3::identity() - normal_a.outer(&normal_a);
-
-            // A static body (motion() == None) contributes zero compliance —
-            // equivalent to infinite mass / zero inverse inertia.
-            let term_a = boundaries[cell.body_a]
-                .motion()
-                .map(|m| f_a.dot(&f_a) / m.mass() + tau_a_u.dot(&(m.inv_inertia_world() * tau_a_u)))
-                .unwrap_or(0.0);
-            let term_b = boundaries[cell.body_b]
-                .motion()
-                .map(|m| f_a.dot(&f_a) / m.mass() + tau_b_u.dot(&(m.inv_inertia_world() * tau_b_u)))
-                .unwrap_or(0.0);
-
-            cell.a_cc_pressure = time_increment * time_increment * (term_a + term_b);
-            // tracing::info!("a_cc: {}", cell.a_cc);
-
-            let term_a = boundaries[cell.body_a]
-                .motion()
-                .map(|m| {
-                    Matrix3::identity() / m.mass()
-                        - (cell.volume_center - m.center_of_mass()).cross_matrix()
-                            * m.inv_inertia_world()
-                            * (cell.volume_center - m.center_of_mass()).cross_matrix()
-                })
-                .unwrap_or(Matrix3::zeros());
-            let term_b = boundaries[cell.body_b]
-                .motion()
-                .map(|m| {
-                    Matrix3::identity() / m.mass()
-                        - (cell.volume_center - m.center_of_mass()).cross_matrix()
-                            * m.inv_inertia_world()
-                            * (cell.volume_center - m.center_of_mass()).cross_matrix()
-                })
-                .unwrap_or(Matrix3::zeros());
-
-            cell.a_cc_friction =
-                1. / 3. * (time_increment * cell.tangential_projection * (term_a + term_b)).trace();
+            if let Some(c) = com_b {
+                tau_b_u -= (qp.pos - c).cross(&d_g);
+            }
         }
-    );
+
+        cell.volume_center = x_c_times_v_c / cell.volume;
+        cell.f_a = f_a;
+        cell.tau_a_u = tau_a_u;
+        cell.f_b = -f_a;
+        cell.tau_b_u = tau_b_u;
+        let normal_a = cell.f_a / cell.f_a.norm().max(1e-15);
+        cell.tangential_projection = Matrix3::identity() - normal_a.outer(&normal_a);
+
+        // A static body (motion() == None) contributes zero compliance —
+        // equivalent to infinite mass / zero inverse inertia.
+        let term_a = boundaries[cell.body_a]
+            .motion()
+            .map(|m| f_a.dot(&f_a) / m.mass() + tau_a_u.dot(&(m.inv_inertia_world() * tau_a_u)))
+            .unwrap_or(0.0);
+        let term_b = boundaries[cell.body_b]
+            .motion()
+            .map(|m| f_a.dot(&f_a) / m.mass() + tau_b_u.dot(&(m.inv_inertia_world() * tau_b_u)))
+            .unwrap_or(0.0);
+
+        cell.a_cc_pressure = time_increment * time_increment * (term_a + term_b);
+        // tracing::info!("a_cc: {}", cell.a_cc);
+
+        let term_a = boundaries[cell.body_a]
+            .motion()
+            .map(|m| {
+                Matrix3::identity() / m.mass()
+                    - (cell.volume_center - m.center_of_mass()).cross_matrix()
+                        * m.inv_inertia_world()
+                        * (cell.volume_center - m.center_of_mass()).cross_matrix()
+            })
+            .unwrap_or(Matrix3::zeros());
+        let term_b = boundaries[cell.body_b]
+            .motion()
+            .map(|m| {
+                Matrix3::identity() / m.mass()
+                    - (cell.volume_center - m.center_of_mass()).cross_matrix()
+                        * m.inv_inertia_world()
+                        * (cell.volume_center - m.center_of_mass()).cross_matrix()
+            })
+            .unwrap_or(Matrix3::zeros());
+
+        cell.a_cc_friction =
+            1. / 3. * (time_increment * cell.tangential_projection * (term_a + term_b)).trace();
+    });
 }
 
 /// Accumulates, per body, the total contact force/torque implied by the
@@ -650,18 +649,25 @@ pub fn predicted_volume_error(
     time_increment: f64,
     v_err: &mut [f64],
 ) {
-    zip_enumerate_mut!(
-        mut [v_err],
-        ref [cells = active_cells, boundaries = boundaries],
-        |id, v_err| {
-            *v_err = -cells[id].volume + time_increment * (
-                boundaries[cells[id].body_a].predicted_velocity().dot(&cells[id].f_a)
-                + boundaries[cells[id].body_a].predicted_angular_velocity().dot(&cells[id].tau_a_u)
-                + boundaries[cells[id].body_b].predicted_velocity().dot(&cells[id].f_b)
-                + boundaries[cells[id].body_b].predicted_angular_velocity().dot(&cells[id].tau_b_u)
-            );
-        }
-    );
+    v_err
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, id_v_err)| {
+            *id_v_err = -active_cells[id].volume
+                + time_increment
+                    * (boundaries[active_cells[id].body_a]
+                        .predicted_velocity()
+                        .dot(&active_cells[id].f_a)
+                        + boundaries[active_cells[id].body_a]
+                            .predicted_angular_velocity()
+                            .dot(&active_cells[id].tau_a_u)
+                        + boundaries[active_cells[id].body_b]
+                            .predicted_velocity()
+                            .dot(&active_cells[id].f_b)
+                        + boundaries[active_cells[id].body_b]
+                            .predicted_angular_velocity()
+                            .dot(&active_cells[id].tau_b_u));
+        });
 }
 
 /// `v_c^tang(t+Δt)` for a single cell.
@@ -671,24 +677,25 @@ pub fn predicted_tangential_velocity(
     active_cells: &[ContactCell],
     v_tang: &mut [Vector3<f64>],
 ) {
-    zip_enumerate_mut!(
-        mut [v_tang],
-        ref [cells = active_cells, boundaries = boundaries],
-        |id, v_tang| {
-            let cell = &cells[id];
+    v_tang
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, id_v_tang)| {
+            let cell = &active_cells[id];
             let point_velocity = |body: usize| -> Vector3<f64> {
                 match boundaries[body].motion() {
                     Some(motion) => {
                         motion.predicted_velocity()
-                            + motion.predicted_angular_velocity().cross(&(cell.volume_center - motion.center_of_mass()))
+                            + motion
+                                .predicted_angular_velocity()
+                                .cross(&(cell.volume_center - motion.center_of_mass()))
                     }
                     None => Vector3::zeros(),
                 }
             };
-            *v_tang = cell.tangential_projection
+            *id_v_tang = cell.tangential_projection
                 * (point_velocity(cell.body_a) - point_velocity(cell.body_b));
-        }
-    );
+        });
 }
 
 /// Projected relaxed Jacobi step (p_c^{k+1} = max(0, p_c^k + α_c·V_c^err)),
@@ -707,21 +714,21 @@ pub fn projected_jacobi(
     friction_coefficient: f64,
 ) -> (Vec<f64>, Vec<Vector3<f64>>) {
     let mut n_active = vec![0u32; n_bodies];
-    zip_enumerate_mut!(
-        mut [n_active],
-        ref [idx = body_cell_index, p = p, v_err = v_err],
-        |body, n| {
-            *n = idx.entries_for(body)
+    n_active
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(body, n)| {
+            *n = body_cell_index
+                .entries_for(body)
                 .iter()
                 .filter(|&&(cell_idx, _)| v_err[cell_idx] < 0.0 || p[cell_idx] > 0.0)
                 .count() as u32;
-        }
-    );
+        });
 
     (
         active_cells
-            .iter()
-            .zip(p.iter().zip(v_err.iter()))
+            .feature_iter()
+            .zip(p.feature_iter().zip(v_err.feature_iter()))
             .map(|(cell, (&p_c, &verr_c))| {
                 let n_max = n_active[cell.body_a].max(n_active[cell.body_b]).max(1) as f64;
                 let alpha = relaxation / n_max / cell.a_cc_pressure.max(min_diagonal_element);
@@ -731,9 +738,9 @@ pub fn projected_jacobi(
             })
             .collect(),
         active_cells
-            .iter()
+            .feature_iter()
             .enumerate()
-            .zip(lambda.iter().zip(v_tang.iter()))
+            .zip(lambda.feature_iter().zip(v_tang.feature_iter()))
             .map(|((cell_idx, cell), (&lambda_c, &v_tang_c))| {
                 let n_max = n_active[cell.body_a].max(n_active[cell.body_b]).max(1) as f64;
                 // let alpha = relaxation / n_max / cell.a_cc_friction.max(min_diagonal_element);

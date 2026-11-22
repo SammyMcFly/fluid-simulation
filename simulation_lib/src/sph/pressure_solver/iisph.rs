@@ -1,5 +1,6 @@
 //! Implicit imcompressible SPH (IISPH) pressure solver
 use crate::iteration::FeatureIter;
+use crate::iteration::FeatureIterMut;
 use crate::iteration::zip_enumerate_mut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
@@ -12,6 +13,8 @@ use crate::sph::setup::input::Parameters;
 use crate::utilities::vector;
 
 use nalgebra::Vector3;
+#[cfg(feature = "parallel")]
+use rayon::iter::IndexedParallelIterator;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -129,132 +132,92 @@ impl IISPH {
         params: &SystemParameters,
     ) {
         // compute source term s_f of pressure linear equation system
-        zip_enumerate_mut!(
-            mut [self.s_f],
-            ref [
-                pos_now = fluid.position,
-                vel_pred = fluid.solver_velocity_slots[0],
-                volume = fluid.volume,
-                f_neighbors = fluid.neighbor_list,
-                boundary = boundary
-            ],
-            |id, id_s_f| {
+        self.s_f
+            .feature_iter_mut()
+            .enumerate()
+            .for_each(|(id, id_s_f)| {
                 let mut accu = 0.;
-                for &f_neighbor in f_neighbors.get_neighbors(id) {
-                    let r_vec = vector(
-                        &pos_now[f_neighbor],
-                        &pos_now[id],
-                    );
+                for &f_neighbor in fluid.neighbor_list.get_neighbors(id) {
+                    let r_vec = vector(&fluid.position[f_neighbor], &fluid.position[id]);
                     accu -= params.time_increment
-                        * volume[f_neighbor]
-                        * (vel_pred[id] - vel_pred[f_neighbor]).dot(
-                            &K::kernel_gradient(
-                                &r_vec,
-                                params.kernel_support_radius,
-                            ),
-                        );
+                        * fluid.volume[f_neighbor]
+                        * (fluid.solver_velocity_slots[0][id]
+                            - fluid.solver_velocity_slots[0][f_neighbor])
+                            .dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
                 }
                 for b in boundary.iter() {
                     for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
-                        let r_vec = vector(
-                            b.neighbor_position(b_neighbor),
-                            &pos_now[id],
-                        );
+                        let r_vec = vector(b.neighbor_position(b_neighbor), &fluid.position[id]);
                         accu -= params.time_increment
                             * b.neighbor_volume(b_neighbor)
-                            * (vel_pred[id]
+                            * (fluid.solver_velocity_slots[0][id]
                                 - *b.neighbor_velocity(b_neighbor))
-                            .dot(&K::kernel_gradient(
-                                &r_vec,
-                                params.kernel_support_radius,
-                            ));
+                            .dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
                     }
                 }
                 *id_s_f = accu;
                 // if i == 200 {
                 //     println!("source term vel.div.: {}", particle.s_f[id]);
                 // }
-            }
-        );
+            });
     }
 
     /// Calculate source term for volume preserving linear equation system for pressure
     pub fn set_source_term_vp<K: KernelFn>(
         &mut self,
         fluid: &Fluid,
-        boundaries: &impl BoundaryHandling,
+        boundary: &impl BoundaryHandling,
         params: &SystemParameters,
         with_pred_positions: bool,
     ) {
         // compute source term s_f of pressure linear equation system
-        zip_enumerate_mut!(
-            mut [self.s_f],
-            ref [
-                pos_now = fluid.position,
-                pos_pred = fluid.solver_position_slots[0],
-                vel_pred = fluid.solver_velocity_slots[0],
-                volume = fluid.volume,
-                rest_volume = fluid.rest_volume,
-                f_neighbors = fluid.neighbor_list,
-                boundary = boundaries
-            ],
-            |id, id_s_f| {
-                let mut accu = 1. - rest_volume[id] / volume[id];
-                for &f_neighbor in f_neighbors.get_neighbors(id) {
+        self.s_f
+            .feature_iter_mut()
+            .enumerate()
+            .for_each(|(id, id_s_f)| {
+                let mut accu = 1. - fluid.rest_volume[id] / fluid.volume[id];
+                for &f_neighbor in fluid.neighbor_list.get_neighbors(id) {
                     // select positions
                     let particle_pos = if with_pred_positions {
-                        pos_pred[id]
+                        fluid.solver_position_slots[0][id]
                     } else {
-                        pos_now[id]
+                        fluid.position[id]
                     };
                     let fluid_neighbor_pos = if with_pred_positions {
-                        pos_pred[f_neighbor]
+                        fluid.solver_position_slots[0][f_neighbor]
                     } else {
-                        pos_now[f_neighbor]
+                        fluid.position[f_neighbor]
                     };
 
-                    let r_vec = vector(
-                        &fluid_neighbor_pos,
-                        &particle_pos,
-                    );
+                    let r_vec = vector(&fluid_neighbor_pos, &particle_pos);
                     accu -= params.time_increment
-                        * volume[f_neighbor]
-                        * (vel_pred[id] - vel_pred[f_neighbor]).dot(
-                            &K::kernel_gradient(
-                                &r_vec,
-                                params.kernel_support_radius,
-                            ),
-                        );
+                        * fluid.volume[f_neighbor]
+                        * (fluid.solver_velocity_slots[0][id]
+                            - fluid.solver_velocity_slots[0][f_neighbor])
+                            .dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
                 }
                 for b in boundary.iter() {
                     for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                         // select position
                         let particle_pos = if with_pred_positions {
-                            pos_pred[id]
+                            fluid.solver_position_slots[0][id]
                         } else {
-                            pos_now[id]
+                            fluid.position[id]
                         };
 
-                        let r_vec = vector(
-                            b.neighbor_position(b_neighbor),
-                            &particle_pos,
-                        );
+                        let r_vec = vector(b.neighbor_position(b_neighbor), &particle_pos);
                         accu -= params.time_increment
                             * b.neighbor_volume(b_neighbor)
-                            * (vel_pred[id]
+                            * (fluid.solver_velocity_slots[0][id]
                                 - *b.neighbor_velocity(b_neighbor))
-                            .dot(&K::kernel_gradient(
-                                &r_vec,
-                                params.kernel_support_radius,
-                            ));
+                            .dot(&K::kernel_gradient(&r_vec, params.kernel_support_radius));
                     }
                 }
                 *id_s_f = accu;
                 // if i == 200 {
                 //     println!("source term vol.pre.: {}", particle.s_f[id]);
                 // }
-            }
-        );
+            });
     }
 
     /// compute diagonal element A_ff
@@ -266,102 +229,74 @@ impl IISPH {
         with_pred_positions: bool,
     ) {
         // compute diagonal element A_ff
-        zip_enumerate_mut!(
-            mut [self.a_ff],
-            ref [
-                pos_now = fluid.position,
-                pos_pred = fluid.solver_position_slots[0],
-                mass = fluid.mass,
-                volume = fluid.volume,
-                f_neighbors = fluid.neighbor_list,
-                boundary = boundary,
-            ],
-            |id, id_a_ff| {
+        self.a_ff
+            .feature_iter_mut()
+            .enumerate()
+            .for_each(|(id, id_a_ff)| {
                 // calc intermediate variables
                 let mut sum_fluid = Vector3::zeros();
                 let mut sum_fluid2 = 0.;
-                for &f_neighbor in f_neighbors.get_neighbors(id) {
+                for &f_neighbor in fluid.neighbor_list.get_neighbors(id) {
                     // select positions
                     let particle_pos = if with_pred_positions {
-                        pos_pred[id]
+                        fluid.solver_position_slots[0][id]
                     } else {
-                        pos_now[id]
+                        fluid.position[id]
                     };
                     let fluid_neighbor_pos = if with_pred_positions {
-                        pos_pred[f_neighbor]
+                        fluid.solver_position_slots[0][f_neighbor]
                     } else {
-                        pos_now[f_neighbor]
+                        fluid.position[f_neighbor]
                     };
 
-                    let r_vec = vector(
-                        &fluid_neighbor_pos,
-                        &particle_pos,
-                    );
-                    sum_fluid += volume[f_neighbor]
-                        * K::kernel_gradient(
-                            &r_vec,
-                            params.kernel_support_radius,
-                        );
+                    let r_vec = vector(&fluid_neighbor_pos, &particle_pos);
+                    sum_fluid += fluid.volume[f_neighbor]
+                        * K::kernel_gradient(&r_vec, params.kernel_support_radius);
 
                     sum_fluid2 -= params.time_increment.powi(2)
-                        * volume[id]
-                        * volume[f_neighbor].powi(2)
-                        / mass[f_neighbor]
-                        * K::kernel_gradient(
-                            &r_vec,
-                            params.kernel_support_radius,
-                        )
-                        .norm_squared();
+                        * fluid.volume[id]
+                        * fluid.volume[f_neighbor].powi(2)
+                        / fluid.mass[f_neighbor]
+                        * K::kernel_gradient(&r_vec, params.kernel_support_radius).norm_squared();
                 }
                 let mut sum_boundary = Vector3::zeros();
                 for b in boundary.iter() {
                     for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                         // select position
                         let particle_pos = if with_pred_positions {
-                            pos_pred[id]
+                            fluid.solver_position_slots[0][id]
                         } else {
-                            pos_now[id]
+                            fluid.position[id]
                         };
 
-                        let r_vec = vector(
-                            b.neighbor_position(b_neighbor),
-                            &particle_pos,
-                        );
+                        let r_vec = vector(b.neighbor_position(b_neighbor), &particle_pos);
                         sum_boundary += b.neighbor_volume(b_neighbor)
-                            * K::kernel_gradient(
-                                &r_vec,
-                                params.kernel_support_radius,
-                            );
+                            * K::kernel_gradient(&r_vec, params.kernel_support_radius);
                     }
                 }
                 // select weighting
                 let weighting = params.boundary_pressure_acceleration_weighting;
                 // calc intermediate variable c_f
-                let c_f = -volume[id] / mass[id]
+                let c_f = -fluid.volume[id] / fluid.mass[id]
                     * (sum_fluid + 2. * weighting * sum_boundary);
                 // use intermediate variables to calc a_ff
-                *id_a_ff = params.time_increment.powi(2)
-                    * c_f.dot(&(sum_fluid + sum_boundary))
+                *id_a_ff = params.time_increment.powi(2) * c_f.dot(&(sum_fluid + sum_boundary))
                     + sum_fluid2;
-            }
-        );
+            });
     }
 
     fn initialize(&mut self, fluid: &mut Fluid, clamp_pressure: bool) {
-        zip_enumerate_mut!(
-            mut [fluid.pressure],
-            ref [
-                s_f = self.s_f,
-                a_ff = self.a_ff,
-            ],
-            |id, id_pressure| {
+        fluid
+            .pressure
+            .feature_iter_mut()
+            .enumerate()
+            .for_each(|(id, id_pressure)| {
                 // initialize pressure with fixed result of first self iteration
                 // Update pressure
-                if a_ff[id] > self.min_diagonal_element
-                    || a_ff[id] < -self.min_diagonal_element
+                if self.a_ff[id] > self.min_diagonal_element
+                    || self.a_ff[id] < -self.min_diagonal_element
                 {
-                    let p_next_iter =
-                        self.relaxation_factor * s_f[id] / a_ff[id];
+                    let p_next_iter = self.relaxation_factor * self.s_f[id] / self.a_ff[id];
                     // particle.set_pressure(0.); // TODO remove
                     if clamp_pressure {
                         // TODO uncomment
@@ -372,13 +307,12 @@ impl IISPH {
                 } else {
                     *id_pressure = 0.;
                 }
-                if a_ff[id] > 0. {
-                    tracing::error!("id_a_ff: {}", a_ff[id]);
+                if self.a_ff[id] > 0. {
+                    tracing::error!("id_a_ff: {}", self.a_ff[id]);
                 }
-                assert!(a_ff[id] <= 0., "a_ff: {}", a_ff[id]);
-                // debug_assert!(a_ff[id] <= 0., "a_ff: {}", a_ff[id]);
-            }
-        );
+                assert!(self.a_ff[id] <= 0., "a_ff: {}", self.a_ff[id]);
+                // debug_assert!(self.a_ff[id] <= 0., "self.a_ff: {}", self.a_ff[id]);
+            });
     }
 
     fn converged(

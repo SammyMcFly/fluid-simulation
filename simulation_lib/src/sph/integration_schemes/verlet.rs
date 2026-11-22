@@ -20,9 +20,7 @@ impl IntegrationScheme for Verlet {
         // `fluid.position` = x(t)
         zip_enumerate_mut!(
             mut [fluid.position, fluid.velocity, fluid.integrator_position_slots[0]],
-            ref [
-                acceleration = fluid.acceleration,
-            ],
+            ref [ acceleration = fluid.acceleration ],
             |id, id_pos_now, id_vel_now, id_pos_prev| {
                 let new_pos =
                     *id_pos_now + (*id_pos_now - *id_pos_prev) + dt.powi(2) * acceleration[id];
