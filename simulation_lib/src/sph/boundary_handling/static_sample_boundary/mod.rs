@@ -1,5 +1,5 @@
 //! Implicit frictional boundary handling via volume maps
-use crate::iteration::zip_enumerate_mut;
+use crate::iteration::{FeatureIter, FeatureIterMut, zip_enumerate_mut};
 use crate::neighbor_search::NeighborList;
 use crate::neighbor_search::NeighborSearch;
 use crate::render_info::RenderPose;
@@ -179,8 +179,9 @@ impl BoundaryHandling for StaticSampleBoundary {
                     b.get_neighbors(id, RequestMode::Normal)
                         .iter()
                         .map(|&bn| {
-                            let r_vec = vector(b.position(bn), pos);
-                            b.volume(bn) * K::kernel_gradient(&r_vec, kernel_support_radius)
+                            let r_vec = vector(b.neighbor_position(bn), pos);
+                            b.neighbor_volume(bn)
+                                * K::kernel_gradient(&r_vec, kernel_support_radius)
                         })
                         .collect()
                 })
@@ -197,10 +198,56 @@ impl BoundaryHandling for StaticSampleBoundary {
         self.boundaries.iter_mut().map(|b| b as &mut dyn Boundary)
     }
 
-    fn add_force_onto_boundary(&mut self, force: ForceOntoBoundary) {
+    #[cfg(feature = "parallel")]
+    fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+        self.boundaries.feature_iter().map(|b| b as &dyn Boundary)
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
+        self.boundaries.feature_iter().map(|b| b as &dyn Boundary)
+    }
+
+    #[cfg(feature = "parallel")]
+    fn feature_iter_mut(&mut self) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+        self.boundaries
+            .feature_iter_mut()
+            .map(|b| b as &mut dyn Boundary)
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
+        self.boundaries
+            .feature_iter_mut()
+            .map(|b| b as &mut dyn Boundary)
+    }
+
+    fn add_force(&mut self, force: &ForceOntoBoundary) {
         if let Some(b) = self.boundaries.get_mut(force.id) {
-            b.add_force_onto_boundary(force);
+            b.add_force(force);
         }
+    }
+
+    fn reset_extra_forces(&mut self) {
+        for b in &mut self.boundaries {
+            b.reset_extra_force();
+        }
+    }
+
+    fn add_extra_force(&mut self, force: &ForceOntoBoundary) {
+        if let Some(b) = self.boundaries.get_mut(force.id) {
+            b.add_extra_force(force);
+        }
+    }
+
+    fn commit_extra_force_and_torque(&mut self) {
+        zip_enumerate_mut!(
+            mut [self.boundaries],
+            ref [],
+            |_id, id_b| {
+                id_b.commit_extra_force_and_torque();
+            }
+        );
     }
 
     fn step_forward_in_time(&mut self, dt: f64) {
@@ -209,7 +256,7 @@ impl BoundaryHandling for StaticSampleBoundary {
         }
     }
 
-    fn get_fluid_depth(&self, fluid_volume: f64) -> f64 {
+    fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
         0.
     }
 
@@ -335,41 +382,6 @@ pub enum BoundaryType {
 }
 
 impl Boundary for BoundaryType {
-    fn get_neighbors(&self, id: usize, _mode: RequestMode) -> &[usize] {
-        self.boundary_neighbor_list().get_neighbors(id)
-    }
-
-    fn position(&self, id: usize) -> &Point3<f64> {
-        &self.positions()[id]
-    }
-
-    fn velocity(&self, id: usize) -> &Vector3<f64> {
-        &self.velocities()[id]
-    }
-
-    fn volume(&self, id: usize) -> f64 {
-        self.volumes()[id]
-    }
-
-    fn contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
-        &self.contribution_gradients()[id]
-    }
-
-    fn add_acceleration(&mut self, acceleration: Vector3<f64>) {
-        let force = match self {
-            Self::StaticBoundary { .. } => None,
-            Self::DynamicBoundary { state, .. } => Some(ForceOntoBoundary {
-                id: 0, // dummy entry, value is not used
-                force: state.mass() * acceleration,
-                force_location: state.center_of_mass(),
-            }),
-        };
-
-        if let Some(force) = force {
-            self.add_force_onto_boundary(force);
-        }
-    }
-
     fn center_of_mass(&self) -> Option<Point3<f64>> {
         match self {
             Self::StaticBoundary { .. } => None,
@@ -397,6 +409,76 @@ impl Boundary for BoundaryType {
             Self::DynamicBoundary { state, .. } => state.velocity_at(position),
         }
     }
+
+    fn calculate_predicted_velocities(&mut self, time_increment: f64) {
+        match self {
+            Self::StaticBoundary { .. } => {}
+            Self::DynamicBoundary { state, .. } => {
+                state.calcululate_predicted_velocities(time_increment)
+            }
+        }
+    }
+
+    fn predicted_velocity(&self) -> Vector3<f64> {
+        match self {
+            Self::StaticBoundary { .. } => Vector3::zeros(),
+            Self::DynamicBoundary { state, .. } => state.predicted_velocity(),
+        }
+    }
+
+    fn predicted_angular_velocity(&self) -> Vector3<f64> {
+        match self {
+            Self::StaticBoundary { .. } => Vector3::zeros(),
+            Self::DynamicBoundary { state, .. } => state.predicted_angular_velocity(),
+        }
+    }
+
+    fn add_force(&mut self, force: &ForceOntoBoundary) {
+        match self {
+            Self::StaticBoundary { .. } => {}
+            Self::DynamicBoundary { state, .. } => {
+                state.add_force(&force);
+            }
+        }
+    }
+
+    fn add_extra_force(&mut self, force: &ForceOntoBoundary) {
+        match self {
+            Self::StaticBoundary { .. } => {}
+            Self::DynamicBoundary { state, .. } => {
+                state.add_extra_force(&force);
+            }
+        }
+    }
+
+    fn reset_extra_force(&mut self) {
+        match self {
+            Self::StaticBoundary { .. } => {}
+            Self::DynamicBoundary { state, .. } => {
+                state.reset_extra_forces();
+            }
+        }
+    }
+
+    fn get_neighbors(&self, id: usize, _mode: RequestMode) -> &[usize] {
+        self.boundary_neighbor_list().get_neighbors(id)
+    }
+
+    fn neighbor_position(&self, id: usize) -> &Point3<f64> {
+        &self.positions()[id]
+    }
+
+    fn neighbor_velocity(&self, id: usize) -> &Vector3<f64> {
+        &self.velocities()[id]
+    }
+
+    fn neighbor_volume(&self, id: usize) -> f64 {
+        self.volumes()[id]
+    }
+
+    fn neighbor_contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
+        &self.contribution_gradients()[id]
+    }
 }
 
 impl BoundaryType {
@@ -423,8 +505,8 @@ impl BoundaryType {
             // get boundary neighbors of boundary particles
             for b_neighbor in boundary_b_neighbor_list.get_neighbors(boundary_particle_index) {
                 let r_vec = vector(
-                    self.position(boundary_particle_index),
-                    self.position(*b_neighbor),
+                    self.neighbor_position(boundary_particle_index),
+                    self.neighbor_position(*b_neighbor),
                 );
                 inverse_volume += K::kernel_function(&r_vec, kernel_support_radius);
             }
@@ -603,11 +685,29 @@ impl BoundaryType {
         }
     }
 
-    fn add_force_onto_boundary(&mut self, force: ForceOntoBoundary) {
+    fn add_force(&mut self, force: &ForceOntoBoundary) {
         match self {
             Self::StaticBoundary { .. } => {}
             Self::DynamicBoundary { state, .. } => {
                 state.add_force(force);
+            }
+        }
+    }
+
+    fn add_extra_force(&mut self, force: &ForceOntoBoundary) {
+        match self {
+            Self::StaticBoundary { .. } => {}
+            Self::DynamicBoundary { state, .. } => {
+                state.add_extra_force(force);
+            }
+        }
+    }
+
+    fn commit_extra_force_and_torque(&mut self) {
+        match self {
+            Self::StaticBoundary { .. } => {}
+            Self::DynamicBoundary { state, .. } => {
+                state.commit_extra_force_and_torque();
             }
         }
     }
@@ -757,9 +857,9 @@ mod tests {
         boundary.velocities_mut()[0] = Vector3::new(0.1, 0.2, 0.3);
         boundary.volumes_mut()[0] = 0.42;
 
-        assert_eq!(*boundary.position(0), Point3::new(1., 2., 3.));
-        assert_eq!(*boundary.velocity(0), Vector3::new(0.1, 0.2, 0.3));
-        assert_eq!(boundary.volume(0), 0.42);
+        assert_eq!(*boundary.neighbor_position(0), Point3::new(1., 2., 3.));
+        assert_eq!(*boundary.neighbor_velocity(0), Vector3::new(0.1, 0.2, 0.3));
+        assert_eq!(boundary.neighbor_volume(0), 0.42);
     }
 
     #[test]
@@ -780,13 +880,21 @@ mod tests {
     fn add_acceleration_is_noop_for_static() {
         let mut boundary = make_static_boundary(vec![Point3::origin()]);
         // Should not panic even though there is no rigid-body state.
-        boundary.add_acceleration(Vector3::new(0., -9.81, 0.));
+        boundary.add_force(&ForceOntoBoundary {
+            id: 0,
+            force: 10. * Vector3::new(0., -9.81, 0.),
+            force_location: Point3::new(1., 0., 0.),
+        });
     }
 
     #[test]
     fn add_acceleration_applies_mass_scaled_force_at_center_of_mass() {
         let mut boundary = make_dynamic_boundary(vec![Point3::origin()], Point3::origin());
-        boundary.add_acceleration(Vector3::new(0., -9.81, 0.));
+        boundary.add_force(&ForceOntoBoundary {
+            id: 0,
+            force: boundary.mass().unwrap() * Vector3::new(0., -9.81, 0.),
+            force_location: boundary.center_of_mass().unwrap(),
+        });
         boundary.step_forward_in_time(0.1);
 
         if let BoundaryType::DynamicBoundary { state, .. } = &boundary {

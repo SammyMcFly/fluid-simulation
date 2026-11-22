@@ -45,10 +45,10 @@ pub fn get_volume<K: KernelFn>(
             for b in boundary.iter() {
                 for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                     let r_vec = vector(
-                        b.position(b_neighbor),
+                        b.neighbor_position(b_neighbor),
                         &position_eval[id],
                     );
-                    accu += b.volume(b_neighbor)
+                    accu += b.neighbor_volume(b_neighbor)
                         * K::kernel_function(
                             &r_vec,
                             params.kernel_support_radius,
@@ -103,10 +103,10 @@ pub fn get_speed<K: KernelFn>(
                 for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                     let r_vec = vector(
                         &pos_now_eval[id],
-                        b.position(b_neighbor),
+                        b.neighbor_position(b_neighbor),
                     );
-                    accu += *b.velocity(b_neighbor)
-                        * b.volume(b_neighbor)
+                    accu += *b.neighbor_velocity(b_neighbor)
+                        * b.neighbor_volume(b_neighbor)
                         * K::kernel_function(
                             &r_vec,
                             params.kernel_support_radius,

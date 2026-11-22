@@ -3,6 +3,7 @@ mod rigid_body_motion;
 mod static_sample_boundary;
 mod volume_map_boundary;
 
+use rayon::iter::IndexedParallelIterator;
 pub use rigid_body_motion::{
     RigidBodyMotion, RigidBodyMotionCheckpoint, SerRigidBodyMotionCheckpoint,
 };
@@ -81,7 +82,25 @@ pub trait BoundaryHandling: Send + Sync + Clone {
 
     fn iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_;
 
-    fn add_force_onto_boundary(&mut self, force: ForceOntoBoundary);
+    #[cfg(feature = "parallel")]
+    fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_;
+
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_;
+
+    #[cfg(feature = "parallel")]
+    fn feature_iter_mut(&mut self) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_;
+
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_;
+
+    fn add_force(&mut self, force: &ForceOntoBoundary);
+
+    fn reset_extra_forces(&mut self);
+
+    fn add_extra_force(&mut self, force: &ForceOntoBoundary);
+
+    fn commit_extra_force_and_torque(&mut self);
 
     fn step_forward_in_time(&mut self, dt: f64);
 
@@ -103,23 +122,14 @@ pub trait BoundaryHandling: Send + Sync + Clone {
     fn restore_from_checkpoint(&mut self, state: &BoundaryCheckpoint);
 }
 
+// pub trait RigidContactSystem: Send + Sync {
+//
+// }
+
 pub trait Boundary: Send + Sync {
-    fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize];
-
-    fn position(&self, id: usize) -> &Point3<f64>;
-
-    fn velocity(&self, id: usize) -> &Vector3<f64>;
-
-    fn volume(&self, id: usize) -> f64;
-
-    /// Gradienten G_f, ausgerichtet an `get_neighbors(id, RequestMode::Normal)`.
-    fn contribution_gradients(&self, id: usize) -> &[Vector3<f64>];
-
     fn is_dynamic(&self) -> bool {
         self.center_of_mass().is_some()
     }
-
-    fn add_acceleration(&mut self, acceleration: Vector3<f64>);
 
     fn center_of_mass(&self) -> Option<Point3<f64>>;
 
@@ -130,6 +140,29 @@ pub trait Boundary: Send + Sync {
     fn inv_inertia_world(&self) -> Option<Matrix3<f64>>;
 
     fn body_velocity_at(&self, position: &Point3<f64>) -> Vector3<f64>;
+
+    fn calculate_predicted_velocities(&mut self, time_increment: f64);
+
+    fn predicted_velocity(&self) -> Vector3<f64>;
+
+    fn predicted_angular_velocity(&self) -> Vector3<f64>;
+
+    fn add_force(&mut self, force: &ForceOntoBoundary);
+
+    fn add_extra_force(&mut self, force: &ForceOntoBoundary);
+
+    fn reset_extra_force(&mut self);
+
+    fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize];
+
+    fn neighbor_position(&self, id: usize) -> &Point3<f64>;
+
+    fn neighbor_velocity(&self, id: usize) -> &Vector3<f64>;
+
+    fn neighbor_volume(&self, id: usize) -> f64;
+
+    /// Gradienten G_f, ausgerichtet an `get_neighbors(id, RequestMode::Normal)`.
+    fn neighbor_contribution_gradients(&self, id: usize) -> &[Vector3<f64>];
 }
 
 #[derive(Debug, Clone, Copy, Default)]

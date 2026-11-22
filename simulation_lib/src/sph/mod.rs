@@ -372,6 +372,7 @@ impl<
             I::VELOCITY_SLOTS,
             P::POSITION_SLOTS,
             P::VELOCITY_SLOTS,
+            P::ACCELERATION_SLOTS,
         );
         self.boundary
             .restore_from_checkpoint(checkpoint.get_boundary());
@@ -404,6 +405,7 @@ impl<
             I::VELOCITY_SLOTS,
             P::POSITION_SLOTS,
             P::VELOCITY_SLOTS,
+            P::ACCELERATION_SLOTS,
         );
         #[cfg(feature = "cfl_time_step")]
         {
@@ -645,12 +647,25 @@ impl<
         reset_acceleration(&mut self.fluid);
         // add gravity acceleration
         add_gravity_acceleration(
-            &mut self.fluid,
+            &self.fluid.position,
             &mut self.boundary,
             self.parameters.gravity_mode,
+            &mut self.fluid.acceleration,
         );
         // add viscosity acceleration
-        add_viscosity_acceleration::<K>(&mut self.fluid, &mut self.boundary, &self.parameters);
+        let forces_onto_boundary = add_viscosity_acceleration::<K>(
+            &self.fluid.position,
+            &self.fluid.velocity,
+            &self.fluid.mass,
+            &self.fluid.volume,
+            &self.fluid.neighbor_list,
+            &self.boundary,
+            &self.parameters,
+            &mut self.fluid.acceleration,
+        );
+        for force in forces_onto_boundary {
+            self.boundary.add_force(&force);
+        }
         // compute pressure
         self.pressure_solver.solve_and_add_acceleration::<K>(
             &mut self.fluid,

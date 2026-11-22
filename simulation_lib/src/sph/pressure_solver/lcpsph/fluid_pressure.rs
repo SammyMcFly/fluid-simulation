@@ -1,16 +1,15 @@
 //! Fluid pressure LCP of LCPSPH: problem data, iterate and residual evaluation
-use crate::iteration::{flat_collect, zip_enumerate_mut};
+use crate::iteration::{FeatureIterMut, flat_collect, zip_enumerate_mut};
 use crate::lcp_solver::{AnyLcpSolver, LcpSolver, LcpSolverVariant};
 use crate::sph::SystemParameters;
-use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
+use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
 use crate::sph::pressure_solver::add_pressure_acceleration2;
 use crate::utilities::{filtered_mean_fischer_burmeister, vector};
 
 use nalgebra::Vector3;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 /// Data that is fixed during the solve of one time step.
 #[derive(Debug, Default, Clone)]
@@ -94,6 +93,36 @@ impl FluidIterate {
         self.fb_pressure.resize(len, 0.);
     }
 
+    pub fn init_residuals<K: KernelFn>(
+        &mut self,
+        problem: &FluidProblem,
+        fluid: &mut Fluid,
+        boundary: &mut impl BoundaryHandling,
+        params: &SystemParameters,
+    ) {
+        fluid.solver_acceleration_slots[0]
+            .feature_iter_mut()
+            .for_each(|id_acc| {
+                *id_acc = Vector3::zeros();
+            });
+        boundary.reset_extra_forces();
+        compute_trial_velocities(
+            &fluid.velocity,
+            &fluid.acceleration,
+            &fluid.solver_acceleration_slots[0],
+            boundary,
+            problem.time_increment,
+            &mut fluid.solver_velocity_slots[0],
+        );
+        predicted_volume_error::<K>(
+            fluid,
+            boundary,
+            params,
+            problem.time_increment,
+            &mut self.v_err,
+        );
+    }
+
     /// Re-evaluates the residual `v_err` for the current `fluid.pressure`:
     /// pressure acceleration → trial velocities → predicted volume error.
     pub fn update_residuals<K: KernelFn>(
@@ -102,18 +131,33 @@ impl FluidIterate {
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
         params: &SystemParameters,
-        scratch: &mut FluidScratch,
     ) {
-        add_pressure_acceleration2::<K>(
-            Some(&mut scratch.extra_acceleration),
-            fluid,
+        // add extra forces
+        let forces_onto_boundary = add_pressure_acceleration2::<K>(
+            &fluid.position,
+            &fluid.mass,
+            &fluid.rest_volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
             boundary,
             params,
-            false, // with_pred_positions
-            true,  // overwrite
-            false, // mirror_forces_onto_boundary
+            true,
+            &mut fluid.solver_acceleration_slots[0],
         );
-        compute_trial_velocities(fluid, problem.time_increment, &scratch.extra_acceleration);
+        boundary.reset_extra_forces();
+        for force in forces_onto_boundary {
+            boundary.add_extra_force(&force);
+        }
+        // compute predicted velocities
+        compute_trial_velocities(
+            &fluid.velocity,
+            &fluid.acceleration,
+            &fluid.solver_acceleration_slots[0],
+            boundary,
+            problem.time_increment,
+            &mut fluid.solver_velocity_slots[0],
+        );
+        // compute predicted volume error
         predicted_volume_error::<K>(
             fluid,
             boundary,
@@ -133,19 +177,6 @@ impl FluidIterate {
         filtered_mean_fischer_burmeister(&self.fb_pressure, &self.v_err, |pp, ve| {
             pp > 0. || ve < 0.
         })
-    }
-}
-
-/// Scratch shared between residual evaluations.
-#[derive(Debug, Default, Clone)]
-pub struct FluidScratch {
-    pub(super) extra_acceleration: Vec<Vector3<f64>>,
-}
-
-impl FluidScratch {
-    pub fn reset(&mut self, len: usize) {
-        self.extra_acceleration.clear();
-        self.extra_acceleration.resize(len, Vector3::zeros());
     }
 }
 
@@ -172,13 +203,14 @@ fn compute_diagonal2<K: KernelFn>(
                 accu2 += fluid.rest_volume[f_neighbor] * fluid.rest_volume[f_neighbor] / fluid.mass[f_neighbor] * K::kernel_gradient(&r_vec, params.kernel_support_radius).norm_squared();
             }
             for b in boundary.iter() {
-                for &b_neighbor_contr_grad in b.contribution_gradients(id) {
-                    accu += b_neighbor_contr_grad;
-                    if b.is_dynamic() {
-                        let r_f_cross_g_f = (fluid.position[id] - b.center_of_mass().unwrap()).cross(&b_neighbor_contr_grad);
-                        accu3 += b_neighbor_contr_grad.norm_squared() / b.mass().unwrap() + r_f_cross_g_f.dot(&(b.inv_inertia_world().unwrap() * r_f_cross_g_f));
+                let g_k: Vector3<f64> = b.neighbor_contribution_gradients(id).iter().sum();
+                accu += g_k;
+                if let (Some(m), Some(com), Some(inv_i)) =
+                        (b.mass(), b.center_of_mass(), b.inv_inertia_world())
+                    {
+                        let tau = (fluid.position[id] - com).cross(&g_k);
+                        accu3 += g_k.norm_squared() / m + tau.dot(&(inv_i * tau));
                     }
-                }
             }
             *id_kappa = accu;
             *id_t2 = accu2;
@@ -195,17 +227,24 @@ fn compute_diagonal2<K: KernelFn>(
 }
 
 fn compute_trial_velocities(
-    fluid: &mut Fluid,
+    fluid_velocity: &[Vector3<f64>],
+    fluid_acceleration: &[Vector3<f64>],
+    fluid_extra_acceleration: &[Vector3<f64>],
+    boundary: &mut impl BoundaryHandling,
     time_increment: f64,
-    extra_acceleration: &[Vector3<f64>],
+    velocity_target: &mut [Vector3<f64>],
 ) {
-    zip_enumerate_mut!(
-        mut [fluid.solver_velocity_slots[0]],
-        ref [velocity = fluid.velocity, acceleration = fluid.acceleration, extra_acc = extra_acceleration, dt_ref = time_increment],
-        |id, v_trial_id| {
-            *v_trial_id = velocity[id] + *dt_ref * acceleration[id] + *dt_ref * extra_acc[id];
-        }
-    );
+    velocity_target
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, id_v_trial)| {
+            *id_v_trial = fluid_velocity[id]
+                + time_increment * fluid_acceleration[id]
+                + time_increment * fluid_extra_acceleration[id];
+        });
+    boundary.feature_iter_mut().for_each(|id_b| {
+        id_b.calculate_predicted_velocities(time_increment);
+    });
 }
 
 #[inline]
@@ -229,8 +268,13 @@ fn predicted_volume_error<K: KernelFn>(
             }
 
             for b in boundary.iter() {
-                for b_neighbor_contr_grad in b.contribution_gradients(id) {
-                    accu += (fluid.solver_velocity_slots[0][id] - b.body_velocity_at(&fluid.position[id])).dot(b_neighbor_contr_grad);
+                let trial_velocity_at = if b.is_dynamic() {
+                   b.predicted_velocity() + b.predicted_angular_velocity().cross(&(fluid.position[id] - b.center_of_mass().unwrap()))
+                } else {
+                    Vector3::zeros()
+                };
+                for b_neighbor_contr_grad in b.neighbor_contribution_gradients(id) {
+                    accu += (fluid.solver_velocity_slots[0][id] - trial_velocity_at).dot(b_neighbor_contr_grad);
                 }
             }
             *v_err = 1. - fluid.rest_volume[id] / fluid.volume[id]

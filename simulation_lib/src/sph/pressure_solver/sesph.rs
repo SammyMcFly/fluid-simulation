@@ -50,7 +50,20 @@ impl PressureSolver for SESPH {
             );
         }
         // add pressure acceleration (compute from pressure)
-        add_pressure_acceleration::<K>(None, fluid, boundary, params, false, false, true);
+        let forces_onto_boundary = add_pressure_acceleration::<K>(
+            &fluid.position,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
+            boundary,
+            params,
+            false,
+            &mut fluid.acceleration,
+        );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {

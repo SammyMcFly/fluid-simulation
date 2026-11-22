@@ -30,9 +30,16 @@ pub struct RigidBodyMotion {
     angular_momentum: Vector3<f64>,
     force: Vector3<f64>,
     torque: Vector3<f64>,
+    /// Extra force
+    extra_force: Vector3<f64>,
+    /// Extra torque
+    extra_torque: Vector3<f64>,
+
     // Derived variables
     inertia_tensor_inv_world: Matrix3<f64>,
     angular_velocity: Vector3<f64>,
+    predicted_velocity: Vector3<f64>,
+    predicted_angular_velocity: Vector3<f64>,
 }
 
 impl RigidBodyMotion {
@@ -57,8 +64,12 @@ impl RigidBodyMotion {
             angular_momentum: inertia_tensor_world * angular_velocity,
             force: Vector3::zeros(),
             torque: Vector3::zeros(),
+            extra_force: Vector3::zeros(),
+            extra_torque: Vector3::zeros(),
             inertia_tensor_inv_world: Matrix3::identity(),
             angular_velocity: Vector3::zeros(),
+            predicted_velocity: Vector3::zeros(),
+            predicted_angular_velocity: Vector3::zeros(),
         };
         motion.update_derived_variables();
         motion
@@ -124,14 +135,15 @@ impl RigidBodyMotion {
         self.pose().rotation.transform_vector(v_local)
     }
 
-    pub fn angular_velocity(&self) -> Vector3<f64> {
-        self.angular_velocity
-    }
-
     pub fn velocity_at_cm(&self) -> Vector3<f64> {
         self.linear_velocity
     }
 
+    pub fn angular_velocity(&self) -> Vector3<f64> {
+        self.angular_velocity
+    }
+
+    /// Body velocity at a world position.
     pub fn velocity_at(&self, p_world: &Point3<f64>) -> Vector3<f64> {
         self.linear_velocity
             + self
@@ -142,23 +154,66 @@ impl RigidBodyMotion {
     pub fn reset_forces(&mut self) {
         self.force = Vector3::zeros();
         self.torque = Vector3::zeros();
+        self.predicted_velocity = Vector3::zeros();
+        self.predicted_angular_velocity = Vector3::zeros();
     }
 
     /// Apply force at a predefined location, which involves applying it
     /// to the center of mass and deriving the respective torque from the
     /// application point via `(location - center_of_mass) × force`.
-    pub fn add_force(&mut self, force: ForceOntoBoundary) {
+    pub fn add_force(&mut self, force: &ForceOntoBoundary) {
         self.force += force.force;
         self.torque += (force.force_location - self.center_of_mass).cross(&force.force);
+    }
+
+    pub fn reset_extra_forces(&mut self) {
+        self.extra_force = Vector3::zeros();
+        self.extra_torque = Vector3::zeros();
+        self.predicted_velocity = Vector3::zeros();
+        self.predicted_angular_velocity = Vector3::zeros();
+    }
+
+    pub fn extra_force(&self) -> &Vector3<f64> {
+        &self.extra_force
+    }
+
+    pub fn extra_torque(&self) -> &Vector3<f64> {
+        &self.extra_torque
+    }
+
+    /// Apply force at a predefined location, which involves applying it
+    /// to the center of mass and deriving the respective torque from the
+    /// application point via `(location - center_of_mass) × force`.
+    pub fn add_extra_force(&mut self, force: &ForceOntoBoundary) {
+        self.extra_force += force.force;
+        self.extra_torque += (force.force_location - self.center_of_mass).cross(&force.force);
     }
 
     /// Accumulates a force and torque directly, as opposed to
     /// [`Self::add_force`], which derives the torque from a single
     /// application point via `(location - center_of_mass) × force`.
-    #[inline]
-    pub fn add_force_and_torque(&mut self, force: Vector3<f64>, torque: Vector3<f64>) {
-        self.force += force;
-        self.torque += torque;
+    pub fn add_extra_force_and_torque(&mut self, force: Vector3<f64>, torque: Vector3<f64>) {
+        self.extra_force += force;
+        self.extra_torque += torque;
+    }
+
+    /// Replaces the candidate force and torque of the current solver iterate.
+    pub fn set_extra_force_and_torque(&mut self, force: Vector3<f64>, torque: Vector3<f64>) {
+        self.extra_force = force;
+        self.extra_torque = torque;
+    }
+
+    /// Adds extra force to force and extra torque to torque.
+    pub fn commit_extra_force_and_torque(&mut self) {
+        self.force += self.extra_force;
+        self.torque += self.extra_torque;
+    }
+
+    pub fn calcululate_predicted_velocities(&mut self, time_increment: f64) {
+        self.predicted_velocity =
+            self.linear_velocity + time_increment / self.mass * (self.force + self.extra_force);
+        let l_trial = self.angular_momentum + time_increment * (self.torque + self.extra_torque);
+        self.predicted_angular_velocity = self.inertia_tensor_inv_world * l_trial;
     }
 
     /// Trial linear velocity given a *candidate additional* force, without
@@ -166,8 +221,8 @@ impl RigidBodyMotion {
     /// accumulated earlier this time step (gravity, fluid coupling); this
     /// does not re-apply them, it only adds `extra_force` on top.
     #[inline]
-    pub fn trial_velocity(&self, dt: f64, extra_force: &Vector3<f64>) -> Vector3<f64> {
-        self.linear_velocity + dt / self.mass * (self.force + extra_force)
+    pub fn predicted_velocity(&self) -> Vector3<f64> {
+        self.predicted_velocity
     }
 
     /// Trial angular velocity given a *candidate additional* torque,
@@ -177,9 +232,8 @@ impl RigidBodyMotion {
     /// during the Jacobi/NNCG iteration — orientation only changes once,
     /// at the final [`Self::step_forward_in_time`] commit.
     #[inline]
-    pub fn trial_angular_velocity(&self, dt: f64, extra_torque: &Vector3<f64>) -> Vector3<f64> {
-        let l_trial = self.angular_momentum + dt * (self.torque + extra_torque);
-        self.inertia_tensor_inv_world * l_trial
+    pub fn predicted_angular_velocity(&self) -> Vector3<f64> {
+        self.predicted_angular_velocity
     }
 
     /// Performs time step by integrating with the Euler-Cromer time integration scheme
@@ -358,8 +412,12 @@ mod tests {
             angular_momentum: Vector3::new(1., 1., 1.),
             force: Vector3::zeros(),
             torque: Vector3::zeros(),
+            extra_force: Vector3::zeros(),
+            extra_torque: Vector3::zeros(),
             inertia_tensor_inv_world: Matrix3::zeros(), // deliberately wrong
             angular_velocity: Vector3::zeros(),         // deliberately wrong
+            predicted_velocity: Vector3::zeros(),
+            predicted_angular_velocity: Vector3::zeros(),
         };
 
         motion.update_derived_variables();
@@ -383,7 +441,7 @@ mod tests {
         );
 
         for _ in 0..5 {
-            motion.add_force(ForceOntoBoundary {
+            motion.add_force(&ForceOntoBoundary {
                 id: 0,
                 force: Vector3::new(0., 0., 0.),
                 force_location: Point3::new(1., 0., 0.),

@@ -70,6 +70,13 @@ pub struct Fluid {
     /// by [Self::swap]/[Self::disable]/[Self::drop_inactive] like every other
     /// per-particle field.
     pub solver_velocity_slots: Vec<Vec<Vector3<f64>>>,
+    /// Scratch acceleration slots owned by the active [PressureSolver].
+    /// Count and meaning are scheme-specific.
+    ///
+    /// Sized to [Self::total_len]` by [Self::resize_slots]; kept in sync
+    /// by [Self::swap]/[Self::disable]/[Self::drop_inactive] like every other
+    /// per-particle field.
+    pub solver_acceleration_slots: Vec<Vec<Vector3<f64>>>,
 }
 
 impl Len for Fluid {
@@ -108,6 +115,7 @@ impl Fluid {
             integrator_velocity_slots: Vec::new(),
             solver_position_slots: Vec::new(),
             solver_velocity_slots: Vec::new(),
+            solver_acceleration_slots: Vec::new(),
         };
         self.extend(fluid);
     }
@@ -123,18 +131,19 @@ impl Fluid {
         &mut self,
         integrator_position_slots: usize,
         integrator_velocity_slots: usize,
-        pressure_solver_position_slots: usize,
-        pressure_solver_velocity_slots: usize,
+        solver_position_slots: usize,
+        solver_velocity_slots: usize,
+        solver_acceleration_slots: usize,
     ) {
         let len = self.total_len();
         self.integrator_position_slots =
             vec![vec![Point3::origin(); len]; integrator_position_slots];
         self.integrator_velocity_slots =
             vec![vec![Vector3::zeros(); len]; integrator_velocity_slots];
-        self.solver_position_slots =
-            vec![vec![Point3::origin(); len]; pressure_solver_position_slots];
-        self.solver_velocity_slots =
-            vec![vec![Vector3::zeros(); len]; pressure_solver_velocity_slots];
+        self.solver_position_slots = vec![vec![Point3::origin(); len]; solver_position_slots];
+        self.solver_velocity_slots = vec![vec![Vector3::zeros(); len]; solver_velocity_slots];
+        self.solver_acceleration_slots =
+            vec![vec![Vector3::zeros(); len]; solver_acceleration_slots];
     }
 
     fn extend(&mut self, other: Self) {
@@ -156,7 +165,8 @@ impl Fluid {
             self.integrator_position_slots.is_empty()
                 && self.integrator_velocity_slots.is_empty()
                 && self.solver_position_slots.is_empty()
-                && self.solver_velocity_slots.is_empty(),
+                && self.solver_velocity_slots.is_empty()
+                && self.solver_acceleration_slots.is_empty(),
             "extend() called after resize_slots(); slot growth on extend is not implemented"
         );
     }
@@ -196,6 +206,9 @@ impl Fluid {
         for slot in &mut self.solver_velocity_slots {
             slot.swap(a, b);
         }
+        for slot in &mut self.solver_acceleration_slots {
+            slot.swap(a, b);
+        }
     }
 
     fn drop_inactive(&mut self) {
@@ -217,6 +230,9 @@ impl Fluid {
             slot.truncate(self.num_active);
         }
         for slot in &mut self.solver_velocity_slots {
+            slot.truncate(self.num_active);
+        }
+        for slot in &mut self.solver_acceleration_slots {
             slot.truncate(self.num_active);
         }
     }
@@ -431,6 +447,7 @@ impl From<FluidCheckpoint> for Fluid {
             integrator_velocity_slots: fluid_checkpoint.integrator_velocity_slots,
             solver_position_slots: Vec::new(),
             solver_velocity_slots: Vec::new(),
+            solver_acceleration_slots: Vec::new(),
         }
     }
 }
@@ -527,6 +544,7 @@ mod tests {
             integrator_velocity_slots: Vec::new(),
             solver_position_slots: Vec::new(),
             solver_velocity_slots: Vec::new(),
+            solver_acceleration_slots: Vec::new(),
         }
     }
 

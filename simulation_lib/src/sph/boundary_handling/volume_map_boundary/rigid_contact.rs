@@ -1,7 +1,8 @@
 //! Rigid contact handling for VolumeMapsBoundary
 use crate::collision_detection::BoundingVolume;
-use crate::iteration::flat_collect;
+use crate::iteration::{FeatureIterMut, flat_collect};
 use crate::lcp_solver::{AnyLcpSolver, LcpSolver, LcpSolverVariant};
+use crate::sph::boundary_handling::Boundary;
 use crate::sph::boundary_handling::volume_map_boundary::{
     BoundaryType, cubic_extension_fn, cubic_extension_fn_derivative,
 };
@@ -11,11 +12,11 @@ use crate::{collision_detection::WorldAABB, iteration::zip_enumerate_mut};
 use gauss_quad::GaussLegendre;
 use nalgebra::{Matrix3, Point3, Vector3};
 #[cfg(feature = "parallel")]
-use rayon::prelude::*;
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-const CONTACT_HANDLING_GAUSS_LEGENDRE_QUADRATURE_DEGREE: usize = 8;
+const CONTACT_HANDLING_GAUSS_LEGENDRE_QUADRATURE_DEGREE: usize = 4;
 /// Target contact-cell size, expressed as a multiple of
 /// `kernel_support_radius`.
 const CONTACT_CELL_SIZE_FACTOR: f64 = 0.5;
@@ -220,47 +221,28 @@ impl ContactIterate {
 
     /// Calculate sequentially:
     /// - extra forces
-    /// - trial velocities
+    /// - predicted velocities
     /// - predicted volume error
     /// - predicted tangential velocity
     ///
-    pub fn update_residuals(
-        &mut self,
-        problem: &ContactProblem,
-        boundaries: &[BoundaryType],
-        body: &mut BodyScratch,
-    ) {
+    pub fn update_residuals(&mut self, problem: &ContactProblem, boundary: &mut [BoundaryType]) {
         accumulate_extra_forces(
             &problem.cells,
             &problem.body_cell_index,
             &self.p,
             &self.lambda,
-            boundaries,
-            &mut body.extra_force,
-            &mut body.extra_torque,
+            boundary,
         );
-        compute_trial_velocities(
-            boundaries,
-            problem.time_increment,
-            &body.extra_force,
-            &body.extra_torque,
-            &mut body.v_trial,
-            &mut body.omega_trial,
-        );
+        boundary.feature_iter_mut().for_each(|id_b| {
+            id_b.calculate_predicted_velocities(problem.time_increment);
+        });
         predicted_volume_error(
+            boundary,
             &problem.cells,
             problem.time_increment,
-            &body.v_trial,
-            &body.omega_trial,
             &mut self.v_err,
         );
-        predicted_tangential_velocity(
-            &problem.cells,
-            boundaries,
-            &body.v_trial,
-            &body.omega_trial,
-            &mut self.v_tang,
-        );
+        predicted_tangential_velocity(boundary, &problem.cells, &mut self.v_tang);
     }
 
     pub fn fb_pressure(&mut self, problem: &ContactProblem) -> f64 {
@@ -289,28 +271,6 @@ impl ContactIterate {
                     * (FRICTION_COEFFICIENT * p * cell.f_a.norm() - lambda.norm());
             });
         mean_fischer_burmeister(&self.v_tang_norm, &self.fb_lambda)
-    }
-}
-
-/// Per rigid body variables
-#[derive(Debug, Default, Clone)]
-pub struct BodyScratch {
-    pub(super) extra_force: Vec<Vector3<f64>>,
-    pub(super) extra_torque: Vec<Vector3<f64>>,
-    v_trial: Vec<Vector3<f64>>,
-    omega_trial: Vec<Vector3<f64>>,
-}
-
-impl BodyScratch {
-    pub fn reset(&mut self, len: usize) {
-        self.extra_force.clear();
-        self.extra_force.resize(len, Vector3::zeros());
-        self.extra_torque.clear();
-        self.extra_torque.resize(len, Vector3::zeros());
-        self.v_trial.clear();
-        self.v_trial.resize(len, Vector3::zeros());
-        self.omega_trial.clear();
-        self.omega_trial.resize(len, Vector3::zeros());
     }
 }
 
@@ -646,63 +606,38 @@ pub fn accumulate_extra_forces(
     body_cell_index: &BodyCellIndex,
     p: &[f64],
     lambda: &[Vector3<f64>],
-    boundaries: &[BoundaryType],
-    extra_force: &mut [Vector3<f64>],
-    extra_torque: &mut [Vector3<f64>],
+    boundaries: &mut [BoundaryType],
 ) {
-    zip_enumerate_mut!(
-        mut [extra_force, extra_torque],
-        ref [cells = active_cells, p = p, lambda = lambda, boundaries = boundaries, idx = body_cell_index],
-        |body, force, torque| {
+    boundaries
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, boundary)| {
             let mut f = Vector3::zeros();
             let mut t = Vector3::zeros();
-            for &(cell_idx, is_a) in idx.entries_for(body) {
-                let c = &cells[cell_idx];
-                let com_a = boundaries[c.body_a].motion().map(|m| m.center_of_mass());
-                let com_b = boundaries[c.body_b].motion().map(|m| m.center_of_mass());
+            let com = boundary.motion().map(|m| m.center_of_mass());
+
+            for &(cell_idx, is_a) in body_cell_index.entries_for(id) {
+                let c = &active_cells[cell_idx];
                 let p_c = p[cell_idx];
                 let lambda_c = lambda[cell_idx];
+
                 if is_a {
                     f += p_c * c.f_a + lambda_c;
-                    if let Some(com_a) = com_a {
-                        t += p_c * c.tau_a_u + (c.volume_center - com_a).cross(&lambda_c);
+                    if let Some(ref com) = com {
+                        t += p_c * c.tau_a_u + (c.volume_center - com).cross(&lambda_c);
                     }
                 } else {
                     f += p_c * c.f_b - lambda_c;
-                    if let Some(com_b) = com_b {
-                        t += p_c * c.tau_b_u - (c.volume_center - com_b).cross(&lambda_c);
+                    if let Some(ref com) = com {
+                        t += p_c * c.tau_b_u - (c.volume_center - com).cross(&lambda_c);
                     }
                 }
             }
-            *force = f;
-            *torque = t;
-        }
-    );
-}
 
-pub fn compute_trial_velocities(
-    boundaries: &[BoundaryType],
-    time_increment: f64,
-    extra_force: &[Vector3<f64>],
-    extra_torque: &[Vector3<f64>],
-    v_trial: &mut [Vector3<f64>],
-    omega_trial: &mut [Vector3<f64>],
-) {
-    zip_enumerate_mut!(
-        mut [v_trial, omega_trial],
-        ref [boundary = boundaries, extra_force = extra_force, extra_torque = extra_torque, dt_ref = time_increment],
-        |id, v, omega| {
-            let (vv, oo) = match boundary[id].motion() {
-                None => (Vector3::zeros(), Vector3::zeros()),
-                Some(m) => (
-                    m.trial_velocity(*dt_ref, &extra_force[id]),
-                    m.trial_angular_velocity(*dt_ref, &extra_torque[id]),
-                ),
-            };
-            *v = vv;
-            *omega = oo;
-        }
-    );
+            if let Some(motion) = boundary.motion_mut() {
+                motion.set_extra_force_and_torque(f, t);
+            }
+        });
 }
 
 /// `V_c^err(t+Δt) = -V_c(t) - Δt·V̇_c(t+Δt)` for a single cell, given the
@@ -710,22 +645,21 @@ pub fn compute_trial_velocities(
 /// pressure iterate.
 #[inline]
 pub fn predicted_volume_error(
+    boundaries: &[BoundaryType],
     active_cells: &[ContactCell],
     time_increment: f64,
-    trial_velocity: &[Vector3<f64>],
-    trial_angular_velocity: &[Vector3<f64>],
     v_err: &mut [f64],
 ) {
     zip_enumerate_mut!(
         mut [v_err],
-        ref [cells = active_cells, v_trial = trial_velocity, omega_trial = trial_angular_velocity],
+        ref [cells = active_cells, boundaries = boundaries],
         |id, v_err| {
-            *v_err = -cells[id].volume
-                + time_increment
-                    * (v_trial[cells[id].body_a].dot(&cells[id].f_a)
-                        + omega_trial[cells[id].body_a].dot(&cells[id].tau_a_u)
-                        + v_trial[cells[id].body_b].dot(&cells[id].f_b)
-                        + omega_trial[cells[id].body_b].dot(&cells[id].tau_b_u));
+            *v_err = -cells[id].volume + time_increment * (
+                boundaries[cells[id].body_a].predicted_velocity().dot(&cells[id].f_a)
+                + boundaries[cells[id].body_a].predicted_angular_velocity().dot(&cells[id].tau_a_u)
+                + boundaries[cells[id].body_b].predicted_velocity().dot(&cells[id].f_b)
+                + boundaries[cells[id].body_b].predicted_angular_velocity().dot(&cells[id].tau_b_u)
+            );
         }
     );
 }
@@ -733,22 +667,20 @@ pub fn predicted_volume_error(
 /// `v_c^tang(t+Δt)` for a single cell.
 #[inline]
 pub fn predicted_tangential_velocity(
-    active_cells: &[ContactCell],
     boundaries: &[BoundaryType],
-    trial_velocity: &[Vector3<f64>],
-    trial_angular_velocity: &[Vector3<f64>],
+    active_cells: &[ContactCell],
     v_tang: &mut [Vector3<f64>],
 ) {
     zip_enumerate_mut!(
         mut [v_tang],
-        ref [cells = active_cells, v_trial = trial_velocity, omega_trial = trial_angular_velocity, boundaries = boundaries],
+        ref [cells = active_cells, boundaries = boundaries],
         |id, v_tang| {
             let cell = &cells[id];
             let point_velocity = |body: usize| -> Vector3<f64> {
                 match boundaries[body].motion() {
-                    Some(m) => {
-                        v_trial[body]
-                            + omega_trial[body].cross(&(cell.volume_center - m.center_of_mass()))
+                    Some(motion) => {
+                        motion.predicted_velocity()
+                            + motion.predicted_angular_velocity().cross(&(cell.volume_center - motion.center_of_mass()))
                     }
                     None => Vector3::zeros(),
                 }

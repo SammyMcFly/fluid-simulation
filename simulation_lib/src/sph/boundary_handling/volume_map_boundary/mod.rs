@@ -1,12 +1,10 @@
 //! Implicit frictional boundary handling via volume maps
 mod rigid_contact;
 
-use rigid_contact::{BodyScratch, ContactIterate, ContactProblem, FRICTION_COEFFICIENT};
+use rigid_contact::{ContactIterate, ContactProblem, FRICTION_COEFFICIENT};
 
-use crate::collision_detection::{
-    BroadPhaseCD, BroadPhaseProxy, BvhBroadPhase, NaiveBroadPhase, WorldAABB,
-};
-use crate::iteration::zip_enumerate_mut;
+use crate::collision_detection::{BroadPhaseCD, BroadPhaseProxy, BvhBroadPhase, WorldAABB};
+use crate::iteration::{FeatureIter, FeatureIterMut, zip_enumerate_mut};
 use crate::lcp_solver::{LcpSolver, LcpSolverVariant};
 use crate::neighbor_search::NeighborSearch;
 use crate::render_info::{
@@ -29,13 +27,12 @@ use crate::utilities::triangle_mesh::{MeshContainer, RenderMesh};
 use crate::utilities::{euler_deg_to_quaternion, vector};
 
 use nalgebra::{Isometry3, Matrix3, Point3, Vector3};
-use num_traits::Zero;
 use parry3d_f64::mass_properties::MassProperties;
 use parry3d_f64::math::Pose;
 use parry3d_f64::query::PointQuery;
 use parry3d_f64::shape::{Shape, TriMesh};
 #[cfg(feature = "parallel")]
-use rayon::prelude::*;
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use std::slice::SliceIndex;
 
 fn ball_volume(radius: f64) -> f64 {
@@ -50,7 +47,6 @@ pub struct VolumeMapBoundary<B: BroadPhaseCD = BvhBroadPhase> {
     kernel_support_radius: f64,
     contact_problem: ContactProblem,
     contact_iterate: ContactIterate,
-    body_scratch: BodyScratch,
 }
 
 impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
@@ -131,7 +127,7 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
         );
 
         self.contact_iterate.reset(self.contact_problem.len());
-        self.body_scratch.reset(self.boundaries.len());
+        self.reset_extra_forces();
     }
 
     fn converged(convergence_measurement: f64, tolerance: f64, solver_iteration: u32) -> bool {
@@ -166,13 +162,13 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
         }
 
         // ── Start: erster Jacobi-Schritt mit p = 0 ──
-        iterate.update_residuals(problem, &self.boundaries, &mut self.body_scratch);
+        iterate.update_residuals(problem, &mut self.boundaries);
         let (p1, lambda1) = problem.jacobi_step(iterate);
 
         iterate.solver_p.start(&mut iterate.p, p1);
         iterate.solver_lambda.start(&mut iterate.lambda, lambda1);
 
-        iterate.update_residuals(problem, &self.boundaries, &mut self.body_scratch);
+        iterate.update_residuals(problem, &mut self.boundaries);
 
         // ── LcpSolver loop ──
         let mut solver_iteration = 0;
@@ -220,7 +216,7 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
                     (candidate >= 0.0).then_some(candidate)
                 });
 
-            iterate.update_residuals(problem, &self.boundaries, &mut self.body_scratch);
+            iterate.update_residuals(problem, &mut self.boundaries);
 
             solver_iteration += 1;
         }
@@ -228,8 +224,8 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
         #[cfg(feature = "logging")]
         for (i, b) in self.boundaries.iter().enumerate() {
             if let Some(m) = b.motion() {
-                let f = self.body_scratch.extra_force[i];
-                let t = self.body_scratch.extra_torque[i];
+                let f = m.extra_force();
+                let t = m.extra_torque();
                 let mut f_p = Vector3::zeros();
                 for (c, p) in problem.cells.iter().zip(&iterate.p) {
                     if c.body_a == i {
@@ -259,14 +255,7 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
             }
         }
         // tracing::info!("final solver_iteration: {}", solver_iteration);
-        for (i, b) in self.boundaries.iter_mut().enumerate() {
-            if let Some(m) = b.motion_mut() {
-                m.add_force_and_torque(
-                    self.body_scratch.extra_force[i],
-                    self.body_scratch.extra_torque[i],
-                );
-            }
-        }
+        self.commit_extra_force_and_torque();
     }
 }
 
@@ -459,11 +448,8 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                 grad_norm: Option<(f64, f64)>,         // (sd, ‖∇Φ‖)
             }
 
-            #[cfg(not(feature = "parallel"))]
-            let pos_iter = positions.iter();
-            #[cfg(feature = "parallel")]
-            let pos_iter = positions.par_iter();
-            let results: Vec<PerParticleNeighbors> = pos_iter
+            let results: Vec<PerParticleNeighbors> = positions
+                .feature_iter()
                 .map(|pos| {
                     let mut r = PerParticleNeighbors {
                         pos: Vec::new(),
@@ -669,10 +655,52 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         self.boundaries.iter_mut().map(|b| b as &mut dyn Boundary)
     }
 
-    fn add_force_onto_boundary(&mut self, force: ForceOntoBoundary) {
+    #[cfg(feature = "parallel")]
+    fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+        self.boundaries.feature_iter().map(|b| b as &dyn Boundary)
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
+        self.boundaries.feature_iter().map(|b| b as &dyn Boundary)
+    }
+
+    #[cfg(feature = "parallel")]
+    fn feature_iter_mut(&mut self) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+        self.boundaries
+            .feature_iter_mut()
+            .map(|b| b as &mut dyn Boundary)
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
+        self.boundaries
+            .feature_iter_mut()
+            .map(|b| b as &mut dyn Boundary)
+    }
+
+    fn add_force(&mut self, force: &ForceOntoBoundary) {
         if let Some(b) = self.boundaries.get_mut(force.id) {
-            b.add_force_onto_boundary(force);
+            b.add_force(force);
         }
+    }
+
+    fn reset_extra_forces(&mut self) {
+        self.boundaries.feature_iter_mut().for_each(|id_b| {
+            id_b.reset_extra_force();
+        });
+    }
+
+    fn add_extra_force(&mut self, force: &ForceOntoBoundary) {
+        if let Some(b) = self.boundaries.get_mut(force.id) {
+            b.add_extra_force(force);
+        }
+    }
+
+    fn commit_extra_force_and_torque(&mut self) {
+        self.boundaries.feature_iter_mut().for_each(|id_b| {
+            id_b.commit_extra_force_and_torque();
+        });
     }
 
     fn step_forward_in_time(&mut self, time_increment: f64) {
@@ -680,9 +708,9 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         self.generate_contact_cells(time_increment);
         self.solve_for_p_c(Self::FB_TOLERANCE_PRESSURE, Self::FB_TOLERANCE_FRICTION);
 
-        for b in &mut self.boundaries {
-            b.step_forward_in_time(time_increment);
-        }
+        self.boundaries.feature_iter_mut().for_each(|id_b| {
+            id_b.step_forward_in_time(time_increment);
+        });
     }
 
     fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
@@ -698,7 +726,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                     BoundaryMeshColoring::BoundaryId { .. } => {
                         let ids = self
                             .boundaries
-                            .iter()
+                            .feature_iter()
                             .map(|b| b.render_mesh_id())
                             .collect::<Vec<_>>();
                         let max_id = *ids.iter().max().unwrap_or(&0);
@@ -708,7 +736,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                 BoundaryVisualization::TriangleMesh {
                     meshes: self
                         .boundaries
-                        .iter()
+                        .feature_iter()
                         .map(|b| (b.render_mesh_local().clone(), b.render_pose()))
                         .collect(),
                     coloring,
@@ -969,7 +997,7 @@ fn cubic_extension_fn(signed_distance: f64, kernel_support_radius: f64) -> f64 {
     }
     let r_vec = Vector3::new(signed_distance, 0., 0.);
     CubicBSpline3D::kernel_function(&r_vec, kernel_support_radius)
-        / CubicBSpline3D::kernel_function(&Vector3::zero(), kernel_support_radius)
+        / CubicBSpline3D::kernel_function(&Vector3::zeros(), kernel_support_radius)
 }
 
 /// `d/dx` of [`cubic_extension_fn`], i.e. `γ*'(x)`.
@@ -983,7 +1011,7 @@ fn cubic_extension_fn_derivative(signed_distance: f64, kernel_support_radius: f6
     }
     let r_vec = Vector3::new(signed_distance, 0., 0.);
     CubicBSpline3D::kernel_gradient(&r_vec, kernel_support_radius).x
-        / CubicBSpline3D::kernel_function(&Vector3::zero(), kernel_support_radius)
+        / CubicBSpline3D::kernel_function(&Vector3::zeros(), kernel_support_radius)
 }
 
 // ─── Boundaries ───────────────────────────────────────────────
@@ -1020,65 +1048,6 @@ pub struct LocalAABB {
 }
 
 impl Boundary for BoundaryType {
-    fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize] {
-        match mode {
-            RequestMode::Normal => self.boundary_neighbor_list().get_neighbors(id),
-            RequestMode::ViscosityAcceleration => {
-                self.boundary_neighbor_list_viscosity().get_neighbors(id)
-            }
-        }
-    }
-
-    fn position(&self, id: usize) -> &Point3<f64> {
-        let num_neighbors = self.boundary_neighbor_list().len();
-        if id < num_neighbors {
-            self.boundary_neighbor_list().pos_now(id)
-        } else {
-            self.boundary_neighbor_list_viscosity()
-                .pos_now(id - num_neighbors)
-        }
-    }
-
-    fn velocity(&self, id: usize) -> &Vector3<f64> {
-        let num_neighbors = self.boundary_neighbor_list().len();
-        if id < num_neighbors {
-            self.boundary_neighbor_list().vel_now(id)
-        } else {
-            self.boundary_neighbor_list_viscosity()
-                .vel_now(id - num_neighbors)
-        }
-    }
-
-    fn volume(&self, id: usize) -> f64 {
-        let num_neighbors = self.boundary_neighbor_list().len();
-        if id < num_neighbors {
-            *self.boundary_neighbor_list().volume(id)
-        } else {
-            *self
-                .boundary_neighbor_list_viscosity()
-                .volume(id - num_neighbors)
-        }
-    }
-
-    fn contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
-        self.boundary_neighbor_list().contr_grads_of(id)
-    }
-
-    fn add_acceleration(&mut self, acceleration: Vector3<f64>) {
-        let force = match self {
-            Self::StaticBoundary { .. } => None,
-            Self::DynamicBoundary { state, .. } => Some(ForceOntoBoundary {
-                id: 0, // dummy entry, value is not used
-                force: state.mass() * acceleration,
-                force_location: state.center_of_mass(),
-            }),
-        };
-
-        if let Some(force) = force {
-            self.add_force_onto_boundary(force);
-        }
-    }
-
     fn center_of_mass(&self) -> Option<Point3<f64>> {
         match self {
             Self::StaticBoundary { .. } => None,
@@ -1103,9 +1072,103 @@ impl Boundary for BoundaryType {
     /// Velocity at a point on the boundary.
     fn body_velocity_at(&self, position: &Point3<f64>) -> Vector3<f64> {
         match self {
-            Self::StaticBoundary { .. } => Vector3::zero(),
+            Self::StaticBoundary { .. } => Vector3::zeros(),
             Self::DynamicBoundary { state, .. } => state.velocity_at(position),
         }
+    }
+
+    fn calculate_predicted_velocities(&mut self, time_increment: f64) {
+        match self {
+            Self::StaticBoundary { .. } => {}
+            Self::DynamicBoundary { state, .. } => {
+                state.calcululate_predicted_velocities(time_increment)
+            }
+        }
+    }
+
+    fn predicted_velocity(&self) -> Vector3<f64> {
+        match self {
+            Self::StaticBoundary { .. } => Vector3::zeros(),
+            Self::DynamicBoundary { state, .. } => state.predicted_velocity(),
+        }
+    }
+
+    fn predicted_angular_velocity(&self) -> Vector3<f64> {
+        match self {
+            Self::StaticBoundary { .. } => Vector3::zeros(),
+            Self::DynamicBoundary { state, .. } => state.predicted_angular_velocity(),
+        }
+    }
+
+    fn add_force(&mut self, force: &ForceOntoBoundary) {
+        match self {
+            Self::StaticBoundary { .. } => {}
+            Self::DynamicBoundary { state, .. } => {
+                state.add_force(force);
+            }
+        }
+    }
+
+    fn add_extra_force(&mut self, force: &ForceOntoBoundary) {
+        match self {
+            Self::StaticBoundary { .. } => {}
+            Self::DynamicBoundary { state, .. } => {
+                state.add_extra_force(force);
+            }
+        }
+    }
+
+    fn reset_extra_force(&mut self) {
+        match self {
+            Self::StaticBoundary { .. } => {}
+            Self::DynamicBoundary { state, .. } => {
+                state.reset_extra_forces();
+            }
+        }
+    }
+
+    fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize] {
+        match mode {
+            RequestMode::Normal => self.boundary_neighbor_list().get_neighbors(id),
+            RequestMode::ViscosityAcceleration => {
+                self.boundary_neighbor_list_viscosity().get_neighbors(id)
+            }
+        }
+    }
+
+    fn neighbor_position(&self, id: usize) -> &Point3<f64> {
+        let num_neighbors = self.boundary_neighbor_list().len();
+        if id < num_neighbors {
+            self.boundary_neighbor_list().pos_now(id)
+        } else {
+            self.boundary_neighbor_list_viscosity()
+                .pos_now(id - num_neighbors)
+        }
+    }
+
+    fn neighbor_velocity(&self, id: usize) -> &Vector3<f64> {
+        let num_neighbors = self.boundary_neighbor_list().len();
+        if id < num_neighbors {
+            self.boundary_neighbor_list().vel_now(id)
+        } else {
+            self.boundary_neighbor_list_viscosity()
+                .vel_now(id - num_neighbors)
+        }
+    }
+
+    fn neighbor_volume(&self, id: usize) -> f64 {
+        let num_neighbors = self.boundary_neighbor_list().len();
+        if id < num_neighbors {
+            *self.boundary_neighbor_list().volume(id)
+        } else {
+            *self
+                .boundary_neighbor_list_viscosity()
+                .volume(id - num_neighbors)
+        }
+    }
+
+    fn neighbor_contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
+        self.boundary_neighbor_list().contr_grads_of(id)
     }
 }
 
@@ -1279,11 +1342,11 @@ impl BoundaryType {
         }
     }
 
-    fn add_force_onto_boundary(&mut self, force: ForceOntoBoundary) {
+    fn commit_extra_force_and_torque(&mut self) {
         match self {
             Self::StaticBoundary { .. } => {}
             Self::DynamicBoundary { state, .. } => {
-                state.add_force(force);
+                state.commit_extra_force_and_torque();
             }
         }
     }
@@ -2223,7 +2286,7 @@ mod tests {
                 boundary_neighbor_list_viscosity: NeighborList::default(),
                 bounding_box: LocalAABB {
                     center: Point3::origin(),
-                    half_extents: Vector3::zero(),
+                    half_extents: Vector3::zeros(),
                 },
             }],
             broad_phase: Default::default(),
@@ -2231,7 +2294,6 @@ mod tests {
             kernel_support_radius: 0.2,
             contact_problem: ContactProblem::default(),
             contact_iterate: ContactIterate::default(),
-            body_scratch: BodyScratch::default(),
         };
 
         let within_range = 0.5;
@@ -2258,8 +2320,8 @@ mod tests {
         for id in 0..positions.len() {
             for &nb in boundary.get_neighbors(id, RequestMode::Normal) {
                 assert!(nb < n_normal, "Normal index {nb} >= {n_normal}");
-                let _ = boundary.volume(nb);
-                let _ = boundary.position(nb);
+                let _ = boundary.neighbor_volume(nb);
+                let _ = boundary.neighbor_position(nb);
             }
             for &nb in boundary.get_neighbors(id, RequestMode::ViscosityAcceleration) {
                 assert!(
@@ -2267,8 +2329,8 @@ mod tests {
                     "Viscosity index {nb} not in [{n_normal}, {})",
                     n_normal + n_visc
                 );
-                let _ = boundary.volume(nb);
-                let _ = boundary.position(nb);
+                let _ = boundary.neighbor_volume(nb);
+                let _ = boundary.neighbor_position(nb);
             }
         }
     }
@@ -2357,7 +2419,6 @@ mod tests {
             kernel_support_radius: 0.0,
             contact_problem: ContactProblem::default(),
             contact_iterate: ContactIterate::default(),
-            body_scratch: BodyScratch::default(),
         };
 
         let within_range = 0.5;
@@ -2396,8 +2457,8 @@ mod tests {
         let mut velocities = Vec::with_capacity(n_visc);
         for local_id in 0..n_visc {
             let global_id = n_normal + local_id;
-            let pos = *boundary.position(global_id);
-            let vel = *boundary.velocity(global_id);
+            let pos = *boundary.neighbor_position(global_id);
+            let vel = *boundary.neighbor_velocity(global_id);
             let expected = expected_velocity_at(&pos);
 
             assert!(

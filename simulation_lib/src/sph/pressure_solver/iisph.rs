@@ -1,4 +1,5 @@
 //! Implicit imcompressible SPH (IISPH) pressure solver
+use crate::iteration::FeatureIter;
 use crate::iteration::zip_enumerate_mut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
@@ -11,6 +12,8 @@ use crate::sph::setup::input::Parameters;
 use crate::utilities::vector;
 
 use nalgebra::Vector3;
+#[cfg(feature = "parallel")]
+use rayon::iter::ParallelIterator;
 
 #[allow(dead_code)]
 pub enum TerminationCondition {
@@ -55,7 +58,7 @@ impl PressureSolver for IISPH {
     fn solve_and_add_acceleration<K: KernelFn>(
         &mut self,
         fluid: &mut Fluid,
-        boundary: &mut impl BoundaryHandling,
+        boundaries: &mut impl BoundaryHandling,
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
@@ -69,13 +72,13 @@ impl PressureSolver for IISPH {
             // set predicted velocity by applying non-pressure acceleration
             set_pred_vel_by_applying_acc(fluid, params, false);
             // set source term
-            Self::set_source_term_vp::<K>(self, fluid, boundary, params, false);
+            Self::set_source_term_vp::<K>(self, fluid, boundaries, params, false);
             // self.set_source_term_vde();
             // println!("s_f: {}", self.particles[200].s_f);
             // solve pressure equation system
             self.resolve_pressure_globally::<K>(
                 fluid,
-                boundary,
+                boundaries,
                 params,
                 false,
                 // TerminationCondition::AfterIteration(params.solver_iterations),
@@ -84,7 +87,20 @@ impl PressureSolver for IISPH {
             );
         }
         // add pressure acceleration (compute from pressure)
-        add_pressure_acceleration::<K>(None, fluid, boundary, params, false, false, true);
+        let forces_onto_boundary = add_pressure_acceleration::<K>(
+            &fluid.position,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
+            boundaries,
+            params,
+            false,
+            &mut fluid.acceleration,
+        );
+        for force in forces_onto_boundary {
+            boundaries.add_force(&force);
+        }
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
@@ -141,13 +157,13 @@ impl IISPH {
                 for b in boundary.iter() {
                     for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                         let r_vec = vector(
-                            b.position(b_neighbor),
+                            b.neighbor_position(b_neighbor),
                             &pos_now[id],
                         );
                         accu -= params.time_increment
-                            * b.volume(b_neighbor)
+                            * b.neighbor_volume(b_neighbor)
                             * (vel_pred[id]
-                                - *b.velocity(b_neighbor))
+                                - *b.neighbor_velocity(b_neighbor))
                             .dot(&K::kernel_gradient(
                                 &r_vec,
                                 params.kernel_support_radius,
@@ -166,7 +182,7 @@ impl IISPH {
     pub fn set_source_term_vp<K: KernelFn>(
         &mut self,
         fluid: &Fluid,
-        boundary: &impl BoundaryHandling,
+        boundaries: &impl BoundaryHandling,
         params: &SystemParameters,
         with_pred_positions: bool,
     ) {
@@ -180,7 +196,7 @@ impl IISPH {
                 volume = fluid.volume,
                 rest_volume = fluid.rest_volume,
                 f_neighbors = fluid.neighbor_list,
-                boundary = boundary
+                boundary = boundaries
             ],
             |id, id_s_f| {
                 let mut accu = 1. - rest_volume[id] / volume[id];
@@ -220,13 +236,13 @@ impl IISPH {
                         };
 
                         let r_vec = vector(
-                            b.position(b_neighbor),
+                            b.neighbor_position(b_neighbor),
                             &particle_pos,
                         );
                         accu -= params.time_increment
-                            * b.volume(b_neighbor)
+                            * b.neighbor_volume(b_neighbor)
                             * (vel_pred[id]
-                                - *b.velocity(b_neighbor))
+                                - *b.neighbor_velocity(b_neighbor))
                             .dot(&K::kernel_gradient(
                                 &r_vec,
                                 params.kernel_support_radius,
@@ -308,10 +324,10 @@ impl IISPH {
                         };
 
                         let r_vec = vector(
-                            b.position(b_neighbor),
+                            b.neighbor_position(b_neighbor),
                             &particle_pos,
                         );
-                        sum_boundary += b.volume(b_neighbor)
+                        sum_boundary += b.neighbor_volume(b_neighbor)
                             * K::kernel_gradient(
                                 &r_vec,
                                 params.kernel_support_radius,
@@ -412,14 +428,21 @@ impl IISPH {
             predicted_density_error,
         ) {
             // compute intermediate pressure acceleration
+            let position_base = if with_pred_positions {
+                &mut fluid.solver_position_slots[0]
+            } else {
+                &mut fluid.position
+            };
             add_pressure_acceleration::<K>(
-                Some(&mut self.pressure_acc_f),
-                fluid,
+                position_base,
+                &fluid.mass,
+                &fluid.volume,
+                &fluid.pressure,
+                &fluid.neighbor_list,
                 boundary,
                 params,
-                with_pred_positions,
                 true,
-                false,
+                &mut self.pressure_acc_f,
             );
 
             // perform self iteration for all fluid particles
@@ -474,11 +497,11 @@ impl IISPH {
                             };
 
                             let r_vec = vector(
-                                b.position(b_neighbor),
+                                b.neighbor_position(b_neighbor),
                                 &particle_pos,
                             );
                             a_dot_p_f += params.time_increment.powi(2)
-                                * b.volume(b_neighbor)
+                                * b.neighbor_volume(b_neighbor)
                                 * pressure_acc_f[id]
                                     .dot(&K::kernel_gradient(
                                         &r_vec,
@@ -512,10 +535,7 @@ impl IISPH {
                 }
             );
             // accumulate average_predicted_density_error
-            #[cfg(not(feature = "parallel"))]
-            let total_error: f64 = pred_density_errors.iter().sum();
-            #[cfg(feature = "parallel")]
-            let total_error: f64 = pred_density_errors.par_iter().sum();
+            let total_error: f64 = pred_density_errors.feature_iter().sum();
             let count = pred_density_errors.len();
             predicted_density_error = if count > 0 {
                 total_error / count as f64
@@ -552,6 +572,7 @@ impl IISPH {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::iteration::FeatureIterMut;
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
     use crate::sph::GravityMode;
     use crate::sph::boundary_handling::{BoundaryConstructionError, VolumeMapBoundary};
@@ -560,6 +581,8 @@ mod tests {
     use nalgebra::Point3;
     use parry3d_f64::math::Vec3;
     use parry3d_f64::shape::TriMesh;
+    #[cfg(feature = "parallel")]
+    use rayon::iter::IndexedParallelIterator;
 
     // ─── Fixtures ─────────────────────────────────────────────────────
 
@@ -662,7 +685,7 @@ mod tests {
     /// `set_source_term_vp`) needs this -- those methods index into these pools
     /// unconditionally, even when `with_pred_positions == false`.
     fn with_solver_slots(mut fluid: Fluid) -> Fluid {
-        fluid.resize_slots(0, 0, 1, 1);
+        fluid.resize_slots(0, 0, 1, 1, 0);
         fluid
     }
 
@@ -876,23 +899,6 @@ mod tests {
             vol: f64,
         }
         impl Boundary for Entry {
-            fn get_neighbors(&self, _id: usize, _mode: RequestMode) -> &[usize] {
-                &[0]
-            }
-            fn position(&self, _id: usize) -> &Point3<f64> {
-                &self.pos
-            }
-            fn velocity(&self, _id: usize) -> &Vector3<f64> {
-                static ZERO: Vector3<f64> = Vector3::new(0.0, 0.0, 0.0);
-                &ZERO
-            }
-            fn volume(&self, _id: usize) -> f64 {
-                self.vol
-            }
-            fn contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
-                unimplemented!()
-            }
-            fn add_acceleration(&mut self, _a: Vector3<f64>) {}
             fn center_of_mass(&self) -> Option<Point3<f64>> {
                 None
             }
@@ -903,6 +909,43 @@ mod tests {
                 unimplemented!()
             }
             fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
+                unimplemented!()
+            }
+            fn calculate_predicted_velocities(&mut self, _time_increment: f64) {
+                unimplemented!()
+            }
+            fn predicted_velocity(&self) -> Vector3<f64> {
+                unimplemented!()
+            }
+            fn predicted_angular_velocity(&self) -> Vector3<f64> {
+                unimplemented!()
+            }
+            fn add_force(&mut self, _force: &crate::sph::boundary_handling::ForceOntoBoundary) {
+                unimplemented!()
+            }
+            fn reset_extra_force(&mut self) {
+                unimplemented!()
+            }
+            fn add_extra_force(
+                &mut self,
+                _force: &crate::sph::boundary_handling::ForceOntoBoundary,
+            ) {
+                unimplemented!()
+            }
+            fn get_neighbors(&self, _id: usize, _mode: RequestMode) -> &[usize] {
+                &[0]
+            }
+            fn neighbor_position(&self, _id: usize) -> &Point3<f64> {
+                &self.pos
+            }
+            fn neighbor_velocity(&self, _id: usize) -> &Vector3<f64> {
+                static ZERO: Vector3<f64> = Vector3::new(0.0, 0.0, 0.0);
+                &ZERO
+            }
+            fn neighbor_volume(&self, _id: usize) -> f64 {
+                self.vol
+            }
+            fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
                 unimplemented!()
             }
         }
@@ -950,10 +993,38 @@ mod tests {
             fn iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
                 self.0.iter_mut().map(|b| b as &mut dyn Boundary)
             }
-            fn add_force_onto_boundary(
+            #[cfg(feature = "parallel")]
+            fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+                self.0.feature_iter().map(|b| b as &dyn Boundary)
+            }
+            #[cfg(not(feature = "parallel"))]
+            fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+                self.0.feature_iter().map(|b| b as &dyn Boundary)
+            }
+            #[cfg(feature = "parallel")]
+            fn feature_iter_mut(
                 &mut self,
-                _f: crate::sph::boundary_handling::ForceOntoBoundary,
+            ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+                self.0.feature_iter_mut().map(|b| b as &mut dyn Boundary)
+            }
+            #[cfg(not(feature = "parallel"))]
+            fn feature_iter_mut(
+                &mut self,
+            ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+                self.0.feature_iter_mut().map(|b| b as &mut dyn Boundary)
+            }
+            fn add_force(&mut self, _force: &crate::sph::boundary_handling::ForceOntoBoundary) {}
+            fn reset_extra_forces(&mut self) {
+                unimplemented!()
+            }
+            fn add_extra_force(
+                &mut self,
+                _force: &crate::sph::boundary_handling::ForceOntoBoundary,
             ) {
+                unimplemented!()
+            }
+            fn commit_extra_force_and_torque(&mut self) {
+                unimplemented!()
             }
             fn step_forward_in_time(&mut self, _dt: f64) {}
             fn get_fluid_depth(&self, _v: f64) -> f64 {

@@ -50,7 +50,7 @@ impl PressureSolver for IISPHwOST {
     fn solve_and_add_acceleration<K: KernelFn>(
         &mut self,
         fluid: &mut Fluid,
-        boundary: &mut impl BoundaryHandling,
+        boundaries: &mut impl BoundaryHandling,
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
@@ -61,12 +61,13 @@ impl PressureSolver for IISPHwOST {
             // set predicted velocity by applying non-pressure acceleration
             set_pred_vel_by_applying_acc(fluid, params, false);
             // set source term
-            self.inner.set_source_term_vde::<K>(fluid, boundary, params);
+            self.inner
+                .set_source_term_vde::<K>(fluid, boundaries, params);
             // self.set_source_term_vp(false);
             // solve pressure equation system
             self.inner.resolve_pressure_globally::<K>(
                 fluid,
-                boundary,
+                boundaries,
                 params,
                 false,
                 TerminationCondition::AfterIteration(3),
@@ -74,7 +75,20 @@ impl PressureSolver for IISPHwOST {
                 true,
             );
             // set acceleration to pressure acceleration with pressure from EQS1
-            add_pressure_acceleration::<K>(None, fluid, boundary, params, false, true, true);
+            let forces_onto_boundary = add_pressure_acceleration::<K>(
+                &fluid.position,
+                &fluid.mass,
+                &fluid.volume,
+                &fluid.pressure,
+                &fluid.neighbor_list,
+                boundaries,
+                params,
+                true,
+                &mut fluid.acceleration,
+            );
+            for force in forces_onto_boundary {
+                boundaries.add_force(&force);
+            }
         }
         // println!("pressure acc eq1: {}", self.particles[200].acc());
         // set predicted velocity and positions
@@ -97,18 +111,31 @@ impl PressureSolver for IISPHwOST {
         {
             // set source term
             self.inner
-                .set_source_term_vp::<K>(fluid, boundary, params, false);
+                .set_source_term_vp::<K>(fluid, boundaries, params, false);
             // solve pressure equation system
             self.inner.resolve_pressure_globally::<K>(
                 fluid,
-                boundary,
+                boundaries,
                 params,
                 false,
                 TerminationCondition::TargetDensityError(self.inner.target_density_error),
                 true,
             );
             // set acceleration to pressure acceleration with pressure from EQS2
-            add_pressure_acceleration::<K>(None, fluid, boundary, params, false, true, true);
+            let forces_onto_boundary = add_pressure_acceleration::<K>(
+                &fluid.position,
+                &fluid.mass,
+                &fluid.volume,
+                &fluid.pressure,
+                &fluid.neighbor_list,
+                boundaries,
+                params,
+                true,
+                &mut fluid.acceleration,
+            );
+            for force in forces_onto_boundary {
+                boundaries.add_force(&force);
+            }
         }
         // write new positions and resampled velocities to predicted velocity and position field of each particle
         {
@@ -120,7 +147,7 @@ impl PressureSolver for IISPHwOST {
                     acceleration = fluid.acceleration,
                     volume = fluid.volume,
                     f_neighbors = fluid.neighbor_list,
-                    boundary = boundary,
+                    boundary = boundaries,
                 ],
                 |id, id_position_pred, id_pressure_acc_f| {
                     // calculate new position and store it intermediately
@@ -144,12 +171,12 @@ impl PressureSolver for IISPHwOST {
                     for b in boundary.iter() {
                         for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                             let r_vec = vector(
-                                b.position(b_neighbor),
+                                b.neighbor_position(b_neighbor),
                                 &pos_now[id],
                             );
-                            jac_vel -= b.volume(b_neighbor)
+                            jac_vel -= b.neighbor_volume(b_neighbor)
                                 * (vel_pred[id]
-                                    - b.velocity(b_neighbor))
+                                    - b.neighbor_velocity(b_neighbor))
                                 .outer(&K::kernel_gradient(
                                     &r_vec,
                                     params.kernel_support_radius,
@@ -205,6 +232,7 @@ impl PressureSolver for IISPHwOST {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::iteration::{FeatureIter, FeatureIterMut};
     use crate::neighbor_search::NeighborSearch;
     use crate::sph::GravityMode;
     use crate::sph::boundary_handling::{
@@ -215,6 +243,8 @@ mod tests {
     use nalgebra::{Point3, Vector3};
     use parry3d_f64::math::Vec3;
     use parry3d_f64::shape::TriMesh;
+    #[cfg(feature = "parallel")]
+    use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
     // ─── Fixtures / helpers ─────────────────────────────────────────────
 
@@ -331,7 +361,7 @@ mod tests {
     /// `fluid.solver_position_slots[0]`/`solver_velocity_slots[0]`
     /// unconditionally, even when `with_pred_positions == false`.
     fn with_solver_slots(mut fluid: Fluid) -> Fluid {
-        fluid.resize_slots(1, 1, 1, 1); // integrator: 1/1, solver: 1/1
+        fluid.resize_slots(1, 1, 1, 1, 0); // integrator: 1/1, solver: 1/1
         fluid
     }
 
@@ -350,32 +380,9 @@ mod tests {
         neighbors_normal: Vec<Vec<usize>>,
         neighbors_viscosity: Vec<Vec<usize>>,
         center_of_mass: Option<Point3<f64>>,
-        accumulated_acceleration: Vector3<f64>,
     }
 
     impl Boundary for MockBoundaryEntry {
-        fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize] {
-            let list = match mode {
-                RequestMode::Normal => &self.neighbors_normal,
-                RequestMode::ViscosityAcceleration => &self.neighbors_viscosity,
-            };
-            list.get(id).map(|v| v.as_slice()).unwrap_or(&[])
-        }
-        fn position(&self, id: usize) -> &Point3<f64> {
-            &self.samples[id].position
-        }
-        fn velocity(&self, id: usize) -> &Vector3<f64> {
-            &self.samples[id].velocity
-        }
-        fn volume(&self, id: usize) -> f64 {
-            self.samples[id].volume
-        }
-        fn contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
-            todo!()
-        }
-        fn add_acceleration(&mut self, acceleration: Vector3<f64>) {
-            self.accumulated_acceleration += acceleration;
-        }
         fn center_of_mass(&self) -> Option<Point3<f64>> {
             self.center_of_mass
         }
@@ -387,6 +394,37 @@ mod tests {
         }
         fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
             unimplemented!()
+        }
+        fn calculate_predicted_velocities(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
+        fn predicted_velocity(&self) -> Vector3<f64> {
+            unimplemented!()
+        }
+        fn predicted_angular_velocity(&self) -> Vector3<f64> {
+            unimplemented!()
+        }
+        fn add_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn reset_extra_force(&mut self) {}
+        fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize] {
+            let list = match mode {
+                RequestMode::Normal => &self.neighbors_normal,
+                RequestMode::ViscosityAcceleration => &self.neighbors_viscosity,
+            };
+            list.get(id).map(|v| v.as_slice()).unwrap_or(&[])
+        }
+        fn neighbor_position(&self, id: usize) -> &Point3<f64> {
+            &self.samples[id].position
+        }
+        fn neighbor_velocity(&self, id: usize) -> &Vector3<f64> {
+            &self.samples[id].velocity
+        }
+        fn neighbor_volume(&self, id: usize) -> f64 {
+            self.samples[id].volume
+        }
+        fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
+            todo!()
         }
     }
 
@@ -446,14 +484,47 @@ mod tests {
         fn iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
             self.entries.iter_mut().map(|b| b as &mut dyn Boundary)
         }
-        fn add_force_onto_boundary(&mut self, force: ForceOntoBoundary) {
+        #[cfg(feature = "parallel")]
+        fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+            self.entries.feature_iter().map(|b| b as &dyn Boundary)
+        }
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
+            self.entries.feature_iter().map(|b| b as &dyn Boundary)
+        }
+        #[cfg(feature = "parallel")]
+        fn feature_iter_mut(
+            &mut self,
+        ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+            self.entries
+                .feature_iter_mut()
+                .map(|b| b as &mut dyn Boundary)
+        }
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
+            self.entries
+                .feature_iter_mut()
+                .map(|b| b as &mut dyn Boundary)
+        }
+        fn add_force(&mut self, force: &ForceOntoBoundary) {
             self.recorded_forces.push(RecordedForce {
                 _id: force.id,
                 _force: force.force,
                 _force_location: force.force_location,
             });
         }
-        fn step_forward_in_time(&mut self, _dt: f64) {}
+        fn reset_extra_forces(&mut self) {
+            unimplemented!()
+        }
+        fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {
+            unimplemented!()
+        }
+        fn commit_extra_force_and_torque(&mut self) {
+            unimplemented!()
+        }
+        fn step_forward_in_time(&mut self, _dt: f64) {
+            unimplemented!()
+        }
         fn get_fluid_depth(&self, _v: f64) -> f64 {
             0.0
         }
@@ -466,7 +537,9 @@ mod tests {
         fn get_checkpoint(&self) -> BoundaryCheckpoint {
             BoundaryCheckpoint::default()
         }
-        fn restore_from_checkpoint(&mut self, _s: &BoundaryCheckpoint) {}
+        fn restore_from_checkpoint(&mut self, _s: &BoundaryCheckpoint) {
+            unimplemented!()
+        }
     }
 
     // ─── new / measurement_info ─────────────────────────────────────────

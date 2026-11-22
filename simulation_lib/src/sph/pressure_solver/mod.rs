@@ -13,6 +13,7 @@ pub use sesph_with_splitting::SESPHwSplitting;
 
 use crate::iteration::{flat_collect_mut, zip_enumerate_mut};
 use crate::lcp_solver::LcpSolverVariant;
+use crate::neighbor_search::NeighborList;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::ForceOntoBoundary;
@@ -39,6 +40,8 @@ pub trait PressureSolver: Send + Sync + Clone {
     const POSITION_SLOTS: usize = 0;
     /// Number of `Fluid::solver_velocity_slots` this solver requires.
     const VELOCITY_SLOTS: usize = 0;
+    /// Number of `Fluid::solver_velocity_slots` this solver requires.
+    const ACCELERATION_SLOTS: usize = 0;
 
     /// Whether this solver stages its final result into `Fluid`'s generic
     /// `solver_position_slots`/`solver_velocity_slots` for a paired
@@ -118,85 +121,66 @@ fn set_pred_vel_by_applying_acc(fluid: &mut Fluid, params: &SystemParameters, to
 ///
 /// and add it to respective samples.
 ///
-/// If `custom_target` is `None`, `fluid.acceleration` is used as the target.
-/// If `mirror_forces_onto_boundary` is `true`, the reaction force onto each
-/// *dynamic* boundary neighbor is registered via
-/// `BoundaryHandling::add_force_onto_boundary`. This is independent of
-/// `custom_target` -- e.g. an iterative solver probing an intermediate
-/// pressure field via `custom_target` still passes `false` here today, but
-/// nothing prevents a future caller from combining the two differently.
+/// The function return the mirrored force that act on the boundary.
 #[allow(clippy::too_many_arguments)]
 fn add_pressure_acceleration<K: KernelFn>(
-    custom_target: Option<&mut Vec<Vector3<f64>>>,
-    fluid: &mut Fluid,
-    boundary: &mut impl BoundaryHandling,
+    fluid_positon: &[Point3<f64>],
+    fluid_mass: &[f64],
+    fluid_volume: &[f64],
+    fluid_pressure: &[f64],
+    fluid_neighbors: &NeighborList,
+    boundary: &impl BoundaryHandling,
     params: &SystemParameters,
-    with_pred_positions: bool,
-    overwrite: bool,
-    mirror_forces_onto_boundary: bool,
-) {
-    let target = if let Some(target) = custom_target {
-        target
-    } else {
-        &mut fluid.acceleration
-    };
-    let pos_source: &[Point3<f64>] = if with_pred_positions {
-        &fluid.solver_position_slots[0]
-    } else {
-        &fluid.position
-    };
+    overwrite_target: bool,
+    acceleration_target: &mut Vec<Vector3<f64>>,
+) -> Vec<ForceOntoBoundary> {
     // compute pressure acceleration
-    let forces_onto_boundary: Vec<ForceOntoBoundary> = flat_collect_mut!(
-        mut [target],
+    flat_collect_mut!(
+        mut [acceleration_target],
         ref [
-            pos = pos_source,
-            mass = fluid.mass,
-            volume = fluid.volume,
-            pressure = fluid.pressure,
-            f_neighbors = fluid.neighbor_list,
+            f_positons = fluid_positon,
+            f_mass = fluid_mass,
+            f_volume = fluid_volume,
+            f_pressure = fluid_pressure,
+            f_neighbors = fluid_neighbors,
             boundary = boundary,
         ],
         |id, target_acceleration, forces_onto_b| {
             let mut accu = Vector3::zeros();
 
             for &f_neighbor in f_neighbors.get_neighbors(id) {
-                let r_vec = vector(&pos[f_neighbor], &pos[id]);
-                accu -= volume[id] / mass[id]
-                    * volume[f_neighbor]
-                    * (pressure[id] + pressure[f_neighbor])
+                let r_vec = vector(&f_positons[f_neighbor], &f_positons[id]);
+                accu -= f_volume[id] / f_mass[id]
+                    * f_volume[f_neighbor]
+                    * (f_pressure[id] + f_pressure[f_neighbor])
                     * K::kernel_gradient(&r_vec, params.kernel_support_radius);
             }
 
             for (i, b) in boundary.iter().enumerate() {
-                for (&b_neighbor, &b_neighbor_contr_grad) in b.get_neighbors(id, RequestMode::Normal).iter().zip(b.contribution_gradients(id)) {
+                for (&b_neighbor, &b_neighbor_contr_grad) in b.get_neighbors(id, RequestMode::Normal).iter().zip(b.neighbor_contribution_gradients(id)) {
                     let weighting = params.boundary_pressure_acceleration_weighting;
                     let force = weighting
                         * 2.
-                        * volume[id] * pressure[id] * b_neighbor_contr_grad;
+                        * f_volume[id] * f_pressure[id] * b_neighbor_contr_grad;
 
-                    if mirror_forces_onto_boundary && b.is_dynamic() {
+                    if b.is_dynamic() {
                         forces_onto_b.push(ForceOntoBoundary {
                             id: i,
                             force,
-                            force_location: *b.position(b_neighbor),
+                            force_location: *b.neighbor_position(b_neighbor),
                         });
                     }
-                    accu -= force / mass[id];
+                    accu -= force / f_mass[id];
                 }
             }
 
-            if overwrite {
+            if overwrite_target {
                 *target_acceleration = accu;
             } else {
                 *target_acceleration += accu;
             }
         }
-    );
-    if mirror_forces_onto_boundary {
-        for force in forces_onto_boundary {
-            boundary.add_force_onto_boundary(force);
-        }
-    }
+    )
 }
 
 /// Locally calculate pressure acceleration according to
@@ -204,87 +188,68 @@ fn add_pressure_acceleration<K: KernelFn>(
 ///
 /// and add it to respective fluid samples.
 ///
-/// If `custom_target` is `None`, `fluid.acceleration` is used as the target.
-/// If `mirror_forces_onto_boundary` is `true`, the reaction force onto each
-/// *dynamic* boundary neighbor is registered via
-/// `BoundaryHandling::add_force_onto_boundary`. This is independent of
-/// `custom_target` -- e.g. an iterative solver probing an intermediate
-/// pressure field via `custom_target` still passes `false` here today, but
-/// nothing prevents a future caller from combining the two differently.
+/// The function returns the mirrored forces that act on the boundary.
 #[allow(clippy::too_many_arguments)]
 fn add_pressure_acceleration2<K: KernelFn>(
-    custom_target: Option<&mut Vec<Vector3<f64>>>,
-    fluid: &mut Fluid,
+    fluid_position: &[Point3<f64>],
+    fluid_mass: &[f64],
+    fluid_rest_volume: &[f64],
+    fluid_pressure: &[f64],
+    fluid_neighbors: &NeighborList,
     boundary: &mut impl BoundaryHandling,
     params: &SystemParameters,
-    with_pred_positions: bool,
-    overwrite: bool,
-    mirror_forces_onto_boundary: bool,
-) {
-    let target = if let Some(target) = custom_target {
-        target
-    } else {
-        &mut fluid.acceleration
-    };
-    let pos_source: &[Point3<f64>] = if with_pred_positions {
-        &fluid.solver_position_slots[0]
-    } else {
-        &fluid.position
-    };
+    overwrite_target: bool,
+    acceleration_target: &mut Vec<Vector3<f64>>,
+) -> Vec<ForceOntoBoundary> {
     // compute pressure acceleration
-    let forces_onto_boundary: Vec<ForceOntoBoundary> = flat_collect_mut!(
-        mut [target],
+    flat_collect_mut!(
+        mut [acceleration_target],
         ref [
-            pos = pos_source,
-            mass = fluid.mass,
-            rest_volume = fluid.rest_volume,
-            // volume = fluid.volume,
-            pressure = fluid.pressure,
-            f_neighbors = fluid.neighbor_list,
+            f_position = fluid_position,
+            f_mass = fluid_mass,
+            f_rest_volume = fluid_rest_volume,
+            f_pressure = fluid_pressure,
+            f_neighbors = fluid_neighbors,
             boundary = boundary,
         ],
-        |id, target_acceleration, forces_onto_b| {
+        |id, id_acceleration, forces_onto_b| {
             let mut accu = Vector3::zeros();
 
             for &f_neighbor in f_neighbors.get_neighbors(id) {
-                let r_vec = vector(&pos[f_neighbor], &pos[id]);
-                accu -= rest_volume[id] * rest_volume[f_neighbor] / mass[id]
-                    * (pressure[id] + pressure[f_neighbor])
+                let r_vec = vector(&f_position[f_neighbor], &f_position[id]);
+                accu -= f_rest_volume[id] * f_rest_volume[f_neighbor] / f_mass[id]
+                    * (f_pressure[id] + f_pressure[f_neighbor])
                     * K::kernel_gradient(&r_vec, params.kernel_support_radius);
             }
 
-            for (i, b) in boundary.iter().enumerate() {
-                for (&b_neighbor, &b_neighbor_contr_grad) in b.get_neighbors(id, RequestMode::Normal).iter().zip(b.contribution_gradients(id)) {
-                    let force = rest_volume[id] * pressure[id] * b_neighbor_contr_grad;
+            for (b_id, boundary) in boundary.iter().enumerate() {
+                for &b_neighbor_contr_grad in boundary.neighbor_contribution_gradients(id) {
+                    let force = f_rest_volume[id] * f_pressure[id] * b_neighbor_contr_grad;
 
-                    if mirror_forces_onto_boundary && b.is_dynamic() {
+                    if boundary.is_dynamic() {
                         forces_onto_b.push(ForceOntoBoundary {
-                            id: i,
+                            id: b_id,
                             force,
-                            force_location: *b.position(b_neighbor),
+                            force_location: f_position[id],
                         });
                     }
-                    accu -= force / mass[id];
+                    accu -= force / f_mass[id];
                 }
             }
 
-            if overwrite {
-                *target_acceleration = accu;
+            if overwrite_target {
+                *id_acceleration = accu;
             } else {
-                *target_acceleration += accu;
+                *id_acceleration += accu;
             }
         }
-    );
-    if mirror_forces_onto_boundary {
-        for force in forces_onto_boundary {
-            boundary.add_force_onto_boundary(force);
-        }
-    }
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::iteration::{FeatureIter, FeatureIterMut};
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
     use crate::render_info::BoundaryVisualization;
     use crate::sph::GravityMode;
@@ -298,6 +263,8 @@ mod tests {
     use nalgebra::Point3;
     use parry3d_f64::math::Vec3;
     use parry3d_f64::shape::TriMesh;
+    #[cfg(feature = "parallel")]
+    use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
     // ─── Fixtures / helpers ─────────────────────────────────────────────
 
@@ -387,7 +354,7 @@ mod tests {
     /// Mirrors what `System::new_boxed` does via `PressureSolver::POSITION_SLOTS`/
     /// `VELOCITY_SLOTS` before any solver method runs on a `Fluid`.
     fn with_solver_slots(mut fluid: Fluid) -> Fluid {
-        fluid.resize_slots(0, 0, 1, 1);
+        fluid.resize_slots(0, 0, 1, 1, 0);
         fluid
     }
 
@@ -416,10 +383,33 @@ mod tests {
         neighbors_normal: Vec<Vec<usize>>,
         neighbors_viscosity: Vec<Vec<usize>>,
         center_of_mass: Option<Point3<f64>>,
-        accumulated_acceleration: Vector3<f64>,
     }
 
     impl Boundary for MockBoundaryEntry {
+        fn center_of_mass(&self) -> Option<Point3<f64>> {
+            self.center_of_mass
+        }
+        fn mass(&self) -> Option<f64> {
+            unimplemented!()
+        }
+        fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
+            unimplemented!()
+        }
+        fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
+            unimplemented!()
+        }
+        fn calculate_predicted_velocities(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
+        fn predicted_velocity(&self) -> Vector3<f64> {
+            unimplemented!()
+        }
+        fn predicted_angular_velocity(&self) -> Vector3<f64> {
+            unimplemented!()
+        }
+        fn add_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn reset_extra_force(&mut self) {}
+        fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {}
         fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize] {
             let list = match mode {
                 RequestMode::Normal => &self.neighbors_normal,
@@ -427,41 +417,17 @@ mod tests {
             };
             list.get(id).map(|v| v.as_slice()).unwrap_or(&[])
         }
-
-        fn position(&self, id: usize) -> &Point3<f64> {
+        fn neighbor_position(&self, id: usize) -> &Point3<f64> {
             &self.samples[id].position
         }
-
-        fn velocity(&self, id: usize) -> &Vector3<f64> {
+        fn neighbor_velocity(&self, id: usize) -> &Vector3<f64> {
             &self.samples[id].velocity
         }
-
-        fn volume(&self, id: usize) -> f64 {
+        fn neighbor_volume(&self, id: usize) -> f64 {
             self.samples[id].volume
         }
-
-        fn contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
+        fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
             todo!()
-        }
-
-        fn add_acceleration(&mut self, acceleration: Vector3<f64>) {
-            self.accumulated_acceleration += acceleration;
-        }
-
-        fn center_of_mass(&self) -> Option<Point3<f64>> {
-            self.center_of_mass
-        }
-
-        fn mass(&self) -> Option<f64> {
-            unimplemented!()
-        }
-
-        fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
-            unimplemented!()
-        }
-
-        fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
-            unimplemented!()
         }
     }
 
@@ -482,11 +448,9 @@ mod tests {
         fn new() -> Self {
             Self::default()
         }
-
         fn is_empty(&self) -> bool {
             self.entries.is_empty()
         }
-
         fn add_static_boundary(
             &mut self,
             _mesh: &mut MeshContainer,
@@ -497,7 +461,6 @@ mod tests {
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by pressure_solver tests")
         }
-
         fn add_dynamic_boundary(
             &mut self,
             _mesh: &mut MeshContainer,
@@ -508,7 +471,6 @@ mod tests {
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by pressure_solver tests")
         }
-
         fn initialize<K: KernelFn>(
             &mut self,
             _neighbor_search: &mut impl NeighborSearch,
@@ -516,7 +478,6 @@ mod tests {
             _boundary_rest_volume_weighting: f64,
         ) {
         }
-
         fn rebuild_neighbor_list<K: KernelFn>(
             &mut self,
             _neighbor_search: &mut impl NeighborSearch,
@@ -526,38 +487,65 @@ mod tests {
         ) {
             unimplemented!("test fixtures set up neighbors directly, not via search")
         }
-
         fn iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
             self.entries.iter().map(|b| b as &dyn Boundary)
         }
-
         fn iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
             self.entries.iter_mut().map(|b| b as &mut dyn Boundary)
         }
-
-        fn add_force_onto_boundary(&mut self, force: ForceOntoBoundary) {
+        #[cfg(feature = "parallel")]
+        fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+            self.entries.feature_iter().map(|b| b as &dyn Boundary)
+        }
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
+            self.entries.feature_iter().map(|b| b as &dyn Boundary)
+        }
+        #[cfg(feature = "parallel")]
+        fn feature_iter_mut(
+            &mut self,
+        ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+            self.entries
+                .feature_iter_mut()
+                .map(|b| b as &mut dyn Boundary)
+        }
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
+            self.entries
+                .feature_iter_mut()
+                .map(|b| b as &mut dyn Boundary)
+        }
+        fn add_force(&mut self, force: &ForceOntoBoundary) {
             self.recorded_forces.push(RecordedForce {
                 id: force.id,
                 force: force.force,
                 force_location: force.force_location,
             });
         }
-
-        fn step_forward_in_time(&mut self, _dt: f64) {}
-
+        fn reset_extra_forces(&mut self) {
+            unimplemented!()
+        }
+        fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {
+            unimplemented!()
+        }
+        fn commit_extra_force_and_torque(&mut self) {
+            unimplemented!()
+        }
+        fn step_forward_in_time(&mut self, _dt: f64) {
+            unimplemented!()
+        }
         fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
             0.0
         }
-
         fn get_visualization(&self, _selector: &BoundaryVisualization) -> BoundaryVisualization {
             unimplemented!("not exercised by pressure_solver tests")
         }
-
         fn get_checkpoint(&self) -> BoundaryCheckpoint {
             BoundaryCheckpoint::default()
         }
-
-        fn restore_from_checkpoint(&mut self, _state: &BoundaryCheckpoint) {}
+        fn restore_from_checkpoint(&mut self, _state: &BoundaryCheckpoint) {
+            unimplemented!()
+        }
     }
 
     // ─── set_pred_vel_by_applying_acc ────────────────────────────────────
@@ -661,15 +649,20 @@ mod tests {
 
         let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
-        add_pressure_acceleration::<CubicBSpline3D>(
-            None,
-            &mut fluid,
-            &mut boundary,
+        let forces_onto_boundary = add_pressure_acceleration::<CubicBSpline3D>(
+            &fluid.position,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
+            &boundary,
             &params,
-            false, // with_pred_positions
-            false, // overwrite
-            true,
+            false,
+            &mut fluid.acceleration,
         );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
 
         for id in 0..3 {
             let mut expected = preexisting_acc;
@@ -700,15 +693,20 @@ mod tests {
         fluid.acceleration[0] = Vector3::new(42.0, 42.0, 42.0); // must be discarded
 
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
-        add_pressure_acceleration::<CubicBSpline3D>(
-            None,
-            &mut fluid,
-            &mut boundary,
+        let forces_onto_boundary = add_pressure_acceleration::<CubicBSpline3D>(
+            &fluid.position,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
+            &boundary,
             &params,
-            false,
-            true, // overwrite
             true,
+            &mut fluid.acceleration,
         );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
 
         assert_eq!(fluid.acceleration[0], Vector3::zeros());
     }
@@ -745,15 +743,20 @@ mod tests {
         assert!(!neighbor_list.get_neighbors(0).is_empty());
 
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
-        add_pressure_acceleration::<CubicBSpline3D>(
-            None,
-            &mut fluid,
-            &mut boundary,
+        let forces_onto_boundary = add_pressure_acceleration::<CubicBSpline3D>(
+            &fluid.solver_position_slots[0],
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
+            &boundary,
             &params,
-            true, // with_pred_positions
             true,
-            true,
+            &mut fluid.acceleration,
         );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
 
         assert!(
             fluid.acceleration[0].norm() > 1e-6,
@@ -792,15 +795,20 @@ mod tests {
             ..Default::default()
         });
 
-        add_pressure_acceleration::<CubicBSpline3D>(
-            None,
-            &mut fluid,
-            &mut boundary,
+        let forces_onto_boundary = add_pressure_acceleration::<CubicBSpline3D>(
+            &fluid.position,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
+            &boundary,
             &params,
-            false,
             true,
-            true,
+            &mut fluid.acceleration,
         );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
 
         let r_vec = vector(&boundary_pos, &fluid.position[0]);
         let force = 2.0
@@ -845,15 +853,20 @@ mod tests {
             ..Default::default()
         });
 
-        add_pressure_acceleration::<CubicBSpline3D>(
-            None,
-            &mut fluid,
-            &mut boundary,
+        let forces_onto_boundary = add_pressure_acceleration::<CubicBSpline3D>(
+            &fluid.position,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
+            &boundary,
             &params,
-            false,
             true,
-            true,
+            &mut fluid.acceleration,
         );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
 
         // The force felt BY the fluid from this boundary pair is
         // `mass[0] * acceleration[0]` (only contribution present here); by
@@ -899,13 +912,15 @@ mod tests {
 
         let mut custom_target = vec![Vector3::zeros(); fluid.len()];
         add_pressure_acceleration::<CubicBSpline3D>(
-            Some(&mut custom_target),
-            &mut fluid,
-            &mut boundary,
+            &fluid.position,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
+            &boundary,
             &params,
-            false,
             true,
-            false,
+            &mut custom_target,
         );
 
         assert!(
@@ -952,15 +967,20 @@ mod tests {
         });
 
         let mut custom_target = vec![Vector3::zeros(); fluid.len()];
-        add_pressure_acceleration::<CubicBSpline3D>(
-            Some(&mut custom_target),
-            &mut fluid,
-            &mut boundary,
+        let forces_onto_boundary = add_pressure_acceleration::<CubicBSpline3D>(
+            &fluid.position,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
+            &boundary,
             &params,
-            false,
             true,
-            true, // mirror forces despite using a custom_target
+            &mut custom_target,
         );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
 
         assert_eq!(
             boundary.recorded_forces.len(),
@@ -1000,15 +1020,20 @@ mod tests {
             ..Default::default()
         });
 
-        add_pressure_acceleration::<CubicBSpline3D>(
-            None,
-            &mut fluid,
-            &mut boundary,
+        let forces_onto_boundary = add_pressure_acceleration::<CubicBSpline3D>(
+            &fluid.solver_position_slots[0],
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
+            &boundary,
             &params,
-            true, // with_pred_positions — irrelevant here since both are equal
             true,
-            true,
+            &mut fluid.acceleration,
         );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
 
         let r_vec = vector(&boundary_pos, &fluid.position[0]);
         let force = 2.0

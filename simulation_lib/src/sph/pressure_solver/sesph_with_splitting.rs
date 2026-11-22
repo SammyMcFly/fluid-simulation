@@ -58,7 +58,20 @@ impl PressureSolver for SESPHwSplitting {
             );
         }
         // add pressure acceleration (compute from pressure)
-        add_pressure_acceleration::<K>(None, fluid, boundary, params, false, false, true);
+        let forces_onto_boundary = add_pressure_acceleration::<K>(
+            &fluid.position,
+            &fluid.mass,
+            &fluid.volume,
+            &fluid.pressure,
+            &fluid.neighbor_list,
+            boundary,
+            params,
+            false,
+            &mut fluid.acceleration,
+        );
+        for force in forces_onto_boundary {
+            boundary.add_force(&force);
+        }
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
@@ -114,10 +127,10 @@ impl SESPHwSplitting {
                 for b in boundary.iter() {
                     for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
                         let r_vec = vector(
-                            b.position(b_neighbor),
+                            b.neighbor_position(b_neighbor),
                             &pos_now[id],
                         );
-                        accu += b.volume(b_neighbor)
+                        accu += b.neighbor_volume(b_neighbor)
                             * mass[id]/rest_volume[id]
                             * K::kernel_function(
                                 &r_vec,
@@ -142,6 +155,7 @@ impl SESPHwSplitting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::iteration::{FeatureIter, FeatureIterMut};
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
     use crate::sph::GravityMode;
     use crate::sph::boundary_handling::{
@@ -152,6 +166,8 @@ mod tests {
     use nalgebra::{Point3, Vector3};
     use parry3d_f64::math::Vec3;
     use parry3d_f64::shape::TriMesh;
+    #[cfg(feature = "parallel")]
+    use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
     // ─── Fixtures / helpers ─────────────────────────────────────────────
 
@@ -244,7 +260,7 @@ mod tests {
     /// `set_source_term_vp`) needs this -- those methods index into these pools
     /// unconditionally, even when `with_pred_positions == false`.
     fn with_solver_slots(mut fluid: Fluid) -> Fluid {
-        fluid.resize_slots(0, 0, 0, 1);
+        fluid.resize_slots(0, 0, 0, 1, 0);
         fluid
     }
 
@@ -270,32 +286,9 @@ mod tests {
         neighbors_normal: Vec<Vec<usize>>,
         neighbors_viscosity: Vec<Vec<usize>>,
         center_of_mass: Option<Point3<f64>>,
-        accumulated_acceleration: Vector3<f64>,
     }
 
     impl Boundary for MockBoundaryEntry {
-        fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize] {
-            let list = match mode {
-                RequestMode::Normal => &self.neighbors_normal,
-                RequestMode::ViscosityAcceleration => &self.neighbors_viscosity,
-            };
-            list.get(id).map(|v| v.as_slice()).unwrap_or(&[])
-        }
-        fn position(&self, id: usize) -> &Point3<f64> {
-            &self.samples[id].position
-        }
-        fn velocity(&self, id: usize) -> &Vector3<f64> {
-            &self.samples[id].velocity
-        }
-        fn volume(&self, id: usize) -> f64 {
-            self.samples[id].volume
-        }
-        fn contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
-            todo!()
-        }
-        fn add_acceleration(&mut self, acceleration: Vector3<f64>) {
-            self.accumulated_acceleration += acceleration;
-        }
         fn center_of_mass(&self) -> Option<Point3<f64>> {
             self.center_of_mass
         }
@@ -307,6 +300,37 @@ mod tests {
         }
         fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
             unimplemented!()
+        }
+        fn calculate_predicted_velocities(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
+        fn predicted_velocity(&self) -> Vector3<f64> {
+            unimplemented!()
+        }
+        fn predicted_angular_velocity(&self) -> Vector3<f64> {
+            unimplemented!()
+        }
+        fn add_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn reset_extra_force(&mut self) {}
+        fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize] {
+            let list = match mode {
+                RequestMode::Normal => &self.neighbors_normal,
+                RequestMode::ViscosityAcceleration => &self.neighbors_viscosity,
+            };
+            list.get(id).map(|v| v.as_slice()).unwrap_or(&[])
+        }
+        fn neighbor_position(&self, id: usize) -> &Point3<f64> {
+            &self.samples[id].position
+        }
+        fn neighbor_velocity(&self, id: usize) -> &Vector3<f64> {
+            &self.samples[id].velocity
+        }
+        fn neighbor_volume(&self, id: usize) -> f64 {
+            self.samples[id].volume
+        }
+        fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
+            todo!()
         }
     }
 
@@ -366,12 +390,43 @@ mod tests {
         fn iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
             self.entries.iter_mut().map(|b| b as &mut dyn Boundary)
         }
-        fn add_force_onto_boundary(&mut self, force: ForceOntoBoundary) {
+        #[cfg(feature = "parallel")]
+        fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+            self.entries.feature_iter().map(|b| b as &dyn Boundary)
+        }
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
+            self.entries.feature_iter().map(|b| b as &dyn Boundary)
+        }
+        #[cfg(feature = "parallel")]
+        fn feature_iter_mut(
+            &mut self,
+        ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+            self.entries
+                .feature_iter_mut()
+                .map(|b| b as &mut dyn Boundary)
+        }
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
+            self.entries
+                .feature_iter_mut()
+                .map(|b| b as &mut dyn Boundary)
+        }
+        fn add_force(&mut self, force: &ForceOntoBoundary) {
             self.recorded_forces.push(RecordedForce {
                 _id: force.id,
                 force: force.force,
                 _force_location: force.force_location,
             });
+        }
+        fn reset_extra_forces(&mut self) {
+            unimplemented!()
+        }
+        fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {
+            unimplemented!()
+        }
+        fn commit_extra_force_and_torque(&mut self) {
+            unimplemented!()
         }
         fn step_forward_in_time(&mut self, _dt: f64) {}
         fn get_fluid_depth(&self, _v: f64) -> f64 {
@@ -386,7 +441,9 @@ mod tests {
         fn get_checkpoint(&self) -> BoundaryCheckpoint {
             BoundaryCheckpoint::default()
         }
-        fn restore_from_checkpoint(&mut self, _s: &BoundaryCheckpoint) {}
+        fn restore_from_checkpoint(&mut self, _s: &BoundaryCheckpoint) {
+            unimplemented!()
+        }
     }
 
     // ─── new / measurement_info ─────────────────────────────────────────
