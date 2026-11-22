@@ -23,8 +23,6 @@ use crate::sph::setup::input::Parameters;
 use crate::utilities::vector;
 
 use nalgebra::{Point3, Vector3};
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]

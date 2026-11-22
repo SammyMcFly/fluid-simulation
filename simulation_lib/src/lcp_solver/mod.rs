@@ -10,8 +10,6 @@ pub use projected_jacobi::ProjectedJacobi;
 use crate::iteration::zip_enumerate_mut;
 
 use nalgebra::Vector3;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 use serde::Deserialize;
 use std::{
     fmt::Debug,

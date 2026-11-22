@@ -1,7 +1,5 @@
 //! Volume calculation module
 use nalgebra::{Point3, Vector3};
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 
 use crate::iteration::zip_enumerate_mut;
 use crate::neighbor_search::NeighborList;

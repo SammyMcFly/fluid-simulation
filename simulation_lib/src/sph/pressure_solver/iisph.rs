@@ -11,8 +11,6 @@ use crate::sph::setup::input::Parameters;
 use crate::utilities::vector;
 
 use nalgebra::Vector3;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 
 #[allow(dead_code)]
 pub enum TerminationCondition {

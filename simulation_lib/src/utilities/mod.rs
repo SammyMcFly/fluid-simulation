@@ -7,8 +7,6 @@ use crate::iteration::fold_reduce;
 
 use nalgebra::{Matrix3, Point3, UnitQuaternion, Vector3};
 use num_traits::Zero;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 
 /// Create a vector from location 'from' towards location 'towards'
 pub fn vector(from: &Point3<f64>, towards: &Point3<f64>) -> Vector3<f64> {

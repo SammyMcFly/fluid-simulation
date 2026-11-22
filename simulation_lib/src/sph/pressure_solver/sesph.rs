@@ -9,9 +9,6 @@ use crate::sph::pressure_solver::add_pressure_acceleration;
 use crate::sph::pressure_solver::{PressureSolver, SolverMeasurementInfo};
 use crate::sph::setup::input::Parameters;
 
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
-
 #[derive(Clone)]
 pub struct SESPH {
     stiffness: f64,

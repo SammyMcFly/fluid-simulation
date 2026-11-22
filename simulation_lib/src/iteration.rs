@@ -1,4 +1,87 @@
 //! iteration.rs
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+// use std::ops::Range;
+
+pub trait FeatureIter<T> {
+    #[cfg(feature = "parallel")]
+    fn feature_iter<'a>(&'a self) -> impl IndexedParallelIterator<Item = &'a T>
+    where
+        T: 'a;
+
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter<'a>(&'a self) -> impl Iterator<Item = &'a T>
+    where
+        T: 'a;
+}
+
+impl<T: Sync> FeatureIter<T> for [T] {
+    #[cfg(feature = "parallel")]
+    fn feature_iter<'a>(&'a self) -> impl IndexedParallelIterator<Item = &'a T>
+    where
+        T: 'a,
+    {
+        self.par_iter()
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter<'a>(&'a self) -> impl Iterator<Item = &'a T>
+    where
+        T: 'a,
+    {
+        self.iter()
+    }
+}
+
+pub trait FeatureIterMut<T> {
+    #[cfg(feature = "parallel")]
+    fn feature_iter_mut<'a>(&'a mut self) -> impl IndexedParallelIterator<Item = &'a mut T>
+    where
+        T: 'a;
+
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter_mut<'a>(&'a mut self) -> impl Iterator<Item = &'a mut T>
+    where
+        T: 'a;
+}
+
+impl<T: Send> FeatureIterMut<T> for [T] {
+    #[cfg(feature = "parallel")]
+    fn feature_iter_mut<'a>(&'a mut self) -> impl IndexedParallelIterator<Item = &'a mut T>
+    where
+        T: 'a,
+    {
+        self.par_iter_mut()
+    }
+
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter_mut<'a>(&'a mut self) -> impl Iterator<Item = &'a mut T>
+    where
+        T: 'a,
+    {
+        self.iter_mut()
+    }
+}
+
+// pub trait IntoFeatureIter {
+//     #[cfg(feature = "parallel")]
+//     fn into_feature_iter(self) -> impl IndexedParallelIterator<Item = usize>;
+//
+//     #[cfg(not(feature = "parallel"))]
+//     fn into_feature_iter(self) -> impl Iterator<Item = usize>;
+// }
+//
+// impl IntoFeatureIter for Range<usize> {
+//     #[cfg(feature = "parallel")]
+//     fn into_feature_iter(self) -> impl IndexedParallelIterator<Item = usize> {
+//         self.into_par_iter()
+//     }
+//
+//     #[cfg(not(feature = "parallel"))]
+//     fn into_feature_iter(self) -> impl Iterator<Item = usize> {
+//         self.into_iter()
+//     }
+// }
 
 #[cfg(not(feature = "parallel"))]
 macro_rules! zip_enumerate_mut {
@@ -81,6 +164,7 @@ macro_rules! zip_enumerate_mut {
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
         |$id:ident, $a:ident| $body:expr
     ) => {{
+        use rayon::prelude::*;
         $(let $ref_name = &$ref_expr;)*
         $m1.par_iter_mut()
             .enumerate()
@@ -93,6 +177,7 @@ macro_rules! zip_enumerate_mut {
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
         |$id:ident, $a:ident, $b:ident| $body:expr
     ) => {{
+        use rayon::prelude::*;
         $(let $ref_name = &$ref_expr;)*
         $m1.par_iter_mut()
             .zip($m2.par_iter_mut())
@@ -106,6 +191,7 @@ macro_rules! zip_enumerate_mut {
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
         |$id:ident, $a:ident, $b:ident, $c:ident| $body:expr
     ) => {{
+        use rayon::prelude::*;
         $(let $ref_name = &$ref_expr;)*
         $m1.par_iter_mut()
             .zip($m2.par_iter_mut())
@@ -120,6 +206,7 @@ macro_rules! zip_enumerate_mut {
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
         |$id:ident, $a:ident, $b:ident, $c:ident, $d:ident| $body:expr
     ) => {{
+        use rayon::prelude::*;
         $(let $ref_name = &$ref_expr;)*
         $m1.par_iter_mut()
             .zip($m2.par_iter_mut())
@@ -135,6 +222,7 @@ macro_rules! zip_enumerate_mut {
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
         |$id:ident, $a:ident, $b:ident, $c:ident, $d:ident, $e:ident| $body:expr
     ) => {{
+        use rayon::prelude::*;
         $(let $ref_name = &$ref_expr;)*
         $m1.par_iter_mut()
             .zip($m2.par_iter_mut())
@@ -186,6 +274,7 @@ macro_rules! flat_collect {
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
         |$id:ident, $a:ident, $local:ident| $body:expr
     ) => {{
+        use rayon::prelude::*;
         $(let $ref_name = &$ref_expr;)*
         $r1.par_iter()
             .enumerate()
@@ -205,6 +294,7 @@ macro_rules! flat_collect {
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
         |$id:ident, $a:ident, $b:ident, $local:ident| $body:expr
     ) => {{
+        use rayon::prelude::*;
         $(let $ref_name = &$ref_expr;)*
         $r1.par_iter()
             .zip($r2.par_iter())
@@ -245,6 +335,7 @@ macro_rules! flat_collect_mut {
         ref [$($ref_name:ident = $ref_expr:expr),* $(,)?],
         |$id:ident, $a:ident, $local:ident| $body:expr
     ) => {{
+        use rayon::prelude::*;
         $(let $ref_name = &$ref_expr;)*
         $m1.par_iter_mut()
             .enumerate()
@@ -305,6 +396,7 @@ macro_rules! fold_reduce {
         reduce = |$ra:ident, $rb:ident| $reduce:expr,
         |$id:ident, $a:ident, $local:ident| $body:expr
     ) => {{
+        use rayon::prelude::*;
         $(let $ref_name = &$ref_expr;)*
         $r1.par_iter()
             .enumerate()
@@ -323,6 +415,7 @@ macro_rules! fold_reduce {
         reduce = |$ra:ident, $rb:ident| $reduce:expr,
         |$id:ident, $a:ident, $b:ident, $local:ident| $body:expr
     ) => {{
+        use rayon::prelude::*;
         $(let $ref_name = &$ref_expr;)*
         $r1.par_iter()
             .zip($r2.par_iter())

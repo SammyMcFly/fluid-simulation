@@ -8,8 +8,6 @@ pub use spatial_hashing::SpatialHashing;
 use crate::iteration::zip_enumerate_mut;
 
 use nalgebra::Point3;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]

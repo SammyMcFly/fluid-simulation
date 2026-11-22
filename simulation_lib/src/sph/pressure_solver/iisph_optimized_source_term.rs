@@ -29,8 +29,6 @@ use crate::sph::setup::input::Parameters;
 use crate::utilities::{Outer, vector};
 
 use nalgebra::Matrix3;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 
 #[derive(Clone)]
 pub struct IISPHwOST {

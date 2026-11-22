@@ -3,8 +3,6 @@ use crate::iteration::zip_enumerate_mut;
 use crate::neighbor_search::{NeighborSearch, distance};
 
 use nalgebra::{Point3, Vector3};
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 use rustc_hash::FxHashMap; // Faster than: // use std::collections::HashMap;
 
 type UniformGridCell = Vector3<i32>;

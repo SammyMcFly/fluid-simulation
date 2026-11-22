@@ -10,9 +10,6 @@ use crate::sph::pressure_solver::{add_pressure_acceleration, set_pred_vel_by_app
 use crate::sph::setup::input::Parameters;
 use crate::utilities::vector;
 
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
-
 #[derive(Clone)]
 pub struct SESPHwSplitting {
     stiffness: f64,

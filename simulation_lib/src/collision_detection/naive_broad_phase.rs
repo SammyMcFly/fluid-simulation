@@ -1,9 +1,6 @@
 use crate::collision_detection::{BoundingVolume, BroadPhaseCD, BroadPhaseProxy};
 use crate::iteration::flat_collect;
 
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
-
 /// O(n²) variant.
 #[derive(Debug, Default, Clone)]
 pub struct NaiveBroadPhase {}
