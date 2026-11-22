@@ -1,12 +1,13 @@
 //! Module that contains a representation of a collection of samples for an SPH fluid simulation
 //!
+use std::collections::BTreeMap;
+
 use bincode::{Decode, Encode};
 use nalgebra::{Point3, Vector3};
 use parry3d_f64::shape::TriMesh;
 use serde::{Deserialize, Serialize};
 use splashsurf_lib::nalgebra::Vector3 as SurfVector3;
 use splashsurf_lib::{SpatialDecomposition, SurfaceReconstruction, reconstruct_surface};
-use std::collections::BTreeMap;
 
 use crate::neighbor_search::{NeighborList, NeighborSearch};
 use crate::utilities::{

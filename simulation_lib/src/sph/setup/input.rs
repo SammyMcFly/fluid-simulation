@@ -21,13 +21,13 @@
 //! Keys whose presence depends on a cargo feature are diagnosed separately, with a
 //! message naming the required flag rather than reporting an unknown field.
 
+use std::collections::HashMap;
+
 use serde::Deserialize;
 use serde::de::{self, Deserializer, SeqAccess, Visitor};
-use std::collections::HashMap;
 
 use crate::lcp_solver::LcpSolverVariant;
 use crate::neighbor_search::NeighborSearchVariant;
-
 use crate::sph::GravityMode;
 use crate::sph::acceleration::PressureSolverVariant;
 use crate::sph::boundary_handling::BoundaryHandlingVariant;

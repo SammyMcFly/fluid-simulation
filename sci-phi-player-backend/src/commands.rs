@@ -1,5 +1,6 @@
-use rendering_lib::pipeline::ScreenshotCommand;
 use std::path::PathBuf;
+
+use rendering_lib::pipeline::ScreenshotCommand;
 
 /// Commands sent from the UI to the worker thread
 #[derive(Debug, Clone)]

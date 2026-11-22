@@ -6,11 +6,11 @@ pub mod verlet;
 
 pub use euler_cromer::EulerCromer;
 pub use explicit_euler::ExplicitEuler;
+use serde::Deserialize;
 pub use take_predicted::TakePredicted;
 pub use verlet::Verlet;
 
 use crate::sph::fluid::Fluid;
-use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 pub enum IntegrationSchemeVariant {

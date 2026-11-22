@@ -1,10 +1,11 @@
 //! Record states or measurements of the simulation system
 //!
 //!
-use bincode::{Decode, Encode};
-use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+
+use bincode::{Decode, Encode};
+use serde::{Deserialize, Serialize};
 
 /// Errors that can occur while creating or saving a [`MeasurementSeries`].
 #[derive(Debug, thiserror::Error)]

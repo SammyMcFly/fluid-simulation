@@ -10,11 +10,19 @@ pub mod kernel;
 mod quantities;
 pub mod setup;
 
+use std::sync::Arc;
+
 use acceleration::AccelerationScheme;
+use bincode::{Decode, Encode};
+use dyn_clone::DynClone;
 use fluid::*;
 use integration_schemes::IntegrationScheme;
 use kernel::KernelFn;
+use nalgebra::Point3;
 use quantities::get_volume;
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::measurement::Measurement;
 use crate::neighbor_search::{NeighborList, NeighborSearch};
@@ -26,14 +34,6 @@ use crate::sph::quantities::{
 };
 use crate::utilities::triangle_mesh::RenderMesh;
 use crate::utilities::vector;
-
-use bincode::{Decode, Encode};
-use dyn_clone::DynClone;
-use nalgebra::Point3;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 
 pub trait SPHSystem: DynClone + Send {
     fn time(&self) -> f64;
@@ -876,8 +876,9 @@ impl From<SerSystemCheckpoint> for SystemCheckpoint {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use nalgebra::Vector3;
+
+    use super::*;
 
     // ─── Fixtures / helpers ─────────────────────────────────────────────
 

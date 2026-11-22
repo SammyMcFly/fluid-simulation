@@ -27,19 +27,16 @@ pub mod viewport;
 // ─── Public re-exports for convenience ────────────────────────
 
 // The three shader widget types
-pub use pipeline::SimulationRenderer;
-pub use primitive::SimulationFrame;
-pub use viewport::SimulationViewport;
-
 // State types used by the application
 pub use camera::CameraState;
 pub use lighting::LightState;
-pub use viewport::ViewportEvent;
-
-// Scene building
-pub use pipeline::BillboardInstance;
-pub use primitive::{BoundarySceneData, FluidSceneData, SceneData};
-pub use scene_builder::build_scene_data;
-
 // Vertex types (needed if app builds custom geometry)
 pub use model::{ColoredMeshVertex, ModelVertex};
+// Scene building
+pub use pipeline::BillboardInstance;
+pub use pipeline::SimulationRenderer;
+pub use primitive::SimulationFrame;
+pub use primitive::{BoundarySceneData, FluidSceneData, SceneData};
+pub use scene_builder::build_scene_data;
+pub use viewport::SimulationViewport;
+pub use viewport::ViewportEvent;

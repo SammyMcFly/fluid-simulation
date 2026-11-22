@@ -45,11 +45,13 @@ toml = "1.1"
 bincode = "2.0"
 
 # visualization
-libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = ["wgpu"] }
+libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = [
+    "wgpu",
+] }
 
 ## load sphere for visualization
-tobj = { version = "4.0.3", default-features = false, features = ["async"]}
-bytemuck = { version = "1.24.0", features = [ "derive" ] }
+tobj = { version = "4.0.3", default-features = false, features = ["async"] }
+bytemuck = { version = "1.24.0", features = ["derive"] }
 pollster = "0.4.0"
 
 # colormap

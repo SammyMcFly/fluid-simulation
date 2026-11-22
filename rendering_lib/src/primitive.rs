@@ -1,15 +1,16 @@
 //! FluidFrame – per-frame render data.
 //! Implements shader::Primitive (created every frame by FluidViewport::draw()).
 
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use cosmic::iced::Rectangle;
 use cosmic::iced::wgpu;
 use cosmic::iced::wgpu::util::DeviceExt;
 use cosmic::iced::widget::shader;
 use cosmic::iced::widget::shader::Viewport;
 use crossbeam::channel::Sender;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::camera::CameraUniform;
 use crate::lighting::LightUniform;

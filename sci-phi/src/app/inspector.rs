@@ -1,7 +1,4 @@
 //! Inspector
-use crate::app::Message;
-use crate::fl;
-
 use cosmic::iced::core::Element;
 use cosmic::iced::{Alignment, Length};
 use cosmic::prelude::*;
@@ -10,6 +7,9 @@ use cosmic::{cosmic_theme, theme};
 use sci_phi_backend::messages::ProgressType;
 use simulation_lib::measurement::RecordingStatus;
 use simulation_lib::render_info::TimeStepInfo;
+
+use crate::app::Message;
+use crate::fl;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum InspectorTab {

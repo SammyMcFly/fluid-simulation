@@ -3,22 +3,23 @@
 //!
 pub mod input;
 
+use std::collections::HashMap;
+
+use input::{Parameters, Procedures, Scene};
+
 use crate::neighbor_search::NeighborSearch;
 use crate::neighbor_search::*;
+use crate::sph::acceleration::AccelerationScheme;
+use crate::sph::acceleration::*;
 use crate::sph::boundary_handling::*;
 use crate::sph::boundary_handling::{BoundaryConstructionError, BoundaryHandling};
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::integration_schemes::IntegrationScheme;
 use crate::sph::integration_schemes::*;
 use crate::sph::kernel::*;
-use crate::sph::acceleration::AccelerationScheme;
-use crate::sph::acceleration::*;
 use crate::sph::{SPHSystem, SerSystemCheckpoint, System};
 use crate::sph::{SystemCheckpoint, SystemParameters};
 use crate::utilities::triangle_mesh::{MeshHandle, MeshLibrary};
-use input::{Parameters, Procedures, Scene};
-
-use std::collections::HashMap;
 
 /// Errors that can occur while building a system from [`Parameters`](super::input::Parameters)
 /// / [`Scene`](super::input::Scene) and constructing the concrete `System<...>`.
@@ -393,12 +394,13 @@ pub fn new_boxed_system3d(
 
 #[cfg(test)]
 mod tests {
-    use crate::sph::GravityMode;
+    use std::sync::Arc;
 
-    use super::*;
     use parry3d_f64::math::Vec3;
     use parry3d_f64::shape::TriMesh;
-    use std::sync::Arc;
+
+    use super::*;
+    use crate::sph::GravityMode;
 
     fn cube_trimesh(side: f64) -> TriMesh {
         let h = side / 2.0;

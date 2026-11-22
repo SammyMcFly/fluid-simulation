@@ -1,6 +1,11 @@
 //! Linear complementarity problem SPH (LCPSPH) solver
 mod fluid_pressure;
 
+use fluid_pressure::{FluidIterate, FluidProblem};
+use nalgebra::Vector3;
+#[cfg(feature = "parallel")]
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+
 use crate::iteration::FeatureIterMut;
 use crate::lcp_solver::{LcpSolver, LcpSolverVariant};
 use crate::sph::CurrentSystemProperties;
@@ -13,11 +18,6 @@ use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
 use crate::sph::setup::input::Parameters;
-
-use fluid_pressure::{FluidIterate, FluidProblem};
-use nalgebra::Vector3;
-#[cfg(feature = "parallel")]
-use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 #[allow(dead_code)]
 pub enum TerminationCondition {

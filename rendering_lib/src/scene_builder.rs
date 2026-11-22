@@ -186,7 +186,8 @@ fn build_boundary(
             }
         }
         BoundaryVisualization::TriangleMesh { meshes, coloring } => {
-            let colors = resolve_boundary_mesh_coloring(coloring, meshes.len(), colormap, bounbary_alpha);
+            let colors =
+                resolve_boundary_mesh_coloring(coloring, meshes.len(), colormap, bounbary_alpha);
             let draws: Vec<BoundaryMeshDraw> = meshes
                 .iter()
                 .zip(colors.iter())

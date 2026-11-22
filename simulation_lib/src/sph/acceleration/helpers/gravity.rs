@@ -1,13 +1,13 @@
 //! Gravity (acceleration) module
-use crate::iteration::FeatureIterMut;
-use crate::sph::boundary_handling::BoundaryHandling;
-use crate::sph::boundary_handling::ForceOntoBoundary;
-use crate::sph::vector;
-
 use nalgebra::{Point3, Vector3};
 #[cfg(feature = "parallel")]
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use serde::Deserialize;
+
+use crate::iteration::FeatureIterMut;
+use crate::sph::boundary_handling::BoundaryHandling;
+use crate::sph::boundary_handling::ForceOntoBoundary;
+use crate::sph::vector;
 
 /// Small regularization term (relative to the squared distance) to avoid a
 /// singular/unstable acceleration for particles very close to the
@@ -97,6 +97,10 @@ pub fn add_gravity_acceleration<B: BoundaryHandling>(
 
 #[cfg(test)]
 mod tests {
+    use nalgebra::Point3;
+    use parry3d_f64::math::Vec3;
+    use parry3d_f64::shape::TriMesh;
+
     use super::*;
     use crate::iteration::FeatureIter;
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
@@ -109,9 +113,6 @@ mod tests {
     use crate::sph::kernel::KernelFn;
     use crate::sph::setup::input::{DynamicBoundaryDef, StaticBoundaryDef};
     use crate::utilities::triangle_mesh::MeshContainer;
-    use nalgebra::Point3;
-    use parry3d_f64::math::Vec3;
-    use parry3d_f64::shape::TriMesh;
 
     // ─── Fixtures / helpers ─────────────────────────────────────────────
 

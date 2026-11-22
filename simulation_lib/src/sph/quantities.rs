@@ -1,12 +1,12 @@
 //! Volume calculation module
+use nalgebra::{Point3, Vector3};
+
 use crate::iteration::zip_enumerate_mut;
 use crate::neighbor_search::NeighborList;
 use crate::sph::SystemParameters;
 use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
 use crate::sph::kernel::KernelFn;
 use crate::utilities::vector;
-
-use nalgebra::{Point3, Vector3};
 
 /// Calculate and set volume for all positions at the current point in time
 pub fn get_volume<K: KernelFn>(

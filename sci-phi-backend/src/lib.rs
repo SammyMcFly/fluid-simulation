@@ -3,21 +3,22 @@ pub mod commands;
 pub mod messages;
 pub mod recording;
 
-use crate::messages::ProgressType;
-use crate::recording::{FileIoError, save_screenshot_into_directory, save_screenshot_to_file};
-use commands::WorkerCommand;
-use messages::WorkerMessage;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+use commands::WorkerCommand;
 use crossbeam::channel::{Receiver, Sender};
+use messages::WorkerMessage;
 use simulation_lib::measurement::{MeasurementError, MeasurementSeries, RecordingStatus};
 use simulation_lib::render_info::{SimulationParameters, TimeStepInfo};
 use simulation_lib::sph::setup::SetupError;
 use simulation_lib::sph::setup::input::{ConfigError, ParameterFile, Scene};
 use simulation_lib::sph::setup::new_boxed_system3d;
 use simulation_lib::sph::{SPHSystem, SystemCheckpoint};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+
+use crate::messages::ProgressType;
+use crate::recording::{FileIoError, save_screenshot_into_directory, save_screenshot_to_file};
 
 /// Errors that can occur while loading, controlling, or recording a
 /// simulation on the worker thread.

@@ -3,9 +3,14 @@ mod rigid_body_motion;
 mod static_sample_boundary;
 mod volume_map_boundary;
 
+use bincode::{Decode, Encode};
+use nalgebra::{Matrix3, Point3, Vector3};
+#[cfg(feature = "parallel")]
+use rayon::iter::IndexedParallelIterator;
 pub use rigid_body_motion::{
     RigidBodyMotion, RigidBodyMotionCheckpoint, SerRigidBodyMotionCheckpoint,
 };
+use serde::{Deserialize, Serialize};
 pub use static_sample_boundary::StaticSampleBoundary;
 pub use volume_map_boundary::VolumeMapBoundary;
 
@@ -17,12 +22,6 @@ use crate::{
     sph::setup::input::{DynamicBoundaryDef, StaticBoundaryDef},
     utilities::triangle_mesh::MeshContainer,
 };
-
-use bincode::{Decode, Encode};
-use nalgebra::{Matrix3, Point3, Vector3};
-#[cfg(feature = "parallel")]
-use rayon::iter::IndexedParallelIterator;
-use serde::{Deserialize, Serialize};
 
 /// Errors that can occur while constructing a boundary
 /// (`BoundaryHandling::add_static_boundary`/`add_dynamic_boundary`).

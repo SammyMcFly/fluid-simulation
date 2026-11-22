@@ -9,6 +9,7 @@ mod sesph_with_splitting;
 pub use iisph::IISPH;
 pub use iisph_optimized_source_term::IISPHwOST;
 pub use lcpsph::LCPSPH;
+use serde::Deserialize;
 pub use sesph::SESPH;
 pub use sesph_with_splitting::SESPHwSplitting;
 
@@ -19,8 +20,6 @@ use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::fluid::Fluid;
 use crate::sph::kernel::KernelFn;
 use crate::sph::setup::input::Parameters;
-
-use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 pub enum PressureSolverVariant {

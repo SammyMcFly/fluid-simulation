@@ -1,5 +1,6 @@
-use crate::model::ColoredMeshVertex;
 use simulation_lib::render_info::SensorPlaneData;
+
+use crate::model::ColoredMeshVertex;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CutAxis {

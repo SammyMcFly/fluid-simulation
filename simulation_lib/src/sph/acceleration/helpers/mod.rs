@@ -50,14 +50,14 @@ pub fn set_pred_vel_by_applying_acc(
 
 #[cfg(test)]
 mod tests {
+    use parry3d_f64::math::Vec3;
+    use parry3d_f64::shape::TriMesh;
+
     use super::*;
     #[cfg(feature = "cfl_time_step")]
     use crate::sph::acceleration::helpers::gravity::GravityMode;
     use crate::sph::acceleration::helpers::reset_acceleration;
     use crate::sph::fluid::{Fluid, Len};
-
-    use parry3d_f64::math::Vec3;
-    use parry3d_f64::shape::TriMesh;
 
     // ─── Fixtures / helpers ─────────────────────────────────────────────
 

@@ -1,4 +1,10 @@
 //! Implicit frictional boundary handling via volume maps
+use nalgebra::{Isometry3, Matrix3, Point3, Vector3};
+use parry3d_f64::mass_properties::MassProperties;
+use parry3d_f64::shape::Shape;
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
+
 use crate::iteration::{FeatureIter, FeatureIterMut, zip_enumerate_mut};
 use crate::neighbor_search::NeighborList;
 use crate::neighbor_search::NeighborSearch;
@@ -10,21 +16,15 @@ use crate::sph::boundary_handling::{
     RigidBodyMotion, RigidBodyMotionCheckpoint,
 };
 use crate::sph::fluid::Len;
-use crate::sph::setup::input::DynamicBoundaryDef;
-use crate::sph::setup::input::StaticBoundaryDef;
 // use crate::sph::boundary_handling::BoundaryParameters;
 use crate::sph::kernel::KernelFn;
+use crate::sph::setup::input::DynamicBoundaryDef;
+use crate::sph::setup::input::StaticBoundaryDef;
 use crate::utilities::euler_deg_to_quaternion;
 use crate::utilities::sampling::sample_triangle_mesh_surface;
 use crate::utilities::triangle_mesh::MeshContainer;
 use crate::utilities::triangle_mesh::RenderMesh;
 use crate::utilities::vector;
-
-use nalgebra::{Isometry3, Matrix3, Point3, Vector3};
-use parry3d_f64::mass_properties::MassProperties;
-use parry3d_f64::shape::Shape;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 
 #[derive(Debug, Default, Clone)]
 pub struct StaticSampleBoundary {
@@ -761,8 +761,9 @@ impl Len for BoundaryType {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use nalgebra::{Matrix3, UnitQuaternion};
+
+    use super::*;
 
     fn make_dynamic_boundary(position_body: Vec<Point3<f64>>, com: Point3<f64>) -> BoundaryType {
         let len = position_body.len();

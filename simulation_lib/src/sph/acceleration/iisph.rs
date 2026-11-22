@@ -1,4 +1,10 @@
 //! Implicit imcompressible SPH (IISPH) pressure solver
+use nalgebra::Vector3;
+#[cfg(feature = "parallel")]
+use rayon::iter::IndexedParallelIterator;
+#[cfg(feature = "parallel")]
+use rayon::iter::ParallelIterator;
+
 use crate::iteration::FeatureIter;
 use crate::iteration::FeatureIterMut;
 use crate::iteration::zip_enumerate_mut;
@@ -15,12 +21,6 @@ use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
 use crate::sph::setup::input::Parameters;
 use crate::utilities::vector;
-
-use nalgebra::Vector3;
-#[cfg(feature = "parallel")]
-use rayon::iter::IndexedParallelIterator;
-#[cfg(feature = "parallel")]
-use rayon::iter::ParallelIterator;
 
 #[allow(dead_code)]
 pub enum TerminationCondition {
@@ -530,17 +530,18 @@ impl IISPH {
 
 #[cfg(test)]
 mod tests {
+    use nalgebra::Point3;
+    use parry3d_f64::math::Vec3;
+    use parry3d_f64::shape::TriMesh;
+    #[cfg(feature = "parallel")]
+    use rayon::iter::IndexedParallelIterator;
+
     use super::*;
     use crate::iteration::FeatureIterMut;
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
     use crate::sph::boundary_handling::{BoundaryConstructionError, VolumeMapBoundary};
     use crate::sph::kernel::CubicBSpline3D;
     use crate::utilities::vector;
-    use nalgebra::Point3;
-    use parry3d_f64::math::Vec3;
-    use parry3d_f64::shape::TriMesh;
-    #[cfg(feature = "parallel")]
-    use rayon::iter::IndexedParallelIterator;
 
     // ─── Fixtures ─────────────────────────────────────────────────────
 

@@ -3,15 +3,9 @@ mod inspector;
 mod pages;
 mod playback;
 
-use crate::app::inspector::ProgressProcess;
-use crate::app::pages::{ContextPage, Page};
-use crate::config::Config;
-use crate::fl;
-use pages::simulation::SimulationSettings;
-use playback::{FrameControl, InstanceStore, PlaybackControls, StagingResult};
-use rendering_lib::colormap::Colormap;
-use rendering_lib::cut::CutAxis;
-use rendering_lib::primitive::ScreenshotTarget;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::PathBuf;
 
 use cosmic::app::context_drawer;
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
@@ -21,15 +15,22 @@ use cosmic::iced::{Alignment, Length, Subscription};
 use cosmic::widget::segmented_button::Entity;
 use cosmic::widget::{self, about::About, icon, menu, nav_bar, row};
 use cosmic::{prelude::*, theme};
+use pages::simulation::SimulationSettings;
+use playback::{FrameControl, InstanceStore, PlaybackControls, StagingResult};
+use rendering_lib::colormap::Colormap;
+use rendering_lib::cut::CutAxis;
+use rendering_lib::primitive::ScreenshotTarget;
 use rendering_lib::{CameraState, LightState, SimulationViewport, ViewportEvent, build_scene_data};
 use sci_phi_player_backend::commands::WorkerCommand;
 use sci_phi_player_backend::messages::WorkerMessage;
 use sci_phi_player_backend::worker_loop;
 use simulation_lib::measurement::{MeasurementSeries, RecordingStatus};
 use simulation_lib::render_info::{SimulationParameters, TimeStepInfo};
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::path::PathBuf;
+
+use crate::app::inspector::ProgressProcess;
+use crate::app::pages::{ContextPage, Page};
+use crate::config::Config;
+use crate::fl;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const APP_ICON: &[u8] = include_bytes!("../../resources/icons/hicolor/scalable/apps/icon.svg");
@@ -149,7 +150,10 @@ impl cosmic::Application for AppModel {
     }
 
     /// Initializes the application with any given flags and startup commands.
-    fn init(mut core: cosmic::Core, args: Self::Flags) -> (Self, Task<cosmic::Action<Self::Message>>) {
+    fn init(
+        mut core: cosmic::Core,
+        args: Self::Flags,
+    ) -> (Self, Task<cosmic::Action<Self::Message>>) {
         // set the context drawer to not be drawn over the content
         core.window.context_is_overlay = false;
         // Create a nav bar with page items.

@@ -1,4 +1,6 @@
 //! Acceleration module
+use nalgebra::{Point3, Vector3};
+
 use crate::iteration::flat_collect_mut;
 use crate::neighbor_search::NeighborList;
 use crate::sph::SystemParameters;
@@ -7,8 +9,6 @@ use crate::sph::boundary_handling::ForceOntoBoundary;
 use crate::sph::boundary_handling::RequestMode;
 use crate::sph::kernel::KernelFn;
 use crate::sph::vector;
-
-use nalgebra::{Point3, Vector3};
 
 /// Calculate viscosity acceleration at current time and add it to respective fluid samples.
 ///
@@ -97,6 +97,12 @@ pub fn add_viscosity_acceleration<K: KernelFn>(
 
 #[cfg(test)]
 mod tests {
+    use nalgebra::Point3;
+    use parry3d_f64::math::Vec3;
+    use parry3d_f64::shape::TriMesh;
+    #[cfg(feature = "parallel")]
+    use rayon::iter::IndexedParallelIterator;
+
     use super::*;
     use crate::iteration::FeatureIter;
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
@@ -108,11 +114,6 @@ mod tests {
     use crate::sph::kernel::CubicBSpline3D;
     use crate::sph::setup::input::{DynamicBoundaryDef, StaticBoundaryDef};
     use crate::utilities::triangle_mesh::MeshContainer;
-    use nalgebra::Point3;
-    use parry3d_f64::math::Vec3;
-    use parry3d_f64::shape::TriMesh;
-    #[cfg(feature = "parallel")]
-    use rayon::iter::IndexedParallelIterator;
 
     // ─── Fixtures / helpers ─────────────────────────────────────────────
 

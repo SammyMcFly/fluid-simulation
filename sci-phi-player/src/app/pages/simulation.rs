@@ -134,8 +134,8 @@ impl SimulationSettings {
         widget::settings::item::builder(label)
             .control(
                 selector
-                .align_y(Alignment::Center)
-                .spacing(spacing.space_xxxs),
+                    .align_y(Alignment::Center)
+                    .spacing(spacing.space_xxxs),
             )
             .into()
     }

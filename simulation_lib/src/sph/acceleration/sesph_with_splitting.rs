@@ -158,6 +158,12 @@ impl SESPHwSplitting {
 
 #[cfg(test)]
 mod tests {
+    use nalgebra::{Point3, Vector3};
+    use parry3d_f64::math::Vec3;
+    use parry3d_f64::shape::TriMesh;
+    #[cfg(feature = "parallel")]
+    use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+
     use super::*;
     use crate::iteration::{FeatureIter, FeatureIterMut};
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
@@ -168,11 +174,6 @@ mod tests {
         VolumeMapBoundary,
     };
     use crate::sph::kernel::CubicBSpline3D;
-    use nalgebra::{Point3, Vector3};
-    use parry3d_f64::math::Vec3;
-    use parry3d_f64::shape::TriMesh;
-    #[cfg(feature = "parallel")]
-    use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
     // ─── Fixtures / helpers ─────────────────────────────────────────────
 

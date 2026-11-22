@@ -1,15 +1,15 @@
 //! Record states or measurements of the simulation system
 //!
 //!
-use image::{ImageBuffer, Rgba};
-use simulation_lib::render_info::TimeStepInfo;
-use simulation_lib::sph::SerSystemCheckpoint;
 use std::collections::HashMap;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-// use rendering_lib::readback::{ReadbackBuffer, ReadbackRequest};
+use image::{ImageBuffer, Rgba};
+use simulation_lib::render_info::TimeStepInfo;
+use simulation_lib::sph::SerSystemCheckpoint;
 
+// use rendering_lib::readback::{ReadbackBuffer, ReadbackRequest};
 use crate::SimulationParameters;
 
 #[derive(Debug, thiserror::Error)]

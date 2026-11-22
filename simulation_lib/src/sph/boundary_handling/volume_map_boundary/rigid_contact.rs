@@ -1,4 +1,12 @@
 //! Rigid contact handling for VolumeMapsBoundary
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use gauss_quad::GaussLegendre;
+use nalgebra::{Matrix3, Point3, Vector3};
+#[cfg(feature = "parallel")]
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+
 use crate::collision_detection::BoundingVolume;
 use crate::collision_detection::WorldAABB;
 use crate::iteration::{FeatureIter, FeatureIterMut, flat_collect};
@@ -8,13 +16,6 @@ use crate::sph::boundary_handling::volume_map_boundary::{
     BoundaryType, cubic_extension_fn, cubic_extension_fn_derivative,
 };
 use crate::utilities::{Outer, mean_fischer_burmeister};
-
-use gauss_quad::GaussLegendre;
-use nalgebra::{Matrix3, Point3, Vector3};
-#[cfg(feature = "parallel")]
-use rayon::iter::{IndexedParallelIterator, ParallelIterator};
-use std::collections::HashMap;
-use std::sync::OnceLock;
 
 const CONTACT_HANDLING_GAUSS_LEGENDRE_QUADRATURE_DEGREE: usize = 4;
 /// Target contact-cell size, expressed as a multiple of

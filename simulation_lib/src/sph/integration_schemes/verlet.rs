@@ -2,7 +2,6 @@
 use crate::iteration::zip_enumerate_mut;
 use crate::sph::fluid::Fluid;
 use crate::sph::integration_schemes::IntegrationScheme;
-use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 
 #[derive(Default, Clone)]
 pub struct Verlet;

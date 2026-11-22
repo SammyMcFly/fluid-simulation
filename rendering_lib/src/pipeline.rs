@@ -1,13 +1,14 @@
 //! FluidRenderer – all GPU resources that persist between frames.
 //! Implements shader::Pipeline (created once by cosmic/iced).
 
-use cosmic::iced::wgpu;
-use cosmic::iced::wgpu::util::DeviceExt;
-use cosmic::iced::widget::shader;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+
+use cosmic::iced::wgpu;
+use cosmic::iced::wgpu::util::DeviceExt;
+use cosmic::iced::widget::shader;
 
 use crate::camera::CameraUniform;
 use crate::lighting::LightUniform;

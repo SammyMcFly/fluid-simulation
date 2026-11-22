@@ -1,6 +1,15 @@
 //! Implicit frictional boundary handling via volume maps
 mod rigid_contact;
 
+use std::slice::SliceIndex;
+
+use nalgebra::{Isometry3, Matrix3, Point3, Vector3};
+use parry3d_f64::mass_properties::MassProperties;
+use parry3d_f64::math::Pose;
+use parry3d_f64::query::PointQuery;
+use parry3d_f64::shape::{Shape, TriMesh};
+#[cfg(feature = "parallel")]
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use rigid_contact::{ContactIterate, ContactProblem, FRICTION_COEFFICIENT};
 
 use crate::collision_detection::{BroadPhaseCD, BroadPhaseProxy, BvhBroadPhase, WorldAABB};
@@ -25,15 +34,6 @@ use crate::utilities::discretization::{
 };
 use crate::utilities::triangle_mesh::{MeshContainer, RenderMesh};
 use crate::utilities::{euler_deg_to_quaternion, vector};
-
-use nalgebra::{Isometry3, Matrix3, Point3, Vector3};
-use parry3d_f64::mass_properties::MassProperties;
-use parry3d_f64::math::Pose;
-use parry3d_f64::query::PointQuery;
-use parry3d_f64::shape::{Shape, TriMesh};
-#[cfg(feature = "parallel")]
-use rayon::iter::{IndexedParallelIterator, ParallelIterator};
-use std::slice::SliceIndex;
 
 fn ball_volume(radius: f64) -> f64 {
     4.0 / 3.0 * std::f64::consts::PI * radius.powi(3)
@@ -2030,9 +2030,10 @@ mod neighbor_list {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use nalgebra::UnitQuaternion;
     use parry3d_f64::{math::Vec3, shape::TriMeshFlags};
+
+    use super::*;
 
     // ─── ball_volume ────────────────────────────────────────────────
 

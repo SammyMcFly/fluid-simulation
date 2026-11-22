@@ -3,7 +3,6 @@ mod naive_broad_phase;
 
 pub use bvh_broad_phase::BvhBroadPhase;
 pub use naive_broad_phase::NaiveBroadPhase;
-
 use nalgebra::{Point3, Vector3};
 use serde::Deserialize;
 

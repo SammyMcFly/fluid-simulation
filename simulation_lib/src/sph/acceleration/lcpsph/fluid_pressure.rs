@@ -1,4 +1,8 @@
 //! Fluid pressure LCP of LCPSPH: problem data, iterate and residual evaluation
+use nalgebra::Vector3;
+#[cfg(feature = "parallel")]
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+
 use crate::iteration::{FeatureIterMut, flat_collect, zip_enumerate_mut};
 use crate::lcp_solver::{AnyLcpSolver, LcpSolver, LcpSolverVariant};
 use crate::sph::SystemParameters;
@@ -7,10 +11,6 @@ use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
 use crate::utilities::{filtered_mean_fischer_burmeister, vector};
-
-use nalgebra::Vector3;
-#[cfg(feature = "parallel")]
-use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 /// Data that is fixed during the solve of one time step.
 #[derive(Debug, Default, Clone)]

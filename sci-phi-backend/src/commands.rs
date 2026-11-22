@@ -1,6 +1,7 @@
+use std::path::PathBuf;
+
 use rendering_lib::pipeline::ScreenshotCommand;
 use simulation_lib::render_info::TimeStepInfo;
-use std::path::PathBuf;
 
 /// Commands sent from the UI to the worker thread
 #[derive(Debug, Clone)]

@@ -1,10 +1,11 @@
 //! Discretization helpers
-use gauss_quad::GaussLegendre;
-use nalgebra::{Point3, Vector3};
-use rayon::prelude::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
+
+use gauss_quad::GaussLegendre;
+use nalgebra::{Point3, Vector3};
+use rayon::prelude::*;
 use thiserror::Error as ThisError;
 
 #[derive(Debug, ThisError)]

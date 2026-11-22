@@ -1,10 +1,10 @@
 //! Spatial hashing neighbor search algorithm
-use crate::iteration::FeatureIterMut;
-use crate::neighbor_search::{NeighborSearch, distance};
-
 use nalgebra::{Point3, Vector3};
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
-use rustc_hash::FxHashMap; // Faster than: // use std::collections::HashMap;
+use rustc_hash::FxHashMap;
+
+use crate::iteration::FeatureIterMut;
+use crate::neighbor_search::{NeighborSearch, distance}; // Faster than: // use std::collections::HashMap;
 
 type UniformGridCell = Vector3<i32>;
 

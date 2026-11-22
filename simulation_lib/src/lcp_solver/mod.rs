@@ -3,21 +3,20 @@ mod nncg_clamp;
 mod nncg_reset;
 mod projected_jacobi;
 
-pub use nncg_clamp::NncgClamp;
-pub use nncg_reset::NncgReset;
-pub use projected_jacobi::ProjectedJacobi;
-
-#[cfg(feature = "parallel")]
-use rayon::iter::{IndexedParallelIterator, ParallelIterator};
-
-use crate::iteration::FeatureIterMut;
-
-use nalgebra::Vector3;
-use serde::Deserialize;
 use std::{
     fmt::Debug,
     ops::{Add, Mul, Neg, Sub},
 };
+
+use nalgebra::Vector3;
+pub use nncg_clamp::NncgClamp;
+pub use nncg_reset::NncgReset;
+pub use projected_jacobi::ProjectedJacobi;
+#[cfg(feature = "parallel")]
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+use serde::Deserialize;
+
+use crate::iteration::FeatureIterMut;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 pub enum LcpSolverVariant {

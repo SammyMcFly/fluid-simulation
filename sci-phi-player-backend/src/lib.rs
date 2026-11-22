@@ -1,12 +1,12 @@
 //! Backend module
-use image::{ImageBuffer, Rgba};
-use simulation_lib::render_info::{SimulationParameters, TimeStepInfo};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use std::{io::Read, sync::Arc};
 
 use crossbeam::channel::{Receiver, Sender};
+use image::{ImageBuffer, Rgba};
+use simulation_lib::render_info::{SimulationParameters, TimeStepInfo};
 
 pub mod commands;
 pub mod messages;

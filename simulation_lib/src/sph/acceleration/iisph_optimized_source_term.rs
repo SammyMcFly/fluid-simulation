@@ -16,6 +16,10 @@
 //!
 //! To prevent silent failures, the combination of this solver running with dynamic
 //! boundaries is guarded from running.
+use nalgebra::Matrix3;
+#[cfg(feature = "parallel")]
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+
 use crate::iteration::{FeatureIterMut, zip_enumerate_mut};
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
@@ -30,10 +34,6 @@ use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
 use crate::sph::setup::input::Parameters;
 use crate::utilities::{Outer, vector};
-
-use nalgebra::Matrix3;
-#[cfg(feature = "parallel")]
-use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 #[derive(Clone)]
 pub struct IISPHwOST {
@@ -254,6 +254,12 @@ impl AccelerationScheme for IISPHwOST {
 
 #[cfg(test)]
 mod tests {
+    use nalgebra::{Point3, Vector3};
+    use parry3d_f64::math::Vec3;
+    use parry3d_f64::shape::TriMesh;
+    #[cfg(feature = "parallel")]
+    use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+
     use super::*;
     use crate::iteration::{FeatureIter, FeatureIterMut};
     use crate::neighbor_search::NeighborSearch;
@@ -264,11 +270,6 @@ mod tests {
         VolumeMapBoundary,
     };
     use crate::sph::kernel::CubicBSpline3D;
-    use nalgebra::{Point3, Vector3};
-    use parry3d_f64::math::Vec3;
-    use parry3d_f64::shape::TriMesh;
-    #[cfg(feature = "parallel")]
-    use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
     // ─── Fixtures / helpers ─────────────────────────────────────────────
 

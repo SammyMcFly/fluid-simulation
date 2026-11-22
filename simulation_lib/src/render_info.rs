@@ -1,16 +1,16 @@
 //! simulation info module
 //!
 //! Contains info structs about a simulation and a time step
+use bincode::{Decode, Encode};
+use nalgebra::Isometry3;
+use serde::{Deserialize, Serialize};
+
 use crate::measurement::Measurement;
 use crate::sph::SPHSystem;
 use crate::sph::boundary_handling::BoundaryHandlingVariant;
 use crate::sph::setup::input::Parameters;
 use crate::sph::setup::input::Procedures;
 use crate::utilities::triangle_mesh::RenderMesh;
-
-use bincode::{Decode, Encode};
-use nalgebra::Isometry3;
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
 pub struct SimulationParameters {
@@ -271,12 +271,13 @@ pub enum BoundarySampleColoring {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::measurement::Measurement;
     use crate::sph::boundary_handling::BoundaryCheckpoint;
     use crate::sph::fluid::FluidCheckpoint;
     use crate::sph::{SPHSystem, SystemCheckpoint};
-    use std::sync::Arc;
 
     // ─── Mock SPHSystem ─────────────────────────────────────────────────
 

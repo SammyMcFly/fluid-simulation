@@ -1,5 +1,6 @@
-use super::{BlockValue, LcpSolver};
 use std::marker::PhantomData;
+
+use super::{BlockValue, LcpSolver};
 
 #[derive(Debug, Clone, Default)]
 pub struct ProjectedJacobi<T>(PhantomData<T>);

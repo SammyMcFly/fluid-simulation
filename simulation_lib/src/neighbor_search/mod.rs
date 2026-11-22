@@ -3,10 +3,9 @@
 
 pub mod spatial_hashing;
 
-pub use spatial_hashing::SpatialHashing;
-
 use nalgebra::Point3;
 use serde::Deserialize;
+pub use spatial_hashing::SpatialHashing;
 
 #[derive(Debug, Deserialize)]
 pub enum NeighborSearchVariant {
