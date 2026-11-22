@@ -29,10 +29,10 @@ use crate::lcp_solver::LcpSolverVariant;
 use crate::neighbor_search::NeighborSearchVariant;
 
 use crate::sph::GravityMode;
+use crate::sph::acceleration::PressureSolverVariant;
 use crate::sph::boundary_handling::BoundaryHandlingVariant;
 use crate::sph::integration_schemes::IntegrationSchemeVariant;
 use crate::sph::kernel::KernelFnVariant;
-use crate::sph::acceleration::PressureSolverVariant;
 
 /// Errors that can occur while loading and validating the parameter or scene
 /// configuration files.
@@ -273,13 +273,13 @@ pub struct Parameters {
     ///
     /// Each [`Fluid::id`] can be referenced by [`FluidDef::fluid_id`] in the scene
     /// file; several entries with different rest densities enable multi-fluid scenes.
-    pub fluid: Vec<Fluid>,
+    pub fluid: Vec<FluidProperties>,
 }
 
 /// Definition of a single fluid phase, given as a `[[parameters.fluid]]` entry.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Fluid {
+pub struct FluidProperties {
     /// Identifier of this fluid phase.
     ///
     /// Referenced by [`FluidDef::fluid_id`] in the scene file. Ids are expected to be
