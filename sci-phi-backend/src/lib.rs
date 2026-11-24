@@ -387,6 +387,9 @@ impl SimulationController {
         match result {
             Ok((initial_state, sim)) => {
                 self.simulation = Some(sim);
+                // If recording should also start after a reload
+                // self.start_registered = false;
+                // self.finish_registered = false;
                 Ok(initial_state)
             }
             Err(e) => Err(e),
@@ -422,6 +425,11 @@ impl SimulationController {
 
     fn pause(&mut self) {
         self.state = ComputationState::Paused;
+    }
+
+    fn begin_loading(&mut self) {
+        self.pause();
+        self.timesteps_to_compute = 0;
     }
 
     /// Calculate next time step depending on state
@@ -544,6 +552,7 @@ pub fn worker_loop(from_ui: Receiver<WorkerCommand>, to_ui: Sender<WorkerMessage
                         with_info: *with_info,
                     };
                     let generation = current_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                    simulation_controller.begin_loading();
                     let to_ui = to_ui.clone();
                     let load_tx = load_tx.clone();
                     let current_generation = current_generation.clone();
@@ -632,6 +641,7 @@ pub fn worker_loop(from_ui: Receiver<WorkerCommand>, to_ui: Sender<WorkerMessage
                     tracing::info!("Reloading simulation!");
                     if let Some(load_info) = simulation_controller.simulation_load_info.clone() {
                         let generation = current_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                        simulation_controller.begin_loading();
                         let to_ui = to_ui.clone();
                         let load_tx = load_tx.clone();
                         let current_generation = current_generation.clone();
