@@ -5,12 +5,13 @@ use rayon::iter::ParallelIterator;
 use crate::iteration::FeatureIterMut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
+use crate::sph::acceleration::SolverMeasurementInfo;
 use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
-use crate::sph::acceleration::helpers::pressure_acceleration::add_pressure_acceleration;
 use crate::sph::acceleration::helpers::reset_acceleration;
 use crate::sph::acceleration::helpers::set_pred_vel_by_applying_acc;
-use crate::sph::acceleration::helpers::viscosity_acceleration::add_viscosity_acceleration;
-use crate::sph::acceleration::{AccelerationScheme, SolverMeasurementInfo};
+use crate::sph::acceleration::helpers::sph_pressure_acceleration::add_pressure_acceleration;
+use crate::sph::acceleration::helpers::sph_viscosity_acceleration::add_viscosity_acceleration;
+use crate::sph::acceleration::sequential_acceleration_scheme::fluid::FluidSolver;
 use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
@@ -23,14 +24,20 @@ pub struct SESPHwSplitting {
     density_pred: Vec<f64>,
 }
 
-impl AccelerationScheme for SESPHwSplitting {
+impl SESPHwSplitting {
     const VELOCITY_SLOTS: usize = 1;
+}
 
+impl FluidSolver for SESPHwSplitting {
     fn new(params: &Parameters) -> Self {
         Self {
             stiffness: params.stiffness,
             density_pred: Vec::new(),
         }
+    }
+
+    fn velocity_slots() -> usize {
+        Self::VELOCITY_SLOTS
     }
 
     fn set_acceleration<K: KernelFn>(
@@ -99,7 +106,6 @@ impl AccelerationScheme for SESPHwSplitting {
         for force in forces_onto_boundary {
             boundary.add_force(&force);
         }
-        boundary.solve_contact_lcp(params.time_increment);
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
@@ -170,8 +176,9 @@ mod tests {
     #[cfg(feature = "cfl_time_step")]
     use crate::sph::acceleration::helpers::gravity::GravityMode;
     use crate::sph::boundary_handling::{
-        Boundary, BoundaryCheckpoint, BoundaryConstructionError, ForceOntoBoundary,
-        VolumeMapBoundary,
+        Boundary, BoundaryCheckpoint, BoundaryConstructionError, ContactLcpMerit,
+        ContactLcpResiduals, ContactLcpResolvable, ContactLcpVariables, DynamicBoundaryHandling,
+        ForceOntoBoundary, VolumeMapBoundary,
     };
     use crate::sph::kernel::CubicBSpline3D;
 
@@ -199,6 +206,7 @@ mod tests {
             dt,
             rest_density_grid_spacing,
             kernel_support_radius,
+            4.0,
             -1e9,
             0.0,
             0.0,
@@ -209,8 +217,10 @@ mod tests {
         let mut params = SystemParameters::new(
             0.4,
             0.4,
+            0.4,
             rest_density_grid_spacing,
             kernel_support_radius,
+            4.0,
             -1e9,
             0.0,
             0.0,
@@ -319,6 +329,9 @@ mod tests {
         fn add_force(&mut self, _force: &ForceOntoBoundary) {}
         fn reset_extra_force(&mut self) {}
         fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn max_surface_speed(&self) -> f64 {
+            unimplemented!()
+        }
         fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize] {
             let list = match mode {
                 RequestMode::Normal => &self.neighbors_normal,
@@ -366,6 +379,7 @@ mod tests {
             _boundary: &crate::sph::setup::input::StaticBoundaryDef,
             _r: f64,
             _k: f64,
+            _s: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by SESPHwSplitting tests")
@@ -376,6 +390,7 @@ mod tests {
             _boundary: &crate::sph::setup::input::DynamicBoundaryDef,
             _r: f64,
             _k: f64,
+            _s: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by SESPHwSplitting tests")
@@ -418,6 +433,14 @@ mod tests {
                 .feature_iter_mut()
                 .map(|b| b as &mut dyn Boundary)
         }
+        fn get_visualization(
+            &self,
+            _s: &crate::render_info::BoundaryVisualization,
+        ) -> crate::render_info::BoundaryVisualization {
+            unimplemented!("not exercised by SESPHwSplitting tests")
+        }
+    }
+    impl DynamicBoundaryHandling for MockBoundary {
         fn add_force(&mut self, force: &ForceOntoBoundary) {
             self.recorded_forces.push(RecordedForce {
                 _id: force.id,
@@ -431,26 +454,63 @@ mod tests {
         fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {
             unimplemented!()
         }
-        fn commit_extra_force_and_torque(&mut self) {
-            unimplemented!()
-        }
-        fn solve_contact_lcp(&mut self, _time_increment: f64) {
+        fn commit_extra_force_and_torque_and_reset(&mut self) {
             unimplemented!()
         }
         fn step_forward_in_time(&mut self, _dt: f64) {}
         fn get_fluid_depth(&self, _v: f64) -> f64 {
             0.0
         }
-        fn get_visualization(
-            &self,
-            _s: &crate::render_info::BoundaryVisualization,
-        ) -> crate::render_info::BoundaryVisualization {
-            unimplemented!("not exercised by SESPHwSplitting tests")
-        }
+
         fn get_checkpoint(&self) -> BoundaryCheckpoint {
             BoundaryCheckpoint::default()
         }
         fn restore_from_checkpoint(&mut self, _s: &BoundaryCheckpoint) {
+            unimplemented!()
+        }
+    }
+
+    impl ContactLcpResolvable for MockBoundary {
+        fn prepare_contact_lcp(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
+        fn contact_count(&self) -> usize {
+            unimplemented!()
+        }
+        fn add_contact_forces(&mut self, _variables: &ContactLcpVariables) {
+            unimplemented!()
+        }
+        fn calculate_pred_velocities(&mut self) {
+            unimplemented!()
+        }
+        fn contact_residuals(&self, _output: &mut ContactLcpResiduals) {
+            unimplemented!()
+        }
+        fn contact_jacobi_step(
+            &self,
+            _variables: &ContactLcpVariables,
+            _residuals: &ContactLcpResiduals,
+            _friction_coefficient: f64,
+            _relaxation_factor: f64,
+        ) -> ContactLcpVariables {
+            unimplemented!()
+        }
+        fn accept_contact_friction(
+            &self,
+            _cell: usize,
+            _pressure: f64,
+            _candidate: Vector3<f64>,
+            _friction_coefficient: f64,
+        ) -> Option<Vector3<f64>> {
+            unimplemented!()
+        }
+        fn contact_merit(
+            &mut self,
+            _variables: &ContactLcpVariables,
+            _residuals: &ContactLcpResiduals,
+            _merits: &mut ContactLcpMerit,
+            _friction_coefficient: f64,
+        ) {
             unimplemented!()
         }
     }

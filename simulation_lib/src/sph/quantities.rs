@@ -362,6 +362,7 @@ mod tests {
                 rest_density_grid_spacing,
                 kernel_support_radius,
                 -1e9,
+                4.0,
                 0.0,
                 0.0,
                 1.0,
@@ -373,8 +374,10 @@ mod tests {
             SystemParameters::new(
                 0.01,
                 0.4,
+                0.4,
                 rest_density_grid_spacing,
                 kernel_support_radius,
+                4.0,
                 -1e9,
                 0.0,
                 0.0,

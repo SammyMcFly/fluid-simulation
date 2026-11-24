@@ -12,30 +12,35 @@ use nalgebra::Vector3;
 pub use nncg_clamp::NncgClamp;
 pub use nncg_reset::NncgReset;
 pub use projected_jacobi::ProjectedJacobi;
-#[cfg(feature = "parallel")]
-use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use serde::Deserialize;
 
-use crate::iteration::FeatureIterMut;
+use crate::iteration::zip_enumerate_mut;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 pub enum LcpSolverVariant {
-    /// Reines projiziertes Jacobi, keine Beschleunigung.
+    /// Projected Jacobi without additional acceleration.
     ProjectedJacobi,
     /// NNCG, beta = clamp(ratio, 0, 1).
-    #[default]
     NncgClamp,
     /// NNCG, beta = ratio. If beta > 1, fall back to Jacobi step.
+    #[default]
     NncgReset,
 }
 
 pub trait LcpSolver<T: BlockValue>: Debug + Clone + Default {
     fn reset(&mut self, len: usize);
     /// Erster Schritt: reiner Jacobi-Schritt, initialisiert den Zustand.
-    fn start(&mut self, x: &mut [T], x_jacobi: Vec<T>);
+    fn start(&mut self, x: &mut [T], x_jacobi: &[T]) -> f64;
     /// `frozen`: x bleibt unverändert, die Suchrichtung wird verworfen.
-    fn step<F>(&mut self, x: &mut [T], x_jacobi: Vec<T>, frozen: bool, accept: F)
-    where
+    fn step<F>(
+        &mut self,
+        x: &mut [T],
+        x_jacobi: &[T],
+        grad: &[T],
+        beta: f64,
+        frozen: bool,
+        accept: F,
+    ) where
         F: Fn(usize, T) -> Option<T> + Sync;
 }
 
@@ -66,7 +71,6 @@ impl BlockValue for Vector3<f64> {
     }
 }
 
-/// Laufzeitwahl ohne zusätzlichen Typparameter.
 #[derive(Debug, Clone)]
 pub enum AnyLcpSolver<T> {
     ProjectedJacobi(ProjectedJacobi<T>),
@@ -98,65 +102,65 @@ impl<T: BlockValue> LcpSolver<T> for AnyLcpSolver<T> {
             Self::NncgReset(s) => s.reset(len),
         }
     }
-    fn start(&mut self, x: &mut [T], x_jacobi: Vec<T>) {
+    fn start(&mut self, x: &mut [T], x_jacobi: &[T]) -> f64 {
         match self {
             Self::ProjectedJacobi(s) => s.start(x, x_jacobi),
             Self::NncgClamp(s) => s.start(x, x_jacobi),
             Self::NncgReset(s) => s.start(x, x_jacobi),
         }
     }
-    fn step<F>(&mut self, x: &mut [T], x_jacobi: Vec<T>, frozen: bool, accept: F)
-    where
+    fn step<F>(
+        &mut self,
+        x: &mut [T],
+        x_jacobi: &[T],
+        grad: &[T],
+        beta: f64,
+        frozen: bool,
+        accept: F,
+    ) where
         F: Fn(usize, T) -> Option<T> + Sync,
     {
         match self {
-            Self::ProjectedJacobi(s) => s.step(x, x_jacobi, frozen, accept),
-            Self::NncgClamp(s) => s.step(x, x_jacobi, frozen, accept),
-            Self::NncgReset(s) => s.step(x, x_jacobi, frozen, accept),
+            Self::ProjectedJacobi(s) => s.step(x, x_jacobi, grad, beta, frozen, accept),
+            Self::NncgClamp(s) => s.step(x, x_jacobi, grad, beta, frozen, accept),
+            Self::NncgReset(s) => s.step(x, x_jacobi, grad, beta, frozen, accept),
         }
     }
 }
 
+/// Search direction of ONE block (p_f, p_c or lambda). Holds no beta.
 #[derive(Debug, Clone, Default)]
-pub(super) struct NncgCore<T> {
+pub struct NncgBlock<T> {
     s: Vec<T>,
-    prev_grad_norm_sq: f64,
 }
 
-impl<T: BlockValue> NncgCore<T> {
+impl<T: BlockValue> NncgBlock<T> {
     pub fn reset(&mut self, len: usize) {
         self.s.clear();
         self.s.resize(len, T::default());
-        self.prev_grad_norm_sq = 0.0;
     }
 
-    fn gradient(x: &[T], x_jacobi: &[T]) -> (Vec<T>, f64) {
+    /// grad = x - x_jacobi and ||grad||^2
+    pub fn gradient(x: &[T], x_jacobi: &[T]) -> (Vec<T>, f64) {
         let grad: Vec<T> = x.iter().zip(x_jacobi).map(|(o, n)| *o - *n).collect();
         let norm_sq = grad.iter().map(|g| g.norm_sq()).sum();
         (grad, norm_sq)
     }
 
-    pub fn start(&mut self, x: &mut [T], x_jacobi: Vec<T>) {
-        let (grad, norm_sq) = Self::gradient(x, &x_jacobi);
-        self.s = grad.iter().map(|g| -*g).collect();
-        self.prev_grad_norm_sq = norm_sq;
-        x.copy_from_slice(&x_jacobi);
-    }
-
-    /// Berechnet Gradient und Verhältnis und merkt sich die neue Norm.
-    pub fn advance(&mut self, x: &[T], x_jacobi: &[T]) -> (Vec<T>, f64) {
+    /// First step: s = -grad, x = x_jacobi. Returns ||grad||^2.
+    pub fn start(&mut self, x: &mut [T], x_jacobi: &[T]) -> f64 {
         let (grad, norm_sq) = Self::gradient(x, x_jacobi);
-        let ratio = norm_sq / self.prev_grad_norm_sq.max(f64::MIN_POSITIVE);
-        self.prev_grad_norm_sq = norm_sq;
-        (grad, ratio)
+        self.s = grad.iter().map(|g| -*g).collect();
+        x.copy_from_slice(x_jacobi);
+        norm_sq
     }
 
-    /// Suchrichtung verwerfen, x bleibt.
+    /// Discard the search direction, keep x (block is frozen).
     pub fn freeze(&mut self) {
         self.s.fill(T::default());
     }
 
-    /// Suchrichtung verwerfen und den Jacobi-Schritt übernehmen.
+    /// Discard the search direction and take the Jacobi step.
     pub fn fall_back(&mut self, x: &mut [T], x_jacobi: &[T]) {
         self.s.fill(T::default());
         x.copy_from_slice(x_jacobi);
@@ -166,20 +170,102 @@ impl<T: BlockValue> NncgCore<T> {
     where
         F: Fn(usize, T) -> Option<T> + Sync,
     {
-        x.feature_iter_mut()
-            .zip(self.s.feature_iter_mut())
-            .enumerate()
-            .for_each(
-                |(i, (x_i, s_i))| match accept(i, x_jacobi[i] + *s_i * beta) {
+        zip_enumerate_mut!(
+            mut [x, self.s],
+            ref [x_jacobi = x_jacobi, grad = grad, accept = accept, beta_ref = beta],
+            |i, x_i, s_i| {
+                match accept(i, x_jacobi[i] + *s_i * *beta_ref) {
                     Some(v) => {
-                        *s_i = *s_i * beta - grad[i];
+                        *s_i = *s_i * *beta_ref - grad[i];
                         *x_i = v;
                     }
                     None => {
                         *x_i = x_jacobi[i];
                         *s_i = T::default();
                     }
-                },
-            );
+                }
+            }
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum BetaJoinRule {
+    /// Fletcher-Reeves on the joint vector: sum of norms.
+    #[default]
+    Sum,
+    /// Mean of the per-block ratios (degenerate blocks excluded).
+    Mean,
+    /// Fletcher-Reeves with weights w_i = 1 / ||g_i^0||^2.
+    Weighted,
+}
+
+/// Owns beta and the history of gradient norms for N blocks.
+#[derive(Debug, Clone)]
+pub struct JointNncg<const N: usize> {
+    pub rule: BetaJoinRule,
+    prev: [f64; N],
+    weights: [f64; N],
+}
+
+impl<const N: usize> Default for JointNncg<N> {
+    fn default() -> Self {
+        Self {
+            rule: BetaJoinRule::default(),
+            prev: [0.; N],
+            weights: [1.; N],
+        }
+    }
+}
+
+impl<const N: usize> JointNncg<N> {
+    const EPS: f64 = 1e-300;
+
+    pub fn new(rule: BetaJoinRule) -> Self {
+        Self {
+            rule,
+            ..Default::default()
+        }
+    }
+
+    /// Call once per time step with the norms returned by `NncgBlock::start`.
+    pub fn start(&mut self, norms: [f64; N]) {
+        self.prev = norms;
+        for (norm, weight) in self.prev.iter().zip(self.weights.iter_mut()) {
+            *weight = if *norm > Self::EPS { 1. / *norm } else { 0. };
+        }
+    }
+
+    /// Call with the norms of the current gradients (including frozen blocks!).
+    pub fn advance(&mut self, norms: [f64; N]) -> f64 {
+        let beta = match self.rule {
+            BetaJoinRule::Sum => {
+                let (n, p): (f64, f64) = (norms.iter().sum(), self.prev.iter().sum());
+                n / p.max(f64::MIN_POSITIVE)
+            }
+            BetaJoinRule::Weighted => {
+                let n: f64 = (0..N).map(|i| self.weights[i] * norms[i]).sum();
+                let p: f64 = (0..N).map(|i| self.weights[i] * self.prev[i]).sum();
+                n / p.max(f64::MIN_POSITIVE)
+            }
+            BetaJoinRule::Mean => {
+                let (mut sum, mut count) = (0., 0usize);
+                for (norm, norm_prev) in norms.iter().zip(self.prev.iter()) {
+                    if *norm_prev > Self::EPS {
+                        sum += *norm / *norm_prev;
+                        count += 1;
+                    }
+                }
+                if count == 0 { 0. } else { sum / count as f64 }
+            }
+        };
+        self.prev = norms;
+
+        beta
+        // match self.policy {
+        //     BetaPolicy::Reset if beta > 1.0 => JointStep::Reset,
+        //     BetaPolicy::Reset => JointStep::Extrapolate(beta),
+        //     BetaPolicy::Clamp => JointStep::Extrapolate(beta.clamp(0., 1.)),
+        // }
     }
 }

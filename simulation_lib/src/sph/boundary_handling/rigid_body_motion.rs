@@ -166,7 +166,7 @@ impl RigidBodyMotion {
         self.torque += (force.force_location - self.center_of_mass).cross(&force.force);
     }
 
-    pub fn reset_extra_forces(&mut self) {
+    pub fn reset_extra_forces_and_pred_vel(&mut self) {
         self.extra_force = Vector3::zeros();
         self.extra_torque = Vector3::zeros();
         self.predicted_velocity = Vector3::zeros();
@@ -204,9 +204,11 @@ impl RigidBodyMotion {
     }
 
     /// Adds extra force to force and extra torque to torque.
-    pub fn commit_extra_force_and_torque(&mut self) {
+    pub fn commit_extra_force_and_torque_and_reset(&mut self) {
         self.force += self.extra_force;
         self.torque += self.extra_torque;
+        self.extra_force = Vector3::zeros();
+        self.extra_torque = Vector3::zeros();
     }
 
     pub fn calcululate_predicted_velocities(&mut self, time_increment: f64) {

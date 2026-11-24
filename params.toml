@@ -2,18 +2,24 @@
 [procedures]
 kernel_function = "CubicBSpline3D"      # CubicBSpline3D
 integration_scheme = "EulerCromer"      #
-pressure_solver = "LCPSPH"              # LCPSPH, IISPH
 neighbor_search = "SpatialHashing"      # SpatialHashing, Octree
 boundary_handling = "VolumeMapBoundary" # StaticSampleBoundary, VolumeMapBoundary
 contact_solver = "NncgClamp"            # ProjectedJacobi, NncgClamp, NncgReset
 pressure_lcp_solver = "NncgClamp"       # ProjectedJacobi, NncgClamp, NncgReset
 
+# acceleration_scheme = "MonolithicLCPSPH"
+[procedures.acceleration_scheme.Sequential]
+fluid_solver = "LCPSPH"                              # SESPH, SESPHwSplitting, IISPH, IISPHwOST, SequentialLCPSPH
+boundary_contact_solver = "BoundaryContactLcpSolver"
+
 [parameters] # General parameters
 buffer_length_limit = 1000
-rest_density_grid_spacing = 0.8 # (not hot swappable)
-kernel_support_radius = 1.6     # (not hot swappable)
+rest_density_grid_spacing = 0.8     # (not hot swappable)
+kernel_support_radius = 1.6         # (not hot swappable)
+discretization_cell_size = 4.0
 disable_particles_below = -50
 fluid_viscosity = 0.2
+boundary_friction_coefficient = 1.5
 boundary_viscosity = 0.2
 # boundary_pressure_acceleration_weighting = 0.7 # gamma
 boundary_pressure_acceleration_weighting = 1.0 # gamma
@@ -23,15 +29,18 @@ boundary_rest_volume_weighting = 1.0           # gamma
 stiffness = 15000000.0 # k
 # global pressure
 # solver_iterations = 5 # deprecated
-target_density_error = 0.05  # in percent of rest volume
+target_volume_error = 0.05   # in percent of rest volume
+target_contact_error = 0.005 # in percent of cell volume
+target_friction_error = 1e-3 # in units of velocity
 relaxation_factor = 0.5      # omega
 min_diagonal_element = 1e-12 # epsilon
 
 # constant time step
-time_increment = 0.006
+# time_increment = 0.006
 # cfl time step
-# max_time_increment = 0.02
-# cfl_number = 0.4
+max_time_increment = 0.02
+cfl_number = 0.4
+cfl_number_rigid = 0.4
 
 [[parameters.fluid]]
 id = 0

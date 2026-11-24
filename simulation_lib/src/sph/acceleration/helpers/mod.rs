@@ -1,5 +1,10 @@
 //! Acceleration helper functions and structs module
-//!
+pub mod contact_lcp;
+pub mod fluid_lcp;
+pub mod gravity;
+pub mod sph_pressure_acceleration;
+pub mod sph_viscosity_acceleration;
+
 use nalgebra::Vector3;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -8,10 +13,6 @@ use crate::{
     iteration::{FeatureIterMut, zip_enumerate_mut},
     sph::{SystemParameters, fluid::Fluid},
 };
-
-pub mod gravity;
-pub mod pressure_acceleration;
-pub mod viscosity_acceleration;
 
 /// reset acceleration, i. e. set it to 0.
 pub fn reset_acceleration(fluid: &mut Fluid) {
@@ -94,6 +95,7 @@ mod tests {
             time_increment,
             rest_density_grid_spacing,
             kernel_support_radius,
+            4.0,
             -1e9,
             0.0,
             0.0,
@@ -104,8 +106,10 @@ mod tests {
         let mut params = SystemParameters::new(
             0.4,
             0.5,
+            0.5,
             rest_density_grid_spacing,
             kernel_support_radius,
+            4.0,
             -1e9,
             0.0,
             0.0,

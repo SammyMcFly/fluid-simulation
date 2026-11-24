@@ -1,30 +1,38 @@
-//! NNCG mit beta = clamp(ratio, 0, 1).
-use super::{BlockValue, LcpSolver, NncgCore};
+//! NNCG mit beta = ratio, reset if > 1.
+use crate::lcp_solver::NncgBlock;
 
-/// NNCG mit beta = clamp(ratio, 0, 1).
+use super::{BlockValue, LcpSolver};
+
+/// NNCG mit beta = ratio, reset if > 1.
 #[derive(Debug, Clone, Default)]
-pub struct NncgReset<T>(NncgCore<T>);
+pub struct NncgReset<T>(NncgBlock<T>);
 
 impl<T: BlockValue> LcpSolver<T> for NncgReset<T> {
     fn reset(&mut self, len: usize) {
         self.0.reset(len);
     }
-    fn start(&mut self, x: &mut [T], x_jacobi: Vec<T>) {
-        self.0.start(x, x_jacobi);
+    fn start(&mut self, x: &mut [T], x_jacobi: &[T]) -> f64 {
+        self.0.start(x, x_jacobi)
     }
-    fn step<F>(&mut self, x: &mut [T], x_jacobi: Vec<T>, frozen: bool, accept: F)
-    where
+    fn step<F>(
+        &mut self,
+        x: &mut [T],
+        x_jacobi: &[T],
+        grad: &[T],
+        beta: f64,
+        frozen: bool,
+        accept: F,
+    ) where
         F: Fn(usize, T) -> Option<T> + Sync,
     {
-        let (grad, ratio) = self.0.advance(x, &x_jacobi);
         if frozen {
             self.0.freeze();
             return;
         }
-        if ratio > 1.0 {
-            self.0.fall_back(x, &x_jacobi);
+        if beta > 1.0 {
+            self.0.fall_back(x, x_jacobi);
             return;
         }
-        self.0.extrapolate(x, &x_jacobi, &grad, ratio, accept);
+        self.0.extrapolate(x, x_jacobi, grad, beta, accept);
     }
 }

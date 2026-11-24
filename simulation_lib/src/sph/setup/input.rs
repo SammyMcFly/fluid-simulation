@@ -29,7 +29,7 @@ use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use crate::lcp_solver::LcpSolverVariant;
 use crate::neighbor_search::NeighborSearchVariant;
 use crate::sph::GravityMode;
-use crate::sph::acceleration::PressureSolverVariant;
+use crate::sph::acceleration::AccelerationSchemeVariant;
 use crate::sph::boundary_handling::BoundaryHandlingVariant;
 use crate::sph::integration_schemes::IntegrationSchemeVariant;
 use crate::sph::kernel::KernelFnVariant;
@@ -115,12 +115,13 @@ pub struct Procedures {
     /// [`IntegrationSchemeVariant::TakePredicted`].
     pub integration_scheme: IntegrationSchemeVariant,
 
-    /// Pressure solver determining how incompressibility is enforced.
+    /// Acceleration scheme that determines how accelerations are
+    /// calculated and how contacts are resolved (pressure solver).
     ///
     /// State-equation solvers are governed by [`Parameters::stiffness`]; iterative
     /// solvers by [`Parameters::target_density_error`],
     /// [`Parameters::relaxation_factor`] and [`Parameters::min_diagonal_element`].
-    pub pressure_solver: PressureSolverVariant,
+    pub acceleration_scheme: AccelerationSchemeVariant,
 
     /// Acceleration structure used to find neighboring particles.
     ///
@@ -190,6 +191,8 @@ pub struct Parameters {
     /// conservative.
     #[cfg(feature = "cfl_time_step")]
     pub cfl_number: f64,
+    #[cfg(feature = "cfl_time_step")]
+    pub cfl_number_rigid: f64,
 
     /// Spacing of the regular grid used to sample geometry into particles and to
     /// compute rest volumes.
@@ -204,6 +207,9 @@ pub struct Parameters {
     /// Also sizes the cells of the neighbor search: larger values mean more neighbors
     /// per particle, smoother fields and higher cost per step.
     pub kernel_support_radius: f64,
+
+    /// Volume Map cubic serendipity discretization cell size.
+    pub discretization_cell_size: f64,
 
     /// Height threshold below which particles are deactivated.
     ///
@@ -223,6 +229,10 @@ pub struct Parameters {
     /// Controls the amount of friction at walls: `0.0` approximates a free-slip
     /// boundary, larger values approach no-slip.
     pub boundary_viscosity: f64,
+
+    /// Friction coefficient of boundary that determines the
+    /// amount of Coulomb friction between colliding dynamic boundaries.
+    pub boundary_friction_coefficient: f64,
 
     /// Weighting of the boundary contribution to the pressure acceleration of fluid
     /// particles.
@@ -247,12 +257,21 @@ pub struct Parameters {
 
     // /// Number of iterations to perform in the iterative pressure solver.
     // solver_iterations: u32,
-    /// Density error at which an iterative pressure solver is considered converged,
+    /// Volume/density error at which an iterative pressure solver is considered converged,
     /// in percent of the rest density (e.g. `0.01` means 0.01 %). Converted to a
     /// fraction in the solver constructors.
     ///
     /// Ignored by state-equation solvers.
-    pub target_density_error: f64,
+    pub target_volume_error: f64,
+
+    /// Volume/density error  at which an iterative pressure solver that solves the
+    /// rigid contact problem is considered converged, in percent of the rest density
+    /// (e.g. `0.01` means 0.01 %).
+    pub target_contact_error: f64,
+
+    /// Friction error at which an iterative pressure solver is considered converged,
+    /// in units of velocity.
+    pub target_friction_error: f64,
 
     /// Relaxation factor of the iterative pressure solver's update.
     ///

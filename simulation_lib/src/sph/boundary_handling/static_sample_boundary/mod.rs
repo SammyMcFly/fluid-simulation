@@ -10,11 +10,12 @@ use crate::neighbor_search::NeighborList;
 use crate::neighbor_search::NeighborSearch;
 use crate::render_info::RenderPose;
 use crate::render_info::{BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization};
-use crate::sph::boundary_handling::BoundaryConstructionError;
 use crate::sph::boundary_handling::{
-    Boundary, BoundaryCheckpoint, BoundaryHandling, ForceOntoBoundary, RequestMode,
-    RigidBodyMotion, RigidBodyMotionCheckpoint,
+    Boundary, BoundaryCheckpoint, BoundaryHandling, ContactLcpMerit, ContactLcpResiduals,
+    ContactLcpVariables, DynamicBoundaryHandling, ForceOntoBoundary, RequestMode, RigidBodyMotion,
+    RigidBodyMotionCheckpoint,
 };
+use crate::sph::boundary_handling::{BoundaryConstructionError, ContactLcpResolvable};
 use crate::sph::fluid::Len;
 // use crate::sph::boundary_handling::BoundaryParameters;
 use crate::sph::kernel::KernelFn;
@@ -51,6 +52,7 @@ impl BoundaryHandling for StaticSampleBoundary {
         boundary: &StaticBoundaryDef,
         rest_density_grid_spacing: f64,
         _kernel_support_radius: f64,
+        _discretizaton_cell_size: f64,
         _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError> {
         // apply transformation
@@ -82,6 +84,7 @@ impl BoundaryHandling for StaticSampleBoundary {
         boundary: &DynamicBoundaryDef,
         rest_density_grid_spacing: f64,
         _kernel_support_radius: f64,
+        _discretizaton_cell_size: f64,
         _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError> {
         // apply scale
@@ -223,44 +226,6 @@ impl BoundaryHandling for StaticSampleBoundary {
             .map(|b| b as &mut dyn Boundary)
     }
 
-    fn add_force(&mut self, force: &ForceOntoBoundary) {
-        if let Some(b) = self.boundaries.get_mut(force.id) {
-            b.add_force(force);
-        }
-    }
-
-    fn reset_extra_forces(&mut self) {
-        for b in &mut self.boundaries {
-            b.reset_extra_force();
-        }
-    }
-
-    fn add_extra_force(&mut self, force: &ForceOntoBoundary) {
-        if let Some(b) = self.boundaries.get_mut(force.id) {
-            b.add_extra_force(force);
-        }
-    }
-
-    fn commit_extra_force_and_torque(&mut self) {
-        self.boundaries.feature_iter_mut().for_each(|id_b| {
-            id_b.commit_extra_force_and_torque();
-        });
-    }
-
-    fn solve_contact_lcp(&mut self, _time_increment: f64) {
-        unimplemented!()
-    }
-
-    fn step_forward_in_time(&mut self, dt: f64) {
-        for b in &mut self.boundaries {
-            b.step_forward_in_time(dt);
-        }
-    }
-
-    fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
-        0.
-    }
-
     fn get_visualization(&self, selector: &BoundaryVisualization) -> BoundaryVisualization {
         match selector {
             BoundaryVisualization::TriangleMesh { coloring, .. } => {
@@ -319,6 +284,42 @@ impl BoundaryHandling for StaticSampleBoundary {
             }
         }
     }
+}
+
+impl DynamicBoundaryHandling for StaticSampleBoundary {
+    fn add_force(&mut self, force: &ForceOntoBoundary) {
+        if let Some(b) = self.boundaries.get_mut(force.id) {
+            b.add_force(force);
+        }
+    }
+
+    fn reset_extra_forces(&mut self) {
+        for b in &mut self.boundaries {
+            b.reset_extra_force();
+        }
+    }
+
+    fn add_extra_force(&mut self, force: &ForceOntoBoundary) {
+        if let Some(b) = self.boundaries.get_mut(force.id) {
+            b.add_extra_force(force);
+        }
+    }
+
+    fn commit_extra_force_and_torque_and_reset(&mut self) {
+        self.boundaries.feature_iter_mut().for_each(|id_b| {
+            id_b.commit_extra_force_and_torque_and_reset();
+        });
+    }
+
+    fn step_forward_in_time(&mut self, dt: f64) {
+        for b in &mut self.boundaries {
+            b.step_forward_in_time(dt);
+        }
+    }
+
+    fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
+        0.
+    }
 
     fn get_checkpoint(&self) -> BoundaryCheckpoint {
         BoundaryCheckpoint {
@@ -344,6 +345,58 @@ impl BoundaryHandling for StaticSampleBoundary {
         for (boundary, saved) in self.boundaries.iter_mut().zip(&state.dynamic_states) {
             boundary.restore_from_checkpoint(saved);
         }
+    }
+}
+
+impl ContactLcpResolvable for StaticSampleBoundary {
+    fn prepare_contact_lcp(&mut self, time_increment: f64) {
+        unimplemented!()
+    }
+
+    fn contact_count(&self) -> usize {
+        unimplemented!()
+    }
+
+    fn add_contact_forces(&mut self, variables: &ContactLcpVariables) {
+        unimplemented!()
+    }
+
+    fn calculate_pred_velocities(&mut self) {
+        unimplemented!()
+    }
+
+    fn contact_residuals(&self, output: &mut ContactLcpResiduals) {
+        unimplemented!()
+    }
+
+    fn contact_jacobi_step(
+        &self,
+        variables: &ContactLcpVariables,
+        residuals: &ContactLcpResiduals,
+        friction_coefficient: f64,
+        relaxation_factor: f64,
+    ) -> ContactLcpVariables {
+        unimplemented!()
+    }
+
+    fn accept_contact_friction(
+        &self,
+        cell: usize,
+        pressure: f64,
+        candidate: Vector3<f64>,
+        friction_coefficient: f64,
+    ) -> Option<Vector3<f64>> {
+        unimplemented!()
+    }
+
+    fn contact_merit(
+        &mut self,
+        variables: &ContactLcpVariables,
+        residuals: &ContactLcpResiduals,
+        merits: &mut ContactLcpMerit,
+        friction_coefficient: f64,
+    ) {
+        unimplemented!()
     }
 }
 
@@ -447,7 +500,7 @@ impl Boundary for BoundaryType {
         match self {
             Self::StaticBoundary { .. } => {}
             Self::DynamicBoundary { state, .. } => {
-                state.add_extra_force(&force);
+                state.add_extra_force(force);
             }
         }
     }
@@ -456,8 +509,19 @@ impl Boundary for BoundaryType {
         match self {
             Self::StaticBoundary { .. } => {}
             Self::DynamicBoundary { state, .. } => {
-                state.reset_extra_forces();
+                state.reset_extra_forces_and_pred_vel();
             }
+        }
+    }
+
+    // impl Boundary for BoundaryType
+    fn max_surface_speed(&self) -> f64 {
+        match self {
+            Self::StaticBoundary { .. } => 0.0,
+            Self::DynamicBoundary { velocity, .. } => velocity
+                .feature_iter()
+                .fold(|| 0.0_f64, |max, v| max.max(v.norm()))
+                .reduce(|| 0.0_f64, f64::max),
         }
     }
 
@@ -704,11 +768,11 @@ impl BoundaryType {
         }
     }
 
-    fn commit_extra_force_and_torque(&mut self) {
+    fn commit_extra_force_and_torque_and_reset(&mut self) {
         match self {
             Self::StaticBoundary { .. } => {}
             Self::DynamicBoundary { state, .. } => {
-                state.commit_extra_force_and_torque();
+                state.commit_extra_force_and_torque_and_reset();
             }
         }
     }

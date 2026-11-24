@@ -15,7 +15,6 @@ pub use static_sample_boundary::StaticSampleBoundary;
 pub use volume_map_boundary::VolumeMapBoundary;
 
 use crate::{
-    lcp_solver::LcpSolverVariant,
     neighbor_search::NeighborSearch,
     render_info::BoundaryVisualization,
     sph::kernel::KernelFn,
@@ -38,10 +37,10 @@ pub enum BoundaryHandlingVariant {
     VolumeMapBoundary,
 }
 
-pub trait BoundaryHandling: Send + Sync + Clone {
+pub trait BoundaryHandling:
+    DynamicBoundaryHandling + ContactLcpResolvable + Send + Sync + Clone
+{
     fn new() -> Self;
-
-    fn set_contact_solver(&mut self, _variant: LcpSolverVariant) {}
 
     fn is_empty(&self) -> bool;
 
@@ -51,6 +50,7 @@ pub trait BoundaryHandling: Send + Sync + Clone {
         boundary: &StaticBoundaryDef,
         rest_density_grid_spacing: f64,
         kernel_support_radius: f64,
+        discretizaton_cell_size: f64,
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError>;
 
@@ -60,6 +60,7 @@ pub trait BoundaryHandling: Send + Sync + Clone {
         boundary: &DynamicBoundaryDef,
         rest_density_grid_spacing: f64,
         kernel_support_radius: f64,
+        discretizaton_cell_size: f64,
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError>;
 
@@ -94,21 +95,21 @@ pub trait BoundaryHandling: Send + Sync + Clone {
     #[cfg(not(feature = "parallel"))]
     fn feature_iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_;
 
+    fn get_visualization(&self, selector: &BoundaryVisualization) -> BoundaryVisualization;
+}
+
+pub trait DynamicBoundaryHandling {
     fn add_force(&mut self, force: &ForceOntoBoundary);
 
     fn reset_extra_forces(&mut self);
 
     fn add_extra_force(&mut self, force: &ForceOntoBoundary);
 
-    fn commit_extra_force_and_torque(&mut self);
-
-    fn solve_contact_lcp(&mut self, time_increment: f64);
+    fn commit_extra_force_and_torque_and_reset(&mut self);
 
     fn step_forward_in_time(&mut self, time_increment: f64);
 
     fn get_fluid_depth(&self, fluid_volume: f64) -> f64;
-
-    fn get_visualization(&self, selector: &BoundaryVisualization) -> BoundaryVisualization;
 
     /// Captures the dynamic state of all boundaries for later restoration via
     /// [`Self::restore_from_checkpoint`].
@@ -123,10 +124,6 @@ pub trait BoundaryHandling: Send + Sync + Clone {
     /// consistent.
     fn restore_from_checkpoint(&mut self, state: &BoundaryCheckpoint);
 }
-
-// pub trait RigidContactSystem: Send + Sync {
-//
-// }
 
 pub trait Boundary: Send + Sync {
     fn is_dynamic(&self) -> bool {
@@ -155,6 +152,8 @@ pub trait Boundary: Send + Sync {
 
     fn reset_extra_force(&mut self);
 
+    fn max_surface_speed(&self) -> f64;
+
     fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize];
 
     fn neighbor_position(&self, id: usize) -> &Point3<f64>;
@@ -178,6 +177,71 @@ pub struct ForceOntoBoundary {
     pub id: usize,
     pub force: Vector3<f64>,
     pub force_location: Point3<f64>,
+}
+
+/// Contact unknowns for one solver iterate.
+#[derive(Debug, Clone, Default)]
+pub struct ContactLcpVariables {
+    pub pressure: Vec<f64>,
+    pub friction: Vec<Vector3<f64>>,
+}
+
+/// Residuals evaluated using the current fluid and contact forces.
+#[derive(Debug, Clone, Default)]
+pub struct ContactLcpResiduals {
+    pub volume_error: Vec<f64>,
+    pub tangential_velocity: Vec<Vector3<f64>>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ContactLcpMerit {
+    pub pressure: f64,
+    pub friction: f64,
+}
+
+pub trait ContactLcpResolvable: Send + Sync {
+    /// Build contact cells and precompute their geometry and diagonals.
+    /// Called once per time step, before the iterative solve.
+    fn prepare_contact_lcp(&mut self, time_increment: f64);
+
+    fn contact_count(&self) -> usize;
+
+    /// Add the contact forces for the supplied iterate to the bodies'
+    /// extra-force accumulators. Does NOT reset them.
+    fn add_contact_forces(&mut self, variables: &ContactLcpVariables);
+
+    fn calculate_pred_velocities(&mut self);
+
+    /// Evaluate contact residuals using the bodies' current trial velocities.
+    fn contact_residuals(&self, output: &mut ContactLcpResiduals);
+
+    /// Calculate candidates from the supplied iterate and residuals.
+    fn contact_jacobi_step(
+        &self,
+        variables: &ContactLcpVariables,
+        residuals: &ContactLcpResiduals,
+        friction_coefficient: f64,
+        relaxation_factor: f64,
+    ) -> ContactLcpVariables;
+
+    /// Validate/project an extrapolated friction candidate using the
+    /// pressure iterate from which the Jacobi candidate was computed.
+    fn accept_contact_friction(
+        &self,
+        cell: usize,
+        pressure: f64,
+        candidate: Vector3<f64>,
+        friction_coefficient: f64,
+    ) -> Option<Vector3<f64>>;
+
+    /// Return separate convergence measurements.
+    fn contact_merit(
+        &mut self,
+        variables: &ContactLcpVariables,
+        residuals: &ContactLcpResiduals,
+        merits: &mut ContactLcpMerit,
+        friction_coefficient: f64,
+    );
 }
 
 /// Snapshot of the dynamic state of all boundaries in a [`BoundaryHandling`]

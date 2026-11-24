@@ -435,9 +435,6 @@ pub(crate) use zip_enumerate_mut;
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "parallel")]
-    use rayon::prelude::*;
-
     // ─── for_each: 1 mutable field ───────────────────────────────────────
 
     #[test]

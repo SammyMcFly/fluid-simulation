@@ -10,21 +10,20 @@ use parry3d_f64::query::PointQuery;
 use parry3d_f64::shape::{Shape, TriMesh};
 #[cfg(feature = "parallel")]
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
-use rigid_contact::{ContactIterate, ContactProblem, FRICTION_COEFFICIENT};
 
 use crate::collision_detection::{BroadPhaseCD, BroadPhaseProxy, BvhBroadPhase, WorldAABB};
 use crate::iteration::{FeatureIter, FeatureIterMut, zip_enumerate_mut};
-use crate::lcp_solver::{LcpSolver, LcpSolverVariant};
 use crate::neighbor_search::NeighborSearch;
 use crate::render_info::{
     BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization, RenderPose,
 };
 use crate::sph::boundary_handling::volume_map_boundary::rigid_contact::{
-    BodyScratch, ContactIterate, ContactProblem, FRICTION_COEFFICIENT,
+    accumulate_extra_forces, predicted_tangential_velocity, predicted_volume_error,
 };
 use crate::sph::boundary_handling::{
-    Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryHandling, ForceOntoBoundary,
-    RequestMode, RigidBodyMotion, RigidBodyMotionCheckpoint,
+    Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryHandling, ContactLcpMerit,
+    ContactLcpResiduals, ContactLcpResolvable, ContactLcpVariables, DynamicBoundaryHandling,
+    ForceOntoBoundary, RequestMode, RigidBodyMotion, RigidBodyMotionCheckpoint,
 };
 use crate::sph::kernel::{CubicBSpline3D, KernelFn};
 use crate::sph::setup::input::{DynamicBoundaryDef, StaticBoundaryDef};
@@ -34,6 +33,7 @@ use crate::utilities::discretization::{
 };
 use crate::utilities::triangle_mesh::{MeshContainer, RenderMesh};
 use crate::utilities::{euler_deg_to_quaternion, vector};
+use rigid_contact::ContactProblem;
 
 fn ball_volume(radius: f64) -> f64 {
     4.0 / 3.0 * std::f64::consts::PI * radius.powi(3)
@@ -46,16 +46,11 @@ pub struct VolumeMapBoundary<B: BroadPhaseCD = BvhBroadPhase> {
     rest_density_grid_spacing: f64,
     kernel_support_radius: f64,
     contact_problem: ContactProblem,
-    contact_iterate: ContactIterate,
+    // contact_iterate: ContactIterate,
 }
 
 impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
     const GAUSS_LEGENDRE_QUADRATURE_DEGREE: usize = 30;
-
-    const ITERATIONS_WARN_LIMIT: u32 = 100;
-
-    const FB_TOLERANCE_PRESSURE: f64 = 1e-5;
-    const FB_TOLERANCE_FRICTION: f64 = 1e-3;
 
     fn distance(signed_distance: f64, kernel_support_radius: f64) -> f64 {
         // // d1
@@ -119,154 +114,21 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
             .collect();
         let pairs = self.broad_phase.colliding_pairs(&proxies);
 
-        self.contact_problem = ContactProblem::prepare(
+        self.contact_problem.prepare(
             &self.boundaries,
             &pairs,
             self.kernel_support_radius,
             time_increment,
         );
 
-        self.contact_iterate.reset(self.contact_problem.len());
-        self.reset_extra_forces();
-    }
-
-    fn converged(convergence_measurement: f64, tolerance: f64, solver_iteration: u32) -> bool {
-        // println!(
-        //     "convergence_measurement: {}, tolerance: {}, solver_iteration: {}",
-        //     convergence_measurement, tolerance, solver_iteration
-        // );
-        if solver_iteration == Self::ITERATIONS_WARN_LIMIT {
-            tracing::warn!("Solver exceeded {} iterations", Self::ITERATIONS_WARN_LIMIT);
-        }
-        if convergence_measurement < tolerance {
-            return true;
-        }
-        false
-    }
-
-    /// Solves the rigid-rigid contact pressure LCP for all currently
-    /// active cells via NNCG-accelerated Jacobi iteration (Probst &
-    /// Teschner, Algorithm 2, extended with the SDF-quadrature-based
-    /// `V_c^err`), and commits the resulting contact forces/torques onto
-    /// the involved `RigidBodyMotion`s.
-    ///
-    /// Note: this only *adds* to `motion.force`/`motion.torque` — it does
-    /// NOT call `step_forward_in_time`. The caller (`step_forward_in_time`
-    /// of this `BoundaryHandling` impl) must still integrate afterwards.
-    fn solve_for_p_c(&mut self, fb_tolerance_pressure: f64, fb_tolerance_friction: f64) {
-        let problem = &self.contact_problem;
-        let iterate = &mut self.contact_iterate;
-        let n = problem.len();
-        if n == 0 {
-            return;
-        }
-
-        // ── Start: erster Jacobi-Schritt mit p = 0 ──
-        iterate.reset(n);
-        iterate.update_residuals(problem, &mut self.boundaries);
-        let (p1, lambda1) = problem.jacobi_step(iterate);
-
-        iterate.solver_p.start(&mut iterate.p, p1);
-        iterate.solver_lambda.start(&mut iterate.lambda, lambda1);
-
-        iterate.update_residuals(problem, &mut self.boundaries);
-
-        // ── LcpSolver loop ──
-        let mut solver_iteration = 0;
-        while !(Self::converged(
-            iterate.fb_pressure(problem),
-            fb_tolerance_pressure,
-            solver_iteration,
-        ) && Self::converged(
-            iterate.fb_friction(problem),
-            fb_tolerance_friction,
-            solver_iteration,
-        )) {
-            let pressure_ok = Self::converged(
-                iterate.fb_pressure(problem),
-                fb_tolerance_pressure,
-                solver_iteration,
-            );
-            // let merit: f64 = self
-            //     .v_err
-            //     .iter()
-            //     .map(|v| v.min(0.0).powi(2))
-            //     .sum::<f64>()
-            //     .sqrt();
-            // tracing::info!(solver_iteration, merit, "merit");
-            let (p_jacobi, lambda_jacobi) = problem.jacobi_step(iterate);
-
-            // Friction first: friction cone uses the old p.
-            {
-                let p_old = &iterate.p;
-                let cells = &problem.cells;
-                iterate.solver_lambda.step(
-                    &mut iterate.lambda,
-                    lambda_jacobi,
-                    false,
-                    |i, candidate| {
-                        let tangential = cells[i].tangential_projection * candidate;
-                        let max_mag = FRICTION_COEFFICIENT * p_old[i] * cells[i].f_a.norm();
-                        (tangential.norm() <= max_mag).then_some(tangential)
-                    },
-                );
-            }
-            iterate
-                .solver_p
-                .step(&mut iterate.p, p_jacobi, pressure_ok, |_, candidate| {
-                    (candidate >= 0.0).then_some(candidate)
-                });
-
-            iterate.update_residuals(problem, &mut self.boundaries);
-
-            solver_iteration += 1;
-        }
-
-        #[cfg(feature = "logging")]
-        for (i, b) in self.boundaries.iter().enumerate() {
-            if let Some(m) = b.motion() {
-                let f = m.extra_force();
-                let t = m.extra_torque();
-                let mut f_p = Vector3::zeros();
-                for (c, p) in problem.cells.iter().zip(&iterate.p) {
-                    if c.body_a == i {
-                        f_p += *p * c.f_a;
-                    }
-                    if c.body_b == i {
-                        f_p += *p * c.f_b;
-                    }
-                }
-                let n_cells = problem
-                    .cells
-                    .iter()
-                    .filter(|c| c.body_a == i || c.body_b == i)
-                    .count();
-                let p_max = iterate.p.iter().cloned().fold(0.0, f64::max);
-                tracing::debug!(
-                    body = i,
-                    f = ?f.as_slice(),
-                    torque = ?t.as_slice(),
-                    f_pressure = ?f_p.as_slice(),
-                    weight = m.mass() * 9.81, // adapt to your gravity
-                    n_cells,
-                    p_max,
-                    iterations = solver_iteration,
-                    "CONTACT-WRENCH"
-                );
-            }
-        }
-        // tracing::info!("final solver_iteration: {}", solver_iteration);
-        self.commit_extra_force_and_torque();
+        // self.contact_iterate.reset(self.contact_problem.len());
+        // self.reset_extra_forces();
     }
 }
 
 impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
     fn new() -> Self {
         Self::default()
-    }
-
-    fn set_contact_solver(&mut self, variant: LcpSolverVariant) {
-        self.contact_iterate.set_solver(variant);
     }
 
     fn is_empty(&self) -> bool {
@@ -279,6 +141,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         boundary: &StaticBoundaryDef,
         rest_density_grid_spacing: f64,
         kernel_support_radius: f64,
+        discretizaton_cell_size: f64,
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError> {
         mesh.transform(
@@ -287,7 +150,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
             &boundary.scale,
         );
         let trimesh = mesh.trimesh();
-        let dx = rest_density_grid_spacing * 4.; // TODO
+        let dx = rest_density_grid_spacing * discretizaton_cell_size;
         let fields = DiscretizedBoundaryFields::new(
             trimesh,
             dx,
@@ -332,6 +195,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         boundary: &DynamicBoundaryDef,
         rest_density_grid_spacing: f64,
         kernel_support_radius: f64,
+        discretizaton_cell_size: f64,
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError> {
         mesh.transform(&[0., 0., 0.], &[0., 0., 0.], &boundary.scale);
@@ -359,7 +223,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         let global_center_of_mass = Point3::from(Vector3::from(boundary.translation))
             + orientation.transform_vector(&local_com_vec);
         // discretize the mesh
-        let dx = rest_density_grid_spacing * 4.; // TODO
+        let dx = rest_density_grid_spacing * discretizaton_cell_size; // TODO
         let fields = DiscretizedBoundaryFields::new(
             trimesh,
             dx,
@@ -680,46 +544,6 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
             .map(|b| b as &mut dyn Boundary)
     }
 
-    fn add_force(&mut self, force: &ForceOntoBoundary) {
-        if let Some(b) = self.boundaries.get_mut(force.id) {
-            b.add_force(force);
-        }
-    }
-
-    fn reset_extra_forces(&mut self) {
-        self.boundaries.feature_iter_mut().for_each(|id_b| {
-            id_b.reset_extra_force();
-        });
-    }
-
-    fn add_extra_force(&mut self, force: &ForceOntoBoundary) {
-        if let Some(b) = self.boundaries.get_mut(force.id) {
-            b.add_extra_force(force);
-        }
-    }
-
-    fn commit_extra_force_and_torque(&mut self) {
-        self.boundaries.feature_iter_mut().for_each(|id_b| {
-            id_b.commit_extra_force_and_torque();
-        });
-    }
-
-    fn solve_contact_lcp(&mut self, time_increment: f64) {
-        // Rigid-rigid contact: it adds to forces and torques to bodies due to contact handling.
-        self.generate_contact_cells(time_increment);
-        self.solve_for_p_c(Self::FB_TOLERANCE_PRESSURE, Self::FB_TOLERANCE_FRICTION);
-    }
-
-    fn step_forward_in_time(&mut self, time_increment: f64) {
-        self.boundaries.feature_iter_mut().for_each(|id_b| {
-            id_b.step_forward_in_time(time_increment);
-        });
-    }
-
-    fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
-        0.
-    }
-
     fn get_visualization(&self, selector: &BoundaryVisualization) -> BoundaryVisualization {
         match selector {
             BoundaryVisualization::TriangleMesh { coloring, .. } => {
@@ -754,6 +578,42 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
             }
         }
     }
+}
+
+impl<B: BroadPhaseCD> DynamicBoundaryHandling for VolumeMapBoundary<B> {
+    fn add_force(&mut self, force: &ForceOntoBoundary) {
+        if let Some(b) = self.boundaries.get_mut(force.id) {
+            b.add_force(force);
+        }
+    }
+
+    fn reset_extra_forces(&mut self) {
+        self.boundaries.feature_iter_mut().for_each(|id_b| {
+            id_b.reset_extra_force();
+        });
+    }
+
+    fn add_extra_force(&mut self, force: &ForceOntoBoundary) {
+        if let Some(b) = self.boundaries.get_mut(force.id) {
+            b.add_extra_force(force);
+        }
+    }
+
+    fn commit_extra_force_and_torque_and_reset(&mut self) {
+        self.boundaries.feature_iter_mut().for_each(|id_b| {
+            id_b.commit_extra_force_and_torque_and_reset();
+        });
+    }
+
+    fn step_forward_in_time(&mut self, time_increment: f64) {
+        self.boundaries.feature_iter_mut().for_each(|id_b| {
+            id_b.step_forward_in_time(time_increment);
+        });
+    }
+
+    fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
+        0.
+    }
 
     fn get_checkpoint(&self) -> BoundaryCheckpoint {
         BoundaryCheckpoint {
@@ -779,6 +639,103 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         for (boundary, saved) in self.boundaries.iter_mut().zip(&state.dynamic_states) {
             boundary.restore_from_checkpoint(saved);
         }
+    }
+}
+
+impl<B: BroadPhaseCD> ContactLcpResolvable for VolumeMapBoundary<B> {
+    fn prepare_contact_lcp(&mut self, time_increment: f64) {
+        self.generate_contact_cells(time_increment);
+    }
+
+    fn contact_count(&self) -> usize {
+        self.contact_problem.cells.len()
+    }
+
+    fn add_contact_forces(&mut self, variables: &ContactLcpVariables) {
+        assert_eq!(variables.pressure.len(), self.contact_problem.len());
+        assert_eq!(variables.friction.len(), self.contact_problem.len());
+
+        accumulate_extra_forces(
+            &self.contact_problem.cells,
+            &self.contact_problem.body_cell_index,
+            &variables.pressure,
+            &variables.friction,
+            &mut self.boundaries,
+        );
+    }
+
+    fn calculate_pred_velocities(&mut self) {
+        self.boundaries.feature_iter_mut().for_each(|id_b| {
+            id_b.calculate_predicted_velocities(self.contact_problem.time_increment);
+        });
+    }
+
+    fn contact_residuals(&self, output: &mut ContactLcpResiduals) {
+        assert_eq!(output.volume_error.len(), self.contact_problem.len());
+        assert_eq!(output.tangential_velocity.len(), self.contact_problem.len());
+
+        predicted_volume_error(
+            &self.boundaries,
+            &self.contact_problem.cells,
+            self.contact_problem.time_increment,
+            &mut output.volume_error,
+        );
+        predicted_tangential_velocity(
+            &self.boundaries,
+            &self.contact_problem.cells,
+            &mut output.tangential_velocity,
+        );
+    }
+
+    fn contact_jacobi_step(
+        &self,
+        variables: &ContactLcpVariables,
+        residuals: &ContactLcpResiduals,
+        friction_coefficient: f64,
+        relaxation_factor: f64,
+    ) -> ContactLcpVariables {
+        let (pressure, friction) = self.contact_problem.projected_jacobi_step(
+            &variables.pressure,
+            &residuals.volume_error,
+            &variables.friction,
+            &residuals.tangential_velocity,
+            relaxation_factor,
+            friction_coefficient,
+        );
+        ContactLcpVariables { pressure, friction }
+    }
+
+    fn accept_contact_friction(
+        &self,
+        cell: usize,
+        pressure: f64,
+        candidate: Vector3<f64>,
+        friction_coefficient: f64,
+    ) -> Option<Vector3<f64>> {
+        self.contact_problem.accept_contact_friction(
+            cell,
+            pressure,
+            candidate,
+            friction_coefficient,
+        )
+    }
+
+    fn contact_merit(
+        &mut self,
+        variables: &ContactLcpVariables,
+        residuals: &ContactLcpResiduals,
+        merits: &mut ContactLcpMerit,
+        friction_coefficient: f64,
+    ) {
+        merits.pressure = self
+            .contact_problem
+            .fb_pressure(&variables.pressure, &residuals.volume_error);
+        merits.friction = self.contact_problem.fb_friction(
+            &variables.pressure,
+            &variables.friction,
+            &residuals.tangential_velocity,
+            friction_coefficient,
+        )
     }
 }
 
@@ -1125,7 +1082,21 @@ impl Boundary for BoundaryType {
         match self {
             Self::StaticBoundary { .. } => {}
             Self::DynamicBoundary { state, .. } => {
-                state.reset_extra_forces();
+                state.reset_extra_forces_and_pred_vel();
+            }
+        }
+    }
+
+    fn max_surface_speed(&self) -> f64 {
+        match self {
+            Self::StaticBoundary { .. } => 0.0,
+            Self::DynamicBoundary {
+                state,
+                bounding_box,
+                ..
+            } => {
+                let r_max = bounding_box.center.coords.norm() + bounding_box.half_extents.norm();
+                state.velocity_at_cm().norm() + state.angular_velocity().norm() * r_max
             }
         }
     }
@@ -1345,11 +1316,11 @@ impl BoundaryType {
         }
     }
 
-    fn commit_extra_force_and_torque(&mut self) {
+    fn commit_extra_force_and_torque_and_reset(&mut self) {
         match self {
             Self::StaticBoundary { .. } => {}
             Self::DynamicBoundary { state, .. } => {
-                state.commit_extra_force_and_torque();
+                state.commit_extra_force_and_torque_and_reset();
             }
         }
     }
@@ -2297,7 +2268,6 @@ mod tests {
             rest_density_grid_spacing: 0.0,
             kernel_support_radius: 0.2,
             contact_problem: ContactProblem::default(),
-            contact_iterate: ContactIterate::default(),
         };
 
         let within_range = 0.5;
@@ -2422,7 +2392,6 @@ mod tests {
             rest_density_grid_spacing: 0.0,
             kernel_support_radius: 0.0,
             contact_problem: ContactProblem::default(),
-            contact_iterate: ContactIterate::default(),
         };
 
         let within_range = 0.5;

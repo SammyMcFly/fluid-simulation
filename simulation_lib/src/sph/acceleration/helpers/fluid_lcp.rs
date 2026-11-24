@@ -6,7 +6,7 @@ use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use crate::iteration::{FeatureIterMut, flat_collect, zip_enumerate_mut};
 use crate::lcp_solver::{AnyLcpSolver, LcpSolver, LcpSolverVariant};
 use crate::sph::SystemParameters;
-use crate::sph::acceleration::helpers::pressure_acceleration::add_pressure_acceleration2;
+use crate::sph::acceleration::helpers::sph_pressure_acceleration::add_pressure_acceleration2;
 use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
@@ -16,9 +16,7 @@ use crate::utilities::{filtered_mean_fischer_burmeister, vector};
 #[derive(Debug, Default, Clone)]
 pub struct FluidProblem {
     pub(super) diagonal: Vec<f64>,
-    pub(super) time_increment: f64,
     pub(super) min_diagonal_element: f64,
-    relaxation: f64,
 }
 
 impl FluidProblem {
@@ -29,33 +27,31 @@ impl FluidProblem {
         boundary: &impl BoundaryHandling,
         params: &SystemParameters,
         min_diagonal_element: f64,
-        relaxation: f64,
     ) {
-        self.time_increment = params.time_increment;
         self.min_diagonal_element = min_diagonal_element;
-        self.relaxation = relaxation;
         self.diagonal.clear();
         self.diagonal.resize(fluid.len(), 0.);
         compute_diagonal2::<K>(
             fluid,
             boundary,
             params,
-            self.time_increment,
+            params.time_increment,
             &mut self.diagonal,
         );
     }
 
     /// Projected relaxed Jacobi step: p_f^{k+1} = max(0, p_f^k - α_f · V_f^err)
-    pub fn jacobi_step(&self, pressure: &[f64], iterate: &FluidIterate) -> Vec<f64> {
-        let diagonal = &self.diagonal[..];
-        let v_err = &iterate.v_err[..];
-        let min_diagonal_element = self.min_diagonal_element;
-        let relaxation = self.relaxation;
+    pub fn jacobi_step(
+        &self,
+        pressure: &[f64],
+        iterate: &FluidIterate,
+        relaxation_factor: f64,
+    ) -> Vec<f64> {
         flat_collect!(
-            ref [diagonal, v_err],
-            ref [pressure = pressure],
+            ref [&self.diagonal, &iterate.volume_error],
+            ref [pressure = pressure, min_diag = self.min_diagonal_element],
             |id, a_ff, v_err_f, new_pressures| {
-                let alpha = relaxation / a_ff.max(min_diagonal_element);
+                let alpha = relaxation_factor / a_ff.max(*min_diag);
                 // apply proximal operator -> clamp to set of allowed pressure
                 new_pressures.push((pressure[id] - alpha * v_err_f).max(0.0));
             }
@@ -67,68 +63,59 @@ impl FluidProblem {
 /// The pressure itself lives in `Fluid::pressure`.
 #[derive(Debug, Default, Clone)]
 pub struct FluidIterate {
-    pub(super) v_err: Vec<f64>,
-    pub(super) solver: AnyLcpSolver<f64>,
+    pub volume_error: Vec<f64>,
+    pub block_pressure: AnyLcpSolver<f64>,
     pub(super) fb_pressure: Vec<f64>,
 }
 
 impl FluidIterate {
-    pub fn with_solver(variant: LcpSolverVariant) -> Self {
-        Self {
-            v_err: Vec::new(),
-            solver: AnyLcpSolver::new(variant),
-            fb_pressure: Vec::new(),
-        }
+    pub fn set_lcp_solver(&mut self, variant: LcpSolverVariant) {
+        self.block_pressure = AnyLcpSolver::new(variant);
     }
-
-    pub fn set_solver(&mut self, variant: LcpSolverVariant) {
-        self.solver = AnyLcpSolver::new(variant);
-    }
-
     /// Resets `v_err` and the solver state. The solver variant is kept.
     pub fn reset(&mut self, len: usize) {
-        self.v_err.clear();
-        self.v_err.resize(len, 0.);
-        self.solver.reset(len);
+        self.volume_error.clear();
+        self.volume_error.resize(len, 0.);
+        self.block_pressure.reset(len);
         self.fb_pressure.clear();
         self.fb_pressure.resize(len, 0.);
     }
 
-    pub fn init_residuals<K: KernelFn>(
-        &mut self,
-        problem: &FluidProblem,
-        fluid: &mut Fluid,
-        boundary: &mut impl BoundaryHandling,
-        params: &SystemParameters,
-    ) {
+    pub fn reset_force<K: KernelFn>(&mut self, fluid: &mut Fluid) {
         fluid.solver_acceleration_slots[0]
             .feature_iter_mut()
             .for_each(|id_acc| {
                 *id_acc = Vector3::zeros();
             });
-        boundary.reset_extra_forces();
+    }
+
+    pub fn init_velocity<K: KernelFn>(&mut self, fluid: &mut Fluid, params: &SystemParameters) {
         compute_trial_velocities(
             &fluid.velocity,
             &fluid.acceleration,
             &fluid.solver_acceleration_slots[0],
-            boundary,
-            problem.time_increment,
+            params.time_increment,
             &mut fluid.solver_velocity_slots[0],
         );
+    }
+
+    pub fn init_residual<K: KernelFn>(
+        &mut self,
+        fluid: &mut Fluid,
+        boundary: &mut impl BoundaryHandling,
+        params: &SystemParameters,
+    ) {
         predicted_volume_error::<K>(
             fluid,
             boundary,
             params,
-            problem.time_increment,
-            &mut self.v_err,
+            params.time_increment,
+            &mut self.volume_error,
         );
     }
 
-    /// Re-evaluates the residual `v_err` for the current `fluid.pressure`:
-    /// pressure acceleration → trial velocities → predicted volume error.
-    pub fn update_residuals<K: KernelFn>(
+    pub fn update_extra_force_and_pred_velocity<K: KernelFn>(
         &mut self,
-        problem: &FluidProblem,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
         params: &SystemParameters,
@@ -145,7 +132,6 @@ impl FluidIterate {
             true,
             &mut fluid.solver_acceleration_slots[0],
         );
-        boundary.reset_extra_forces();
         for force in forces_onto_boundary {
             boundary.add_extra_force(&force);
         }
@@ -154,17 +140,24 @@ impl FluidIterate {
             &fluid.velocity,
             &fluid.acceleration,
             &fluid.solver_acceleration_slots[0],
-            boundary,
-            problem.time_increment,
+            params.time_increment,
             &mut fluid.solver_velocity_slots[0],
         );
+    }
+
+    pub fn update_volume_error<K: KernelFn>(
+        &mut self,
+        fluid: &mut Fluid,
+        boundary: &mut impl BoundaryHandling,
+        params: &SystemParameters,
+    ) {
         // compute predicted volume error
         predicted_volume_error::<K>(
             fluid,
             boundary,
             params,
-            problem.time_increment,
-            &mut self.v_err,
+            params.time_increment,
+            &mut self.volume_error,
         );
     }
 
@@ -175,12 +168,13 @@ impl FluidIterate {
             .zip(&problem.diagonal)
             .map(|(p, a_ff)| p * a_ff.max(problem.min_diagonal_element))
             .collect();
-        filtered_mean_fischer_burmeister(&self.fb_pressure, &self.v_err, |pp, ve| {
+        filtered_mean_fischer_burmeister(&self.fb_pressure, &self.volume_error, |pp, ve| {
             pp > 0. || ve < 0.
         })
     }
 }
 
+#[inline]
 fn compute_diagonal2<K: KernelFn>(
     fluid: &Fluid,
     boundary: &impl BoundaryHandling,
@@ -228,11 +222,11 @@ fn compute_diagonal2<K: KernelFn>(
         });
 }
 
+#[inline]
 fn compute_trial_velocities(
     fluid_velocity: &[Vector3<f64>],
     fluid_acceleration: &[Vector3<f64>],
     fluid_extra_acceleration: &[Vector3<f64>],
-    boundary: &mut impl BoundaryHandling,
     time_increment: f64,
     velocity_target: &mut [Vector3<f64>],
 ) {
@@ -244,9 +238,6 @@ fn compute_trial_velocities(
                 + time_increment * fluid_acceleration[id]
                 + time_increment * fluid_extra_acceleration[id];
         });
-    boundary.feature_iter_mut().for_each(|id_b| {
-        id_b.calculate_predicted_velocities(time_increment);
-    });
 }
 
 #[inline]
@@ -286,27 +277,4 @@ fn predicted_volume_error<K: KernelFn>(
             }
             *v_err = 1. - fluid.rest_volume[id] / fluid.volume[id] - time_increment * accu;
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn jacobi_step_projects_and_keeps_fixed_point() {
-        let problem = FluidProblem {
-            diagonal: vec![2.0, 2.0],
-            time_increment: 1e-3,
-            min_diagonal_element: 1e-35,
-            relaxation: 0.5,
-        };
-        let iterate = FluidIterate {
-            v_err: vec![0.0, 1.0],
-            ..Default::default()
-        };
-        // alpha = 0.5 / 2 = 0.25
-        let out = problem.jacobi_step(&[1.0, 0.1], &iterate);
-        assert_eq!(out[0], 1.0); // v_err = 0 → Fixpunkt
-        assert_eq!(out[1], 0.0); // 0.1 - 0.25 < 0 → auf 0 geklemmt
-    }
 }

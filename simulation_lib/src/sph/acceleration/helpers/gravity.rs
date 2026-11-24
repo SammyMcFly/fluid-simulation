@@ -103,11 +103,12 @@ mod tests {
 
     use super::*;
     use crate::iteration::FeatureIter;
-    use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
+    use crate::neighbor_search::NeighborSearch;
     use crate::render_info::BoundaryVisualization;
-    use crate::sph::SystemParameters;
     use crate::sph::boundary_handling::{
-        Boundary, BoundaryCheckpoint, BoundaryConstructionError, RequestMode, VolumeMapBoundary,
+        Boundary, BoundaryCheckpoint, BoundaryConstructionError, ContactLcpMerit,
+        ContactLcpResiduals, ContactLcpResolvable, ContactLcpVariables, DynamicBoundaryHandling,
+        RequestMode, VolumeMapBoundary,
     };
     use crate::sph::fluid::{Fluid, Len};
     use crate::sph::kernel::KernelFn;
@@ -115,41 +116,6 @@ mod tests {
     use crate::utilities::triangle_mesh::MeshContainer;
 
     // ─── Fixtures / helpers ─────────────────────────────────────────────
-
-    fn make_params(
-        fluid_viscosity: f64,
-        boundary_viscosity: f64,
-        kernel_support_radius: f64,
-        rest_density_grid_spacing: f64,
-    ) -> SystemParameters {
-        #[cfg(not(feature = "cfl_time_step"))]
-        {
-            SystemParameters::new(
-                0.001,
-                rest_density_grid_spacing,
-                kernel_support_radius,
-                -1e9,
-                fluid_viscosity,
-                boundary_viscosity,
-                0.0,
-                GravityMode::default(),
-            )
-        }
-        #[cfg(feature = "cfl_time_step")]
-        {
-            SystemParameters::new(
-                0.01,
-                0.4,
-                rest_density_grid_spacing,
-                kernel_support_radius,
-                -1e9,
-                fluid_viscosity,
-                boundary_viscosity,
-                0.0,
-                GravityMode::default(),
-            )
-        }
-    }
 
     fn cube_trimesh(side: f64) -> TriMesh {
         let h = side / 2.0;
@@ -205,13 +171,6 @@ mod tests {
     fn _with_solver_slots(mut fluid: Fluid) -> Fluid {
         fluid.resize_slots(0, 0, 0, 1, 0);
         fluid
-    }
-
-    fn build_fluid_neighbor_list(positions: &[Point3<f64>], radius: f64) -> NeighborList {
-        let mut ns = SpatialHashing::new(radius);
-        let mut neighbor_list = NeighborList::new(positions.len());
-        ns.rebuild_neighbor_list(radius, positions, positions, &mut neighbor_list);
-        neighbor_list
     }
 
     // ─── Mock boundary: full manual control over samples/neighbors, and
@@ -279,6 +238,9 @@ mod tests {
         fn add_force(&mut self, _force: &ForceOntoBoundary) {}
         fn reset_extra_force(&mut self) {}
         fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn max_surface_speed(&self) -> f64 {
+            unimplemented!()
+        }
         fn get_neighbors(&self, id: usize, mode: RequestMode) -> &[usize] {
             let list = match mode {
                 RequestMode::Normal => &self.neighbors_normal,
@@ -328,6 +290,7 @@ mod tests {
             _boundary: &StaticBoundaryDef,
             _rest_density_grid_spacing: f64,
             _kernel_support_radius: f64,
+            _discretizaton_cell_size: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by non_pressure_accelerations tests")
@@ -338,6 +301,7 @@ mod tests {
             _boundary: &DynamicBoundaryDef,
             _rest_density_grid_spacing: f64,
             _kernel_support_radius: f64,
+            _discretizaton_cell_size: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by non_pressure_accelerations tests")
@@ -386,6 +350,11 @@ mod tests {
                 .feature_iter_mut()
                 .map(|b| b as &mut dyn Boundary)
         }
+        fn get_visualization(&self, _selector: &BoundaryVisualization) -> BoundaryVisualization {
+            unimplemented!("not exercised by non_pressure_accelerations tests")
+        }
+    }
+    impl DynamicBoundaryHandling for MockBoundary {
         fn add_force(&mut self, force: &ForceOntoBoundary) {
             self.recorded_forces.push(RecordedForce {
                 id: force.id,
@@ -399,10 +368,7 @@ mod tests {
         fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {
             unimplemented!()
         }
-        fn commit_extra_force_and_torque(&mut self) {
-            unimplemented!()
-        }
-        fn solve_contact_lcp(&mut self, _time_increment: f64) {
+        fn commit_extra_force_and_torque_and_reset(&mut self) {
             unimplemented!()
         }
         fn step_forward_in_time(&mut self, _dt: f64) {}
@@ -410,13 +376,56 @@ mod tests {
         fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
             0.0
         }
-        fn get_visualization(&self, _selector: &BoundaryVisualization) -> BoundaryVisualization {
-            unimplemented!("not exercised by non_pressure_accelerations tests")
-        }
+
         fn get_checkpoint(&self) -> BoundaryCheckpoint {
             BoundaryCheckpoint::default()
         }
         fn restore_from_checkpoint(&mut self, _state: &BoundaryCheckpoint) {}
+    }
+
+    impl ContactLcpResolvable for MockBoundary {
+        fn prepare_contact_lcp(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
+        fn contact_count(&self) -> usize {
+            unimplemented!()
+        }
+        fn add_contact_forces(&mut self, _variables: &ContactLcpVariables) {
+            unimplemented!()
+        }
+        fn calculate_pred_velocities(&mut self) {
+            unimplemented!()
+        }
+        fn contact_residuals(&self, _output: &mut ContactLcpResiduals) {
+            unimplemented!()
+        }
+        fn contact_jacobi_step(
+            &self,
+            _variables: &ContactLcpVariables,
+            _residuals: &ContactLcpResiduals,
+            _friction_coefficient: f64,
+            _relaxation_factor: f64,
+        ) -> ContactLcpVariables {
+            unimplemented!()
+        }
+        fn accept_contact_friction(
+            &self,
+            _cell: usize,
+            _pressure: f64,
+            _candidate: Vector3<f64>,
+            _friction_coefficient: f64,
+        ) -> Option<Vector3<f64>> {
+            unimplemented!()
+        }
+        fn contact_merit(
+            &mut self,
+            _variables: &ContactLcpVariables,
+            _residuals: &ContactLcpResiduals,
+            _merits: &mut ContactLcpMerit,
+            _friction_coefficient: f64,
+        ) {
+            unimplemented!()
+        }
     }
 
     // ─── add_gravity_acceleration: fluid particles ─────────────────────

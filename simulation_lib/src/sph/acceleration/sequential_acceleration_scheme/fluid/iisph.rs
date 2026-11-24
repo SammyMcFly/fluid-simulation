@@ -10,23 +10,18 @@ use crate::iteration::FeatureIterMut;
 use crate::iteration::zip_enumerate_mut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
+use crate::sph::acceleration::SolverMeasurementInfo;
 use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
-use crate::sph::acceleration::helpers::pressure_acceleration::add_pressure_acceleration;
 use crate::sph::acceleration::helpers::reset_acceleration;
 use crate::sph::acceleration::helpers::set_pred_vel_by_applying_acc;
-use crate::sph::acceleration::helpers::viscosity_acceleration::add_viscosity_acceleration;
-use crate::sph::acceleration::{AccelerationScheme, SolverMeasurementInfo};
+use crate::sph::acceleration::helpers::sph_pressure_acceleration::add_pressure_acceleration;
+use crate::sph::acceleration::helpers::sph_viscosity_acceleration::add_viscosity_acceleration;
+use crate::sph::acceleration::sequential_acceleration_scheme::fluid::FluidSolver;
 use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
 use crate::sph::setup::input::Parameters;
 use crate::utilities::vector;
-
-#[allow(dead_code)]
-pub enum TerminationCondition {
-    AfterIteration(u32),
-    TargetDensityError(f64),
-}
 
 #[derive(Clone)]
 pub struct IISPH {
@@ -45,13 +40,21 @@ pub struct IISPH {
     pub predicted_density_error: f64,
 }
 
-impl AccelerationScheme for IISPH {
+impl IISPH {
     const POSITION_SLOTS: usize = 1; // kept alive only for the currently-dead `with_pred_positions=true` path
     const VELOCITY_SLOTS: usize = 1; // live: written by `set_pred_vel_by_applying_acc`, read by `set_source_term_vp`/`set_diagonal_element`
+}
 
+#[allow(dead_code)]
+pub enum TerminationCondition {
+    AfterIteration(u32),
+    TargetDensityError(f64),
+}
+
+impl FluidSolver for IISPH {
     fn new(params: &Parameters) -> Self {
         Self {
-            target_density_error: params.target_density_error / 100.,
+            target_density_error: params.target_volume_error / 100.,
             relaxation_factor: params.relaxation_factor,
             min_diagonal_element: params.min_diagonal_element,
             s_f: Vec::new(),
@@ -60,6 +63,14 @@ impl AccelerationScheme for IISPH {
             last_solver_iterations: u32::default(),
             predicted_density_error: f64::default(),
         }
+    }
+
+    fn position_slots() -> usize {
+        Self::POSITION_SLOTS
+    }
+
+    fn velocity_slots() -> usize {
+        Self::VELOCITY_SLOTS
     }
 
     fn set_acceleration<K: KernelFn>(
@@ -128,7 +139,6 @@ impl AccelerationScheme for IISPH {
         for force in forces_onto_boundary {
             boundary.add_force(&force);
         }
-        boundary.solve_contact_lcp(params.time_increment);
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
@@ -341,9 +351,9 @@ impl IISPH {
     }
 
     fn converged(
+        predicted_density_error: f64,
         termination_condition: &TerminationCondition,
         solver_iteration: u32,
-        predicted_density_error: f64,
     ) -> bool {
         match termination_condition {
             TerminationCondition::AfterIteration(number) => solver_iteration > *number,
@@ -382,9 +392,9 @@ impl IISPH {
         let mut solver_iteration = 0;
         let mut predicted_density_error = f64::INFINITY;
         while !Self::converged(
+            predicted_density_error,
             &termination_condition,
             solver_iteration,
-            predicted_density_error,
         ) {
             // compute intermediate pressure acceleration
             let position_base = if with_pred_positions {
@@ -539,7 +549,10 @@ mod tests {
     use super::*;
     use crate::iteration::FeatureIterMut;
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
-    use crate::sph::boundary_handling::{BoundaryConstructionError, VolumeMapBoundary};
+    use crate::sph::boundary_handling::{
+        BoundaryConstructionError, ContactLcpMerit, ContactLcpResiduals, ContactLcpResolvable,
+        ContactLcpVariables, DynamicBoundaryHandling, VolumeMapBoundary,
+    };
     use crate::sph::kernel::CubicBSpline3D;
     use crate::utilities::vector;
 
@@ -557,6 +570,7 @@ mod tests {
                 dt,
                 rest_density_grid_spacing,
                 kernel_support_radius,
+                4.0,
                 -1e9,
                 0.0,
                 0.0,
@@ -571,8 +585,10 @@ mod tests {
             let mut p = SystemParameters::new(
                 0.4,
                 0.4,
+                0.4,
                 rest_density_grid_spacing,
                 kernel_support_radius,
+                4.0,
                 -1e9,
                 0.0,
                 0.0,
@@ -893,6 +909,9 @@ mod tests {
             ) {
                 unimplemented!()
             }
+            fn max_surface_speed(&self) -> f64 {
+                unimplemented!()
+            }
             fn get_neighbors(&self, _id: usize, _mode: RequestMode) -> &[usize] {
                 &[0]
             }
@@ -925,6 +944,7 @@ mod tests {
                 _b: &crate::sph::setup::input::StaticBoundaryDef,
                 _r: f64,
                 _k: f64,
+                _s: f64,
                 _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
             ) -> Result<(), BoundaryConstructionError> {
                 unimplemented!("not exercised by iisph tests")
@@ -935,6 +955,7 @@ mod tests {
                 _b: &crate::sph::setup::input::DynamicBoundaryDef,
                 _r: f64,
                 _k: f64,
+                _s: f64,
                 _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
             ) -> Result<(), BoundaryConstructionError> {
                 unimplemented!("not exercised by iisph tests")
@@ -974,6 +995,14 @@ mod tests {
             ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
                 self.0.feature_iter_mut().map(|b| b as &mut dyn Boundary)
             }
+            fn get_visualization(
+                &self,
+                _s: &crate::render_info::BoundaryVisualization,
+            ) -> crate::render_info::BoundaryVisualization {
+                unimplemented!()
+            }
+        }
+        impl DynamicBoundaryHandling for SingleBoundary {
             fn add_force(&mut self, _force: &crate::sph::boundary_handling::ForceOntoBoundary) {}
             fn reset_extra_forces(&mut self) {
                 unimplemented!()
@@ -984,22 +1013,14 @@ mod tests {
             ) {
                 unimplemented!()
             }
-            fn commit_extra_force_and_torque(&mut self) {
-                unimplemented!()
-            }
-            fn solve_contact_lcp(&mut self, _time_increment: f64) {
+            fn commit_extra_force_and_torque_and_reset(&mut self) {
                 unimplemented!()
             }
             fn step_forward_in_time(&mut self, _dt: f64) {}
             fn get_fluid_depth(&self, _v: f64) -> f64 {
                 0.0
             }
-            fn get_visualization(
-                &self,
-                _s: &crate::render_info::BoundaryVisualization,
-            ) -> crate::render_info::BoundaryVisualization {
-                unimplemented!()
-            }
+
             fn get_checkpoint(&self) -> crate::sph::boundary_handling::BoundaryCheckpoint {
                 Default::default()
             }
@@ -1007,6 +1028,51 @@ mod tests {
                 &mut self,
                 _s: &crate::sph::boundary_handling::BoundaryCheckpoint,
             ) {
+            }
+        }
+
+        impl ContactLcpResolvable for SingleBoundary {
+            fn prepare_contact_lcp(&mut self, _time_increment: f64) {
+                unimplemented!()
+            }
+            fn contact_count(&self) -> usize {
+                unimplemented!()
+            }
+            fn add_contact_forces(&mut self, _variables: &ContactLcpVariables) {
+                unimplemented!()
+            }
+            fn calculate_pred_velocities(&mut self) {
+                unimplemented!()
+            }
+            fn contact_residuals(&self, _output: &mut ContactLcpResiduals) {
+                unimplemented!()
+            }
+            fn contact_jacobi_step(
+                &self,
+                _variables: &ContactLcpVariables,
+                _residuals: &ContactLcpResiduals,
+                _friction_coefficient: f64,
+                _relaxation_factor: f64,
+            ) -> ContactLcpVariables {
+                unimplemented!()
+            }
+            fn accept_contact_friction(
+                &self,
+                _cell: usize,
+                _pressure: f64,
+                _candidate: Vector3<f64>,
+                _friction_coefficient: f64,
+            ) -> Option<Vector3<f64>> {
+                unimplemented!()
+            }
+            fn contact_merit(
+                &mut self,
+                _variables: &ContactLcpVariables,
+                _residuals: &ContactLcpResiduals,
+                _merits: &mut ContactLcpMerit,
+                _friction_coefficient: f64,
+            ) {
+                unimplemented!()
             }
         }
 
@@ -1095,24 +1161,24 @@ mod tests {
     #[test]
     fn continue_solving_after_iteration_stops_exactly_at_the_bound() {
         assert!(IISPH::converged(
+            0.0,
             &TerminationCondition::AfterIteration(3),
             0,
-            0.0
         ));
         assert!(IISPH::converged(
+            0.0,
             &TerminationCondition::AfterIteration(3),
             2,
-            0.0
         ));
         assert!(!IISPH::converged(
+            0.0,
             &TerminationCondition::AfterIteration(3),
             3,
-            0.0
         ));
         assert!(!IISPH::converged(
+            0.0,
             &TerminationCondition::AfterIteration(0),
             0,
-            0.0
         ));
     }
 
@@ -1120,28 +1186,28 @@ mod tests {
     fn continue_solving_target_density_error_forces_minimum_two_iterations() {
         // Even with an already-tiny error, iterations 0 and 1 must proceed.
         assert!(IISPH::converged(
+            0.0,
             &TerminationCondition::TargetDensityError(1.0),
             0,
-            0.0
         ));
         assert!(IISPH::converged(
+            0.0,
             &TerminationCondition::TargetDensityError(1.0),
             1,
-            0.0
         ));
     }
 
     #[test]
     fn continue_solving_target_density_error_stops_once_below_target_after_minimum() {
         assert!(!IISPH::converged(
+            0.5, // below target
             &TerminationCondition::TargetDensityError(1.0),
             2,
-            0.5 // below target
         ));
         assert!(IISPH::converged(
+            2.0, // above target -> keep going
             &TerminationCondition::TargetDensityError(1.0),
             2,
-            2.0 // above target -> keep going
         ));
     }
 }

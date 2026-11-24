@@ -5,11 +5,12 @@ use rayon::iter::ParallelIterator;
 use crate::iteration::FeatureIterMut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
+use crate::sph::acceleration::SolverMeasurementInfo;
 use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
-use crate::sph::acceleration::helpers::pressure_acceleration::add_pressure_acceleration;
 use crate::sph::acceleration::helpers::reset_acceleration;
-use crate::sph::acceleration::helpers::viscosity_acceleration::add_viscosity_acceleration;
-use crate::sph::acceleration::{AccelerationScheme, SolverMeasurementInfo};
+use crate::sph::acceleration::helpers::sph_pressure_acceleration::add_pressure_acceleration;
+use crate::sph::acceleration::helpers::sph_viscosity_acceleration::add_viscosity_acceleration;
+use crate::sph::acceleration::sequential_acceleration_scheme::fluid::FluidSolver;
 use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::fluid::Fluid;
 use crate::sph::kernel::KernelFn;
@@ -20,7 +21,7 @@ pub struct SESPH {
     stiffness: f64,
 }
 
-impl AccelerationScheme for SESPH {
+impl FluidSolver for SESPH {
     fn new(params: &Parameters) -> Self {
         Self {
             stiffness: params.stiffness,
@@ -91,7 +92,6 @@ impl AccelerationScheme for SESPH {
         for force in forces_onto_boundary {
             boundary.add_force(&force);
         }
-        boundary.solve_contact_lcp(params.time_increment);
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {

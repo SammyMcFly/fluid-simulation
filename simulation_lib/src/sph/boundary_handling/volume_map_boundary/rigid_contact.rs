@@ -10,7 +10,6 @@ use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use crate::collision_detection::BoundingVolume;
 use crate::collision_detection::WorldAABB;
 use crate::iteration::{FeatureIter, FeatureIterMut, flat_collect};
-use crate::lcp_solver::{AnyLcpSolver, LcpSolver, LcpSolverVariant};
 use crate::sph::boundary_handling::Boundary;
 use crate::sph::boundary_handling::volume_map_boundary::{
     BoundaryType, cubic_extension_fn, cubic_extension_fn_derivative,
@@ -22,9 +21,6 @@ const CONTACT_HANDLING_GAUSS_LEGENDRE_QUADRATURE_DEGREE: usize = 4;
 /// `kernel_support_radius`.
 const CONTACT_CELL_SIZE_FACTOR: f64 = 0.5;
 
-pub const FRICTION_COEFFICIENT: f64 = 1.5;
-
-const RELAXATION: f64 = 0.5;
 const MIN_DIAGONAL_ELEMENT: f64 = 1e-35;
 
 /// Cells whose pressure compliance is below this fraction of the largest compliance
@@ -37,19 +33,25 @@ const MIN_RELATIVE_NORMAL_SENSITIVITY: f64 = 1e-4;
 #[derive(Debug, Default, Clone)]
 pub struct ContactProblem {
     pub(super) cells: Vec<ContactCell>,
-    body_cell_index: BodyCellIndex,
-    n_bodies: usize,
-    time_increment: f64,
+    pub(super) body_cell_index: BodyCellIndex,
+    pub(super) n_bodies: usize,
+    pub(super) time_increment: f64,
+
+    // convergence measures
+    pub(super) fb_pressure: Vec<f64>,
+    pub(super) tangential_velocity_norm: Vec<f64>,
+    pub(super) fb_friction: Vec<f64>, // preconditioned deviation from maximum dissipation
 }
 
 impl ContactProblem {
     /// = generate_contact_cells + compute_diagonal + prune_degenerate_cells
     pub fn prepare(
+        &mut self,
         boundaries: &[BoundaryType],
         pairs: &[(usize, usize)],
         kernel_support_radius: f64,
         time_increment: f64,
-    ) -> Self {
+    ) {
         let mut active_cells = {
             // Cheap, sequential: build the flat (body_a, body_b, SubCell) task list.
             // No SDF evaluation happens yet, so sequential cost here is negligible.
@@ -118,16 +120,24 @@ impl ContactProblem {
         let n_bodies = boundaries.len();
         let body_cell_index = BodyCellIndex::build(&active_cells, n_bodies);
 
-        Self {
-            cells: active_cells,
-            body_cell_index,
-            n_bodies,
-            time_increment,
-        }
+        self.cells = active_cells;
+        self.body_cell_index = body_cell_index;
+        self.n_bodies = n_bodies;
+        self.time_increment = time_increment;
+        self.reset(self.cells.len());
     }
 
     pub fn len(&self) -> usize {
         self.cells.len()
+    }
+
+    pub fn reset(&mut self, len: usize) {
+        self.fb_pressure.clear();
+        self.fb_pressure.resize(len, 0.);
+        self.tangential_velocity_norm.clear();
+        self.tangential_velocity_norm.resize(len, 0.);
+        self.fb_friction.clear();
+        self.fb_friction.resize(len, 0.);
     }
 
     /// Removes numerically degenerate contact cells (tiny `a_cc_pressure` or `|f_a|`).
@@ -164,114 +174,68 @@ impl ContactProblem {
     }
 
     /// Calculate projected_jacobi step, provides (p_jacobi, lambda_jacobi)
-    pub fn jacobi_step(&self, iterate: &ContactIterate) -> (Vec<f64>, Vec<Vector3<f64>>) {
+    pub fn projected_jacobi_step(
+        &self,
+        pressure: &[f64],
+        volume_error: &[f64],
+        friction: &[Vector3<f64>],
+        tangential_velocity: &[Vector3<f64>],
+        relaxation_factor: f64,
+        friction_coefficient: f64,
+    ) -> (Vec<f64>, Vec<Vector3<f64>>) {
         projected_jacobi(
             &self.cells,
             &self.body_cell_index,
-            &iterate.p,
-            &iterate.v_err,
-            &iterate.lambda,
-            &iterate.v_tang,
+            pressure,
+            volume_error,
+            friction,
+            tangential_velocity,
             self.n_bodies,
             MIN_DIAGONAL_ELEMENT,
-            RELAXATION,
-            FRICTION_COEFFICIENT,
+            relaxation_factor,
+            friction_coefficient,
         )
     }
-}
 
-/// Per contact cell variables, which define an iteration
-#[derive(Debug, Default, Clone)]
-pub struct ContactIterate {
-    pub(super) p: Vec<f64>,     // p_c^k
-    pub(super) v_err: Vec<f64>, // V_c^err(p_c^k)
-    pub(super) solver_p: AnyLcpSolver<f64>,
-    pub(super) fb_p: Vec<f64>,
-
-    pub(super) lambda: Vec<Vector3<f64>>, // lambda_c^k
-    pub(super) v_tang: Vec<Vector3<f64>>, // v_c^tang(lambda_c^k)
-    pub(super) solver_lambda: AnyLcpSolver<Vector3<f64>>,
-    pub(super) v_tang_norm: Vec<f64>,
-    pub(super) fb_lambda: Vec<f64>, // preconditioned deviation from maximum dissipation
-}
-
-impl ContactIterate {
-    pub fn set_solver(&mut self, variant: LcpSolverVariant) {
-        self.solver_p = AnyLcpSolver::new(variant);
-        self.solver_lambda = AnyLcpSolver::new(variant);
+    pub fn accept_contact_friction(
+        &self,
+        cell: usize,
+        pressure: f64,
+        candidate: Vector3<f64>,
+        friction_coefficient: f64,
+    ) -> Option<Vector3<f64>> {
+        let tangential = self.cells[cell].tangential_projection * candidate;
+        let max_mag = friction_coefficient * pressure * self.cells[cell].f_a.norm();
+        (tangential.norm() <= max_mag).then_some(tangential)
     }
 
-    pub fn reset(&mut self, len: usize) {
-        self.p.clear();
-        self.p.resize(len, 0.);
-        self.v_err.clear();
-        self.v_err.resize(len, 0.);
-        self.solver_p.reset(len);
-        self.fb_p.clear();
-        self.fb_p.resize(len, 0.);
-        self.lambda.clear();
-        self.lambda.resize(len, Vector3::zeros());
-        self.v_tang.clear();
-        self.v_tang.resize(len, Vector3::zeros());
-        self.solver_lambda.reset(len);
-        self.v_tang_norm.clear();
-        self.v_tang_norm.resize(len, 0.);
-        self.fb_lambda.clear();
-        self.fb_lambda.resize(len, 0.);
-    }
-
-    /// Calculate sequentially:
-    /// - extra forces
-    /// - predicted velocities
-    /// - predicted volume error
-    /// - predicted tangential velocity
-    ///
-    pub fn update_residuals(&mut self, problem: &ContactProblem, boundary: &mut [BoundaryType]) {
-        accumulate_extra_forces(
-            &problem.cells,
-            &problem.body_cell_index,
-            &self.p,
-            &self.lambda,
-            boundary,
-        );
-        boundary.feature_iter_mut().for_each(|id_b| {
-            id_b.calculate_predicted_velocities(problem.time_increment);
-        });
-        predicted_volume_error(
-            boundary,
-            &problem.cells,
-            problem.time_increment,
-            &mut self.v_err,
-        );
-        predicted_tangential_velocity(boundary, &problem.cells, &mut self.v_tang);
-    }
-
-    pub fn fb_pressure(&mut self, problem: &ContactProblem) -> f64 {
-        self.fb_p
+    pub fn fb_pressure(&mut self, pressure: &[f64], volume_error: &[f64]) -> f64 {
+        self.fb_pressure
             .iter_mut()
-            .zip(self.p.iter().zip(problem.cells.iter()))
+            .zip(pressure.iter().zip(self.cells.iter()))
             .for_each(|(pp, (p, cell))| *pp = p * cell.a_cc_pressure.max(MIN_DIAGONAL_ELEMENT));
-        mean_fischer_burmeister(&self.fb_p, &self.v_err)
+        mean_fischer_burmeister(&self.fb_pressure, volume_error)
     }
 
-    pub fn fb_friction(&mut self, problem: &ContactProblem) -> f64 {
-        self.v_tang_norm
+    pub fn fb_friction(
+        &mut self,
+        pressure: &[f64],
+        friction: &[Vector3<f64>],
+        tangential_velocity: &[Vector3<f64>],
+        friction_coefficient: f64,
+    ) -> f64 {
+        self.tangential_velocity_norm
             .iter_mut()
-            .zip(self.v_tang.iter())
+            .zip(tangential_velocity.iter())
             .for_each(|(v_t_n, v_t)| *v_t_n = v_t.norm());
-        self.fb_lambda
+        self.fb_friction
             .iter_mut()
-            .zip(
-                problem
-                    .cells
-                    .iter()
-                    .zip(self.p.iter().zip(self.lambda.iter())),
-            )
+            .zip(self.cells.iter().zip(pressure.iter().zip(friction.iter())))
             .for_each(|(dev, (cell, (p, lambda)))| {
                 *dev = cell.a_cc_friction.max(MIN_DIAGONAL_ELEMENT)
-                    * (FRICTION_COEFFICIENT * p * cell.f_a.norm() - lambda.norm());
+                    * (friction_coefficient * p * cell.f_a.norm() - lambda.norm());
             });
-        mean_fischer_burmeister(&self.v_tang_norm, &self.fb_lambda)
+        mean_fischer_burmeister(&self.tangential_velocity_norm, &self.fb_friction)
     }
 }
 

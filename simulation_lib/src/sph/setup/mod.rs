@@ -10,6 +10,9 @@ use input::{Parameters, Procedures, Scene};
 use crate::neighbor_search::NeighborSearch;
 use crate::neighbor_search::*;
 use crate::sph::acceleration::AccelerationScheme;
+use crate::sph::acceleration::sequential_acceleration_scheme::boundary_contact::*;
+use crate::sph::acceleration::sequential_acceleration_scheme::fluid::*;
+use crate::sph::acceleration::sequential_acceleration_scheme::*;
 use crate::sph::acceleration::*;
 use crate::sph::boundary_handling::*;
 use crate::sph::boundary_handling::{BoundaryConstructionError, BoundaryHandling};
@@ -109,7 +112,7 @@ pub struct SystemConstructor<
     pub initial_current_time: f64,
     _kernel_fn: std::marker::PhantomData<K>,
     pub integrator: I,
-    pub pressure_solver: A,
+    pub acceleration_scheme: A,
     pub neighbor_search: N,
 }
 
@@ -191,7 +194,6 @@ impl<
         // load boundary
         let mut boundary = {
             let mut boundary = B::new();
-            boundary.set_contact_solver(procs.contact_solver);
             let mut progress_cb = progress_cb;
             for b in &scene.boundary.statics {
                 // select mesh
@@ -209,6 +211,7 @@ impl<
                     b,
                     params.rest_density_grid_spacing,
                     params.kernel_support_radius,
+                    params.discretization_cell_size,
                     reborrow_progress(&mut progress_cb),
                 )?;
             }
@@ -228,6 +231,7 @@ impl<
                     b,
                     params.rest_density_grid_spacing,
                     params.kernel_support_radius,
+                    params.discretization_cell_size,
                     reborrow_progress(&mut progress_cb),
                 )?;
             }
@@ -242,13 +246,13 @@ impl<
             params.boundary_rest_volume_weighting,
         );
 
-        if A::MANAGES_OWN_INTEGRATION != I::COMMITS_SOLVER_PREDICTION {
+        if A::manages_own_integration() != I::COMMITS_SOLVER_PREDICTION {
             return Err(SetupError::IncompatibleIntegrationPairing);
         }
 
         // Reject pressure-solver/boundary combinations known to produce incorrect
         // fluid-boundary coupling — see `PressureSolver::SUPPORTS_DYNAMIC_BOUNDARIES`.
-        if !A::SUPPORTS_DYNAMIC_BOUNDARIES && boundary.iter().any(|b| b.is_dynamic()) {
+        if !A::supports_dynamic_boundaries() && boundary.iter().any(|b| b.is_dynamic()) {
             return Err(SetupError::IncompatibleDynamicBoundary);
         }
 
@@ -271,21 +275,33 @@ impl<
             .unwrap_or(0.);
 
         // init system properties
-        let system_parameters = SystemParameters::new(
+        let system_parameters = SystemParameters {
             #[cfg(not(feature = "cfl_time_step"))]
-            params.time_increment,
+            time_increment: params.time_increment,
+            #[cfg(not(feature = "cfl_time_step"))]
+            time_offset: 0.,
+            #[cfg(not(feature = "cfl_time_step"))]
+            time_offset_steps: 0,
             #[cfg(feature = "cfl_time_step")]
-            params.max_time_increment,
+            time_increment: 0.,
             #[cfg(feature = "cfl_time_step")]
-            params.cfl_number,
-            params.rest_density_grid_spacing,
-            params.kernel_support_radius,
-            params.disable_particles_below,
-            params.fluid_viscosity,
-            params.boundary_viscosity,
-            params.boundary_pressure_acceleration_weighting,
-            scene.gravity_mode,
-        );
+            current_time: 0.,
+            #[cfg(feature = "cfl_time_step")]
+            max_time_increment: params.max_time_increment,
+            #[cfg(feature = "cfl_time_step")]
+            cfl_number: params.cfl_number,
+            #[cfg(feature = "cfl_time_step")]
+            cfl_number_rigid: params.cfl_number_rigid,
+            rest_density_grid_spacing: params.rest_density_grid_spacing,
+            kernel_support_radius: params.kernel_support_radius,
+            discretizaton_cell_size: params.discretization_cell_size,
+            fluid_viscosity: params.fluid_viscosity,
+            boundary_viscosity: params.boundary_viscosity,
+            boundary_pressure_acceleration_weighting: params
+                .boundary_pressure_acceleration_weighting,
+            disable_particles_below: params.disable_particles_below,
+            gravity_mode: scene.gravity_mode,
+        };
 
         let constructor = Self {
             fluid,
@@ -295,7 +311,7 @@ impl<
             initial_current_time,
             _kernel_fn: std::marker::PhantomData,
             integrator,
-            pressure_solver,
+            acceleration_scheme: pressure_solver,
             neighbor_search,
         };
         // create simulation system
@@ -363,14 +379,38 @@ pub fn new_boxed_system3d(
         };
     }
 
-    macro_rules! with_pressure {
+    macro_rules! with_contact {
+        ($K:ty, $I:ty, $F:ty, $c:expr) => {
+            match $c {
+                BoundaryContactSolverVariant::BoundaryContactLcpSolver => with_neighbor!(
+                    $K,
+                    $I,
+                    SequentialAccelerationScheme<$F, BoundaryContactLcpSolver>
+                ),
+            }
+        };
+    }
+
+    macro_rules! with_acc_scheme {
         ($K:ty, $I:ty) => {
-            match procs.pressure_solver {
-                PressureSolverVariant::SESPH => with_neighbor!($K, $I, SESPH),
-                PressureSolverVariant::SESPHwSplitting => with_neighbor!($K, $I, SESPHwSplitting),
-                PressureSolverVariant::IISPH => with_neighbor!($K, $I, IISPH),
-                PressureSolverVariant::IISPHwOST => with_neighbor!($K, $I, IISPHwOST),
-                PressureSolverVariant::LCPSPH => with_neighbor!($K, $I, LCPSPH),
+            match procs.acceleration_scheme {
+                AccelerationSchemeVariant::Sequential {
+                    fluid_solver,
+                    boundary_contact_solver: contact,
+                } => match fluid_solver {
+                    FluidSolverVariant::SESPH => with_contact!($K, $I, SESPH, contact),
+                    FluidSolverVariant::SESPHwSplitting => {
+                        with_contact!($K, $I, SESPHwSplitting, contact)
+                    }
+                    FluidSolverVariant::IISPH => with_contact!($K, $I, IISPH, contact),
+                    FluidSolverVariant::IISPHwOST => with_contact!($K, $I, IISPHwOST, contact),
+                    FluidSolverVariant::LCPSPH => {
+                        with_contact!($K, $I, LCPSPH, contact)
+                    }
+                },
+                AccelerationSchemeVariant::MonolithicLCPSPH => {
+                    with_neighbor!($K, $I, MonolithicLCPSPH)
+                }
             }
         };
     }
@@ -378,11 +418,10 @@ pub fn new_boxed_system3d(
     macro_rules! with_integrator {
         ($K:ty) => {
             match procs.integration_scheme {
-                IntegrationSchemeVariant::ExplicitEuler => with_pressure!($K, ExplicitEuler),
-                // IntegrationSchemeVariant::ImplicitEuler => with_pressure!($K, ImplicitEuler),
-                IntegrationSchemeVariant::EulerCromer => with_pressure!($K, EulerCromer),
-                IntegrationSchemeVariant::Verlet => with_pressure!($K, Verlet),
-                IntegrationSchemeVariant::TakePredicted => with_pressure!($K, TakePredicted),
+                IntegrationSchemeVariant::ExplicitEuler => with_acc_scheme!($K, ExplicitEuler),
+                IntegrationSchemeVariant::EulerCromer => with_acc_scheme!($K, EulerCromer),
+                IntegrationSchemeVariant::Verlet => with_acc_scheme!($K, Verlet),
+                IntegrationSchemeVariant::TakePredicted => with_acc_scheme!($K, TakePredicted),
             }
         };
     }
@@ -440,16 +479,22 @@ mod tests {
             max_time_increment: 0.001,
             #[cfg(feature = "cfl_time_step")]
             cfl_number: 0.4,
+            #[cfg(feature = "cfl_time_step")]
+            cfl_number_rigid: 0.4,
             fluid: vec![],
             rest_density_grid_spacing: 0.3,
             kernel_support_radius: 1.0,
+            discretization_cell_size: 4.,
             disable_particles_below: -1e9,
             fluid_viscosity: 0.0,
             boundary_viscosity: 0.0,
+            boundary_friction_coefficient: 1.5,
             boundary_pressure_acceleration_weighting: 0.0,
             boundary_rest_volume_weighting: 0.0,
             stiffness: 0.0,
-            target_density_error: 0.01,
+            target_volume_error: 0.01,
+            target_contact_error: 0.001,
+            target_friction_error: 1e-3,
             relaxation_factor: 0.5,
             min_diagonal_element: 1e-9,
         }
@@ -466,8 +511,11 @@ mod tests {
             params.max_time_increment,
             #[cfg(feature = "cfl_time_step")]
             params.cfl_number,
+            #[cfg(feature = "cfl_time_step")]
+            params.cfl_number_rigid,
             params.rest_density_grid_spacing,
             params.kernel_support_radius,
+            params.discretization_cell_size,
             params.disable_particles_below,
             params.fluid_viscosity,
             params.boundary_viscosity,
@@ -511,7 +559,7 @@ mod tests {
         let constructor = SystemConstructor::<
             CubicBSpline3D,
             ExplicitEuler,
-            IISPH,
+            SequentialAccelerationScheme<IISPH, BoundaryContactLcpSolver>,
             SpatialHashing,
             VolumeMapBoundary,
         > {
@@ -522,7 +570,8 @@ mod tests {
             initial_current_time: 0.0,
             _kernel_fn: std::marker::PhantomData,
             integrator: ExplicitEuler,
-            pressure_solver: IISPH::new(&params),
+            acceleration_scheme:
+                SequentialAccelerationScheme::<IISPH, BoundaryContactLcpSolver>::new(&params),
             neighbor_search: SpatialHashing::new(params.kernel_support_radius),
         };
 

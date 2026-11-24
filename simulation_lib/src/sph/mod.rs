@@ -368,9 +368,9 @@ impl<
         self.fluid.resize_slots(
             I::POSITION_SLOTS,
             I::VELOCITY_SLOTS,
-            A::POSITION_SLOTS,
-            A::VELOCITY_SLOTS,
-            A::ACCELERATION_SLOTS,
+            A::position_slots(),
+            A::velocity_slots(),
+            A::acceleration_slots(),
         );
         self.boundary
             .restore_from_checkpoint(checkpoint.get_boundary());
@@ -395,15 +395,15 @@ impl<
             properties: CurrentSystemProperties::default(),
             _kernel_fn: std::marker::PhantomData,
             integrator: constructor.integrator,
-            acceleration_scheme: constructor.pressure_solver,
+            acceleration_scheme: constructor.acceleration_scheme,
             neighbor_search: constructor.neighbor_search,
         };
         system.fluid.resize_slots(
             I::POSITION_SLOTS,
             I::VELOCITY_SLOTS,
-            A::POSITION_SLOTS,
-            A::VELOCITY_SLOTS,
-            A::ACCELERATION_SLOTS,
+            A::position_slots(),
+            A::velocity_slots(),
+            A::acceleration_slots(),
         );
         #[cfg(feature = "cfl_time_step")]
         {
@@ -643,12 +643,24 @@ impl<
         self.fluid
             .drop_samples_below(self.parameters.disable_particles_below);
         // set new cfl time step conditionally
-        #[cfg(any(feature = "logging", feature = "cfl_time_step"))]
-        let max_speed = self.calc_max_speed();
         #[cfg(feature = "cfl_time_step")]
-        self.parameters.set_cfl_time_step(max_speed);
+        {
+            let (mut s1, mut s2) = (0.0_f64, 0.0_f64);
+            for b in self.boundary.iter() {
+                let s = b.max_surface_speed();
+                if s > s1 {
+                    s2 = s1;
+                    s1 = s;
+                } else if s > s2 {
+                    s2 = s;
+                }
+            }
+            let max_fluid_speed = self.calc_max_speed();
+            self.parameters.set_cfl_time_step(max_fluid_speed, s1, s2);
+        }
         #[cfg(all(feature = "logging", not(feature = "cfl_time_step")))]
         {
+            let max_speed = self.calc_max_speed();
             tracing::debug!(
                 "cfl number: {}",
                 self.parameters.time_increment * max_speed
@@ -715,32 +727,35 @@ impl CurrentSystemProperties {
 /// Simulation parameters of a to be simulated system
 #[derive(Debug, Clone)]
 pub struct SystemParameters {
-    time_increment: f64,
+    pub time_increment: f64,
     /// Accumulated time at the point `time_steps_propagated` was last reset
     /// (e.g. when resuming from a saved state). Added to the step-based
     /// estimate in `time()` so a changed `time_increment` between runs only
     /// affects time accounted for *after* the resume point, not retroactively.
     #[cfg(not(feature = "cfl_time_step"))]
-    time_offset: f64,
+    pub time_offset: f64,
     /// `time_steps_propagated` value at which `time_offset` was captured.
     #[cfg(not(feature = "cfl_time_step"))]
-    time_offset_steps: u64,
+    pub time_offset_steps: u64,
     #[cfg(feature = "cfl_time_step")]
-    current_time: f64,
+    pub current_time: f64,
     #[cfg(feature = "cfl_time_step")]
-    max_time_increment: f64,
+    pub max_time_increment: f64,
     #[cfg(feature = "cfl_time_step")]
     pub cfl_number: f64,
-    /// Smooting length h
-    kernel_support_radius: f64,
-    /// disable particles below this threshold
-    disable_particles_below: f64,
+    #[cfg(feature = "cfl_time_step")]
+    pub cfl_number_rigid: f64,
     /// Grid spacing when particles are ordered in a cubic grid at rest density
-    rest_density_grid_spacing: f64,
-    fluid_viscosity: f64,
-    boundary_viscosity: f64,
-    boundary_pressure_acceleration_weighting: f64,
-    gravity_mode: GravityMode,
+    pub rest_density_grid_spacing: f64,
+    /// Kernel support radius
+    pub kernel_support_radius: f64,
+    pub discretizaton_cell_size: f64,
+    pub fluid_viscosity: f64,
+    pub boundary_viscosity: f64,
+    pub boundary_pressure_acceleration_weighting: f64,
+    /// disable particles below this threshold
+    pub disable_particles_below: f64,
+    pub gravity_mode: GravityMode,
 }
 
 impl SystemParameters {
@@ -749,8 +764,10 @@ impl SystemParameters {
         #[cfg(not(feature = "cfl_time_step"))] time_increment: f64,
         #[cfg(feature = "cfl_time_step")] max_time_increment: f64,
         #[cfg(feature = "cfl_time_step")] cfl_number: f64,
+        #[cfg(feature = "cfl_time_step")] cfl_number_rigid: f64,
         rest_density_grid_spacing: f64,
         kernel_support_radius: f64,
+        discretizaton_cell_size: f64,
         disable_particles_below: f64,
         fluid_viscosity: f64,
         boundary_viscosity: f64,
@@ -772,9 +789,12 @@ impl SystemParameters {
             max_time_increment,
             #[cfg(feature = "cfl_time_step")]
             cfl_number,
+            #[cfg(feature = "cfl_time_step")]
+            cfl_number_rigid,
             kernel_support_radius,
             disable_particles_below,
             rest_density_grid_spacing,
+            discretizaton_cell_size,
             fluid_viscosity,
             boundary_viscosity,
             boundary_pressure_acceleration_weighting,
@@ -783,9 +803,12 @@ impl SystemParameters {
     }
 
     #[cfg(feature = "cfl_time_step")]
-    fn set_cfl_time_step(&mut self, max_speed: f64) {
-        let cfl_time_step = self.cfl_number * self.rest_density_grid_spacing / max_speed;
-        self.time_increment = self.max_time_increment.min(cfl_time_step);
+    fn set_cfl_time_step(&mut self, v_fluid: f64, v_body_1: f64, v_body_2: f64) {
+        let dt_fluid = self.cfl_number * self.rest_density_grid_spacing / (v_fluid + v_body_1);
+        let dt_rigid =
+            self.cfl_number_rigid * self.discretizaton_cell_size * self.rest_density_grid_spacing
+                / (v_body_1 + v_body_2);
+        self.time_increment = self.max_time_increment.min(dt_fluid).min(dt_rigid);
     }
 }
 
@@ -889,6 +912,7 @@ mod tests {
                 0.001,
                 rest_density_grid_spacing,
                 0.1,
+                4.0,
                 -100.0,
                 0.0,
                 0.0,
@@ -901,8 +925,10 @@ mod tests {
             SystemParameters::new(
                 0.5,
                 0.4,
+                0.4,
                 rest_density_grid_spacing,
                 0.1,
+                4.0,
                 -100.0,
                 0.0,
                 0.0,
@@ -953,6 +979,7 @@ mod tests {
             0.002,
             0.05,
             0.1,
+            4.0,
             -100.,
             0.01,
             0.02,
@@ -970,8 +997,10 @@ mod tests {
         let params = SystemParameters::new(
             0.5,
             0.4,
+            0.4,
             0.05,
             0.1,
+            4.0,
             -100.,
             0.01,
             0.02,
@@ -992,15 +1021,17 @@ mod tests {
         let mut params = SystemParameters::new(
             1.0,
             0.5,
+            0.5,
             0.05,
             0.1,
+            4.0,
             -100.,
             0.,
             0.,
             0.,
             GravityMode::default(),
         );
-        params.set_cfl_time_step(10.0);
+        params.set_cfl_time_step(10.0, 0., 0.);
         let expected = (0.5_f64 * 0.05 / 10.0).min(1.0);
         assert!((params.time_increment - expected).abs() < 1e-12);
         assert!(
@@ -1015,15 +1046,17 @@ mod tests {
         let mut params = SystemParameters::new(
             0.001,
             0.5,
+            0.5,
             0.05,
             0.1,
+            4.0,
             -100.,
             0.,
             0.,
             0.,
             GravityMode::default(),
         );
-        params.set_cfl_time_step(0.0001); // very slow -> CFL-limited step would be huge
+        params.set_cfl_time_step(0.0001, 0., 0.); // very slow -> CFL-limited step would be huge
         assert_eq!(
             params.time_increment, 0.001,
             "expected max_time_increment to be the binding constraint here"

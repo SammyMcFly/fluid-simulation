@@ -1,19 +1,17 @@
 //! Linear complementarity problem SPH (LCPSPH) solver
-mod fluid_pressure;
-
-use fluid_pressure::{FluidIterate, FluidProblem};
-use nalgebra::Vector3;
 #[cfg(feature = "parallel")]
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 use crate::iteration::FeatureIterMut;
-use crate::lcp_solver::{LcpSolver, LcpSolverVariant};
+use crate::lcp_solver::{BetaJoinRule, JointNncg, LcpSolver, LcpSolverVariant, NncgBlock};
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
+use crate::sph::acceleration::SolverMeasurementInfo;
+use crate::sph::acceleration::helpers::fluid_lcp::{FluidIterate, FluidProblem};
 use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
 use crate::sph::acceleration::helpers::reset_acceleration;
-use crate::sph::acceleration::helpers::viscosity_acceleration::add_viscosity_acceleration;
-use crate::sph::acceleration::{AccelerationScheme, SolverMeasurementInfo};
+use crate::sph::acceleration::helpers::sph_viscosity_acceleration::add_viscosity_acceleration;
+use crate::sph::acceleration::sequential_acceleration_scheme::fluid::FluidSolver;
 use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
@@ -27,37 +25,53 @@ pub enum TerminationCondition {
 
 #[derive(Clone)]
 pub struct LCPSPH {
+    joint: JointNncg<1>,
+
     /// Target density error as fraction of the rest density, not percent.
     pub target_density_error: f64,
     pub relaxation_factor: f64,
     pub min_diagonal_element: f64,
 
-    problem: FluidProblem,
-    iterate: FluidIterate,
+    fluid_lcp: FluidProblem,
+    fluid_iterate: FluidIterate,
 
     pub last_solver_iterations: u32,
     /// Predicted density error as fraction of the rest density, not percent.
     pub predicted_density_error: f64,
 }
 
-impl AccelerationScheme for LCPSPH {
+impl LCPSPH {
     const VELOCITY_SLOTS: usize = 1; // live: written by `set_pred_vel_by_applying_acc`, read by `set_source_term_vp`/`set_diagonal_element`
     const ACCELERATION_SLOTS: usize = 1;
+}
 
+impl FluidSolver for LCPSPH {
     fn new(params: &Parameters) -> Self {
         Self {
-            target_density_error: params.target_density_error / 100.,
+            joint: JointNncg::default(),
+            target_density_error: params.target_volume_error / 100.,
             relaxation_factor: params.relaxation_factor,
             min_diagonal_element: params.min_diagonal_element,
-            problem: FluidProblem::default(),
-            iterate: FluidIterate::with_solver(LcpSolverVariant::NncgReset),
+            fluid_lcp: FluidProblem::default(),
+            fluid_iterate: FluidIterate::default(),
             last_solver_iterations: u32::default(),
             predicted_density_error: f64::default(),
         }
     }
 
+    fn velocity_slots() -> usize {
+        Self::VELOCITY_SLOTS
+    }
+
+    fn acceleration_slots() -> usize {
+        Self::ACCELERATION_SLOTS
+    }
+
     fn set_lcp_solver(&mut self, variant: LcpSolverVariant) {
-        self.iterate.set_solver(variant);
+        self.fluid_iterate.set_lcp_solver(variant);
+
+        let rule = BetaJoinRule::Sum;
+        self.joint.rule = rule;
     }
 
     fn set_acceleration<K: KernelFn>(
@@ -91,23 +105,22 @@ impl AccelerationScheme for LCPSPH {
             boundary.add_force(&force);
         }
         // solve pressure equation system
-        self.resolve_pressure_globally::<K>(
+        self.solve_lcp::<K>(
             fluid,
             boundary,
             params,
             // TerminationCondition::AfterIteration(params.solver_iterations),
             TerminationCondition::TargetDensityError(self.target_density_error),
         );
+        // commit extra force
         fluid
             .acceleration
             .feature_iter_mut()
             .zip(fluid.solver_acceleration_slots[0].feature_iter_mut())
             .for_each(|(id_acc, id_extra_acc)| {
                 *id_acc += *id_extra_acc;
-                *id_extra_acc = Vector3::zeros();
             });
-        boundary.commit_extra_force_and_torque();
-        boundary.solve_contact_lcp(params.time_increment);
+        boundary.commit_extra_force_and_torque_and_reset();
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
@@ -123,9 +136,9 @@ impl AccelerationScheme for LCPSPH {
 
 impl LCPSPH {
     fn converged(
+        convergence_measurement: f64,
         termination_condition: &TerminationCondition,
         solver_iteration: u32,
-        convergence_measurement: f64,
     ) -> bool {
         // println!(
         //     "convergence_measurement: {}, tolerance: {}, solver_iteration: {}",
@@ -142,13 +155,8 @@ impl LCPSPH {
         }
     }
 
-    /// Globally calculate pressure by solving a linear equation system at current time
-    /// and update respective particles' fields
-    ///
-    /// For the implementation the following document was closedly followed:
-    /// Notes on  Ihmsen et al. ”Implicit Incompressible SPH” by  Matthias Teschner, University of Freiburg
     #[allow(clippy::too_many_arguments)]
-    pub fn resolve_pressure_globally<K: KernelFn>(
+    pub fn solve_lcp<K: KernelFn>(
         &mut self,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
@@ -159,39 +167,46 @@ impl LCPSPH {
         if n == 0 {
             return;
         }
+        self.fluid_lcp
+            .prepare::<K>(fluid, boundary, params, self.min_diagonal_element);
 
-        self.problem.prepare::<K>(
-            fluid,
-            boundary,
-            params,
-            self.min_diagonal_element,
-            self.relaxation_factor,
-        );
-        let problem = &self.problem;
-        let it = &mut self.iterate;
-        it.reset(n);
-        fluid.solver_acceleration_slots[0].clear();
-        fluid.solver_acceleration_slots[0].resize(n, Vector3::zeros());
+        let fluid_pr = &self.fluid_lcp;
+        let fluid_it = &mut self.fluid_iterate;
+
+        fluid_it.reset(n);
 
         // ── Start solver ──
         fluid.pressure.feature_iter_mut().for_each(|id_pressure| {
             *id_pressure = 0.;
         });
+        boundary.reset_extra_forces();
+        fluid_it.reset_force::<K>(fluid);
+        fluid_it.init_velocity::<K>(fluid, params);
+        boundary.feature_iter_mut().for_each(|id_b| {
+            id_b.calculate_predicted_velocities(params.time_increment);
+        });
+        fluid_it.init_residual::<K>(fluid, boundary, params);
 
-        it.init_residuals::<K>(problem, fluid, boundary, params);
-        assert!(it.v_err.iter().all(|v| v.is_finite()), "NaN/Inf in v_err");
+        assert!(
+            fluid_it.volume_error.iter().all(|v| v.is_finite()),
+            "NaN/Inf in v_err"
+        );
 
-        let p1 = problem.jacobi_step(&fluid.pressure, it);
-        it.solver.start(&mut fluid.pressure, p1);
+        let p1 = fluid_pr.jacobi_step(&fluid.pressure, fluid_it, self.relaxation_factor);
+        let grad_norm_sq = fluid_it.block_pressure.start(&mut fluid.pressure, &p1);
+        self.joint.start([grad_norm_sq]);
 
-        it.update_residuals::<K>(problem, fluid, boundary, params);
+        boundary.reset_extra_forces();
+        fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
+        boundary.calculate_pred_velocities();
+        fluid_it.update_volume_error::<K>(fluid, boundary, params);
 
         // ── LcpSolver loop ──
         let mut solver_iteration = 0;
         while !Self::converged(
+            fluid_it.fb_pressure(fluid_pr, &fluid.pressure),
             &termination_condition,
             solver_iteration,
-            it.fb_pressure(problem, &fluid.pressure),
         ) {
             // let merit: f64 = self
             //     .v_err
@@ -200,13 +215,25 @@ impl LCPSPH {
             //     .sum::<f64>()
             //     .sqrt();
             // tracing::info!(solver_iteration, merit, "merit");
-            let p_jacobi = problem.jacobi_step(&fluid.pressure, it);
-            it.solver
-                .step(&mut fluid.pressure, p_jacobi, false, |_, candidate| {
-                    (candidate >= 0.0).then_some(candidate)
-                });
+            let p_jacobi = fluid_pr.jacobi_step(&fluid.pressure, fluid_it, self.relaxation_factor);
 
-            it.update_residuals::<K>(problem, fluid, boundary, params);
+            let (grad_p, norm_sq_p) = NncgBlock::gradient(&fluid.pressure, &p_jacobi);
+
+            let beta = self.joint.advance([norm_sq_p]);
+
+            fluid_it.block_pressure.step(
+                &mut fluid.pressure,
+                &p_jacobi,
+                &grad_p,
+                beta,
+                false,
+                |_, candidate| (candidate >= 0.0).then_some(candidate),
+            );
+
+            boundary.reset_extra_forces();
+            fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
+            boundary.calculate_pred_velocities();
+            fluid_it.update_volume_error::<K>(fluid, boundary, params);
 
             // #[cfg(feature = "logging")]
             // if solver_iteration < 5 || solver_iteration % 100 == 0 {
@@ -243,6 +270,6 @@ impl LCPSPH {
         tracing::info!("final solver_iteration: {}", solver_iteration);
 
         self.last_solver_iterations = solver_iteration;
-        self.predicted_density_error = it.fb_pressure(problem, &fluid.pressure);
+        self.predicted_density_error = fluid_it.fb_pressure(fluid_pr, &fluid.pressure);
     }
 }
