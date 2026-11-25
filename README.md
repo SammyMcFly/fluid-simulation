@@ -16,7 +16,7 @@ The following image shows the user interface of `sci-phi` and a simulation of tw
 
 | Crate | Type | Purpose | Docs |
 |-------|------|---------|------|
-| [`simulation_lib`](./simulation_lib) | lib | SPH physics core: kernels, integration schemes, pressure solvers, neighbor search, boundary handling, measurements, surface reconstruction | [README](./simulation_lib/README.md) |
+| [`simulation_lib`](./simulation_lib) | lib | SPH physics core: kernels, integration and acceleration schemes, fluid and rigid-contact LCP solvers, neighbor search, boundary handling, measurements, surface reconstruction | [README](./simulation_lib/README.md) |
 | [`rendering_lib`](./rendering_lib) | lib | wgpu/iced viewport: `SimulationViewport`, particle impostors, surface meshes, sensor planes, colormaps, screenshots | [README](./rendering_lib/README.md) |
 | [`sci-phi-backend`](./sci-phi-backend) | lib | Worker loop for live simulation: simulation composition, checkpoints, recording, channel API | [README](./sci-phi-backend/README.md) |
 | [`sci-phi`](./sci-phi) | bin | Main frontend (libcosmic): UI, camera & visualization controls, CLI | [README](./sci-phi/README.md) |
@@ -62,16 +62,20 @@ The `.csv` measurement files are produced by the `--measurement-file` flag.
 The simulation core is generic over five traits:
 
 ```text
-System<K: KernelFn, I: IntegrationScheme, A: PressureSolver, N: NeighborSearch, B: BoundaryHandling>
+System<K: KernelFn, I: IntegrationScheme, A: AccelerationScheme, N: NeighborSearch, B: BoundaryHandling>
 ```
 
 | Trait | Responsibility | Examples |
 |-------|---------------|----------|
-| `KernelFn` | SPH smoothing kernel (W, ∇W) | `CubicBSpline` |
+| `KernelFn` | SPH smoothing kernel (W, ∇W) | `CubicBSpline3D` |
 | `IntegrationScheme` | Time integration of positions/velocities | `EulerCromer`, `Verlet`, `TakePredicted` |
-| `PressureSolver` | Compute pressure field and apply acceleration | `SESPH`, `IISPH`, `IISPHwOST` |
+| `AccelerationScheme` | Compute fluid accelerations and boundary forces, including pressure and, where supported, rigid contact | `SequentialAccelerationScheme<LCPSPH, BoundaryContactLcpSolver>`, `MonolithicLCPSPH` |
 | `NeighborSearch` | Neighbor queries in O(n·k) | `SpatialHashing` |
-| `BoundaryHandling` | Boundary forces and boundary volumes; static or two-way coupled dynamic (rigid-body) | `StaticSampleBoundary`, `VolumeMapBoundary` |
+| `BoundaryHandling` | Boundary geometry, fluid-boundary interaction, and rigid-body state | `StaticSampleBoundary`, `VolumeMapBoundary` |
+
+The sequential acceleration scheme combines a fluid solver and a
+boundary-contact solver. The monolithic scheme solves fluid pressure,
+rigid-contact pressure, and contact friction together.
 
 For details see [`simulation_lib/README.md`](./simulation_lib/README.md);
 for the rendering side see [`rendering_lib/README.md`](./rendering_lib/README.md).
@@ -80,25 +84,29 @@ for the rendering side see [`rendering_lib/README.md`](./rendering_lib/README.md
 
 ### Physics
 
-
-- **SPH Fluid Simulation** with pluggable kernel functions (trait: `KernelFn`)
-  - Cubic B-spline kernel (default)
-- **Pressure Solvers** (trait: `PressureSolver`)
-  - Local state-equation solver (`SESPH`)
-  - Local state-equation solver with splitting (`SESPHwSplitting`)
-  - Implicit Incompressible SPH (`IISPH`)
-  - IISPH with optimized source term (`IISPHwOST`)
+- **SPH Fluid Simulation** with pluggable kernel functions (`KernelFn`)
+  - Cubic B-spline kernel (`CubicBSpline3D`)
+- **Acceleration Schemes** (`AccelerationScheme`)
+  - Sequential scheme (`SequentialAccelerationScheme<F, C>`):
+    - Fluid solvers: `SESPH`, `SESPHwSplitting`, `IISPH`, `IISPHwOST`,
+      and `LCPSPH`
+    - Boundary-contact solver: `BoundaryContactLcpSolver`
+  - Monolithic fluid and rigid-contact LCP solver (`MonolithicLCPSPH`)
+- **Rigid-Contact Handling**
+  - SDF-based contact volumes and quadrature cells for volume-map boundaries
+  - Pressure-based contact response and implicit friction
+  - Projected Jacobi and NNCG-based iteration
 - **Integration Schemes** (trait: `IntegrationScheme`)
   - Euler–Cromer (`EulerCromer`)
   - Explicit Euler (`ExplicitEuler`)
   - Verlet (`Verlet`)
   - Accept predicted state (`TakePredicted`) — used by `IISPHwOST`
-  <!-- - Implicit Euler with conjugate gradient (WIP) -->
+- **Gravity** — uniform or radial acceleration
 - **Viscosity** — artificial viscosity for fluid–fluid and fluid–boundary interactions
-- **Boundary Handling**  (trait: `BoundaryHandling`)
-  - static or dynamic sample boundary (`StaticSampleBoundary`) with (rest) volume computation to allow irregular sampling
-  - static or dynamic implicit volume maps (`VolumeMapBoundary`) via signed-distance/volume-map discretization
-  - dynamic boundaries: two-way coupled rigid-body motion (`RigidBodyMotion`), integrated via Euler-Cromer from accumulated fluid pressure/viscosity reaction force and torque
+- **Boundary Handling** (`BoundaryHandling`)
+  - Static or dynamic sampled boundaries (`StaticSampleBoundary`)
+  - Static or dynamic implicit volume-map boundaries (`VolumeMapBoundary`)
+  - Dynamic rigid-body motion with fluid-boundary force and torque coupling
 - **Adaptive Time Stepping** via CFL condition (feature: `cfl_time_step`)
 
 ### Rendering
@@ -136,6 +144,8 @@ for the rendering side see [`rendering_lib/README.md`](./rendering_lib/README.md
   (k = average neighbors per particle; optimal when `cell_size ≈ search_range`)
   - Spatial Hashing with Uniform Grid with `rustc_hash::FxHashMap` for fast grid lookups
  <!--  - Octree -->
+- **Broad-Phase Collision Detection** for rigid bodies using bounding volumes
+  and a BVH-based or naive implementation
 - **Parallelization** with Rayon (feature: `parallel`)
 - **Structure-of-Arrays (SoA)** particle layout for cache-efficient iteration
 
@@ -151,13 +161,20 @@ for the rendering side see [`rendering_lib/README.md`](./rendering_lib/README.md
 
 ## Feature Flags
 
+**Note:** The acceleration scheme and integration scheme are selected at run
+time via the parameter file. LCP solver variants can also be selected where
+supported by the chosen scheme.
+
 | Feature | Description |
 |---------|-------------|
 | `parallel` | Parallelize particle loops with Rayon |
 | `cfl_time_step` | Adaptive time stepping based on CFL condition |
 | `logging` | Enable `tracing`-based structured logging |
 
-**Note:** Pressure solver and integration scheme are selected at run time via parameter file.
+**Note:** The acceleration scheme and integration scheme are selected at run
+time via the parameter file. For the sequential scheme, the fluid solver and
+boundary-contact solver are selected separately. The configured LCP solver
+variant is passed to the selected acceleration scheme.
 
 ## Getting Started
 

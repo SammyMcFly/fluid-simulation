@@ -1,175 +1,265 @@
 # simulation_lib
 
-Physics-based SPH (Smoothed Particle Hydrodynamics) fluid simulation backend. Provides all components needed to configure a scene, propagate an SPH system in time, take measurements, and produce renderable output (meshes or point samples) for a UI/renderer.
+Physics-based SPH (Smoothed Particle Hydrodynamics) fluid simulation backend. 
+The crate provides components for configuring a scene, advancing a simulation, 
+recording measurements, and producing renderable output for a UI or renderer.
 
 ## Overview
 
-This crate is generic over the numerical building blocks of an SPH simulation — kernel function, integration scheme, pressure solver, neighbor search algorithm, and boundary handling — and assembles a concrete simulation (`System`) from a scene/parameter configuration read from `.toml` files. The resulting system is exposed behind the object-safe [`SPHSystem`] trait so that the frontend/backend crates don't need to know the concrete generic instantiation.
+The simulation system is generic over its numerical components: kernel function,
+integration scheme, acceleration scheme, neighbor search, and boundary handling.
+A concrete system is assembled from TOML scene and parameter configurations and
+exposed through the object-safe `SPHSystem` trait.
+
+Acceleration schemes compute gravity, viscosity, pressure, and, where supported,
+rigid-body contact forces. The LCP-based schemes include sequential and
+monolithic approaches to fluid and rigid-contact solving.
 
 ## Module structure
 
 | Module | Purpose |
 |--------|---------|
-| `fluid` | `Fluid` — collection of fluid samples (position, velocity, mass, volume, pressure, ...) and surface reconstruction via `splashsurf_lib`; `FluidCheckpoint`/`SerFluidCheckpoint` for snapshotting and (de)serialization |
-| `sph` | Core simulation: `SPHSystem` trait, generic `System<K, I, P, N, B>`, `SystemCheckpoint`/`SerSystemCheckpoint`, system parameters/properties |
-| `sph::kernel` | SPH kernel functions (`KernelFn` trait, `CubicBSpline3D`) |
-| `sph::pressure_solver` | Pressure solvers: `SESPH`, `SESPHwSplitting`, `IISPH`, `IISPHwOST` |
-| `sph::boundary_handling` | Boundary representations: `StaticSampleBoundary` (explicit samples), `VolumeMapBoundary` (implicit signed-distance/volume-map boundary); `RigidBodyMotion` for two-way coupled dynamic (rigid-body) boundaries, with `BoundaryCheckpoint`/`SerBoundaryCheckpoint` and `RigidBodyMotionState`/`SerRigidBodyMotionState` for snapshotting dynamic boundary state |
-| `sph::non_pressure_accelerations` | Gravity and viscosity acceleration contributions |
-| `sph::quantities` | SPH interpolation of scalar/vector quantities (volume, speed, density, pressure, kinetic energy) at arbitrary positions |
-| `integration_schemes` | Time integrators: `ExplicitEuler`, `EulerCromer`, `Verlet`, `TakePredicted` |
-| `neighbor_search` | `NeighborSearch` trait, `NeighborList`, and `SpatialHashing` implementation |
-| `setup` | Scene/parameter loading (`input.rs`) and generic system construction (`SystemConstructor`, `new_boxed_system3d`) |
-| `render_info` | `SimulationParameters`, `TimeStepInfo` and visualization types sent to the renderer/UI |
-| `measurement` | `Measurement`, `MeasurementSeries`, `RecordingStatus` — recording physical quantities to CSV |
-| `utilities` | `discretization` (cubic serendipity SDF/volume-map interpolation, Gauss-Legendre quadrature), `sampling` (volume/surface particle sampling), `triangle_mesh` (mesh loading, render mesh construction) |
-| `iteration` | Internal `for_each!` macro abstracting over sequential (`iter_mut`) and parallel (`rayon::par_iter_mut`) execution depending on the `parallel` feature |
+| `sph` | Core simulation: `SPHSystem`, generic `System<K, I, A, N, B>`, system parameters, properties, and checkpoints |
+| `sph::fluid` | Fluid sample data, scratch slots, fluid checkpoints, and surface reconstruction |
+| `sph::kernel` | SPH kernel functions, including `KernelFn` and `CubicBSpline3D` |
+| `sph::acceleration` | Acceleration schemes and helpers for gravity, viscosity, pressure, and rigid-body contact. The `SequentialAccelerationScheme` combines a fluid solver and a boundary-contact solver; `MonolithicLCPSPH` solves their constraints together. |
+| `sph::boundary_handling` | Sampled and volume-map boundary representations, rigid-body motion, boundary checkpoints, and contact-LCP interfaces |
+| `sph::integration_schemes` | Time integration schemes |
+| `sph::quantities` | Volume estimation and interpolation of fluid quantities |
+| `sph::setup` | TOML configuration loading and generic system construction |
+| `neighbor_search` | `NeighborSearch`, `NeighborList`, and `SpatialHashing` |
+| `collision_detection` | Bounding volumes and broad-phase collision detection |
+| `lcp_solver` | Projected Jacobi and NNCG-related solver components |
+| `render_info` | Visualization and render data exchanged with the frontend |
+| `measurement` | Simulation measurements and recording |
+| `utilities` | Discretization, quadrature, sampling, triangle-mesh utilities, and numerical helpers |
+| `iteration` | Helpers and macros for sequential or feature-gated parallel iteration |
 
 ## Architecture
 
 ### Generic system composition
 
-The core simulation type is generic over five abstract procedures:
+The core simulation type is generic over five numerical components:
 
 ```rust
-pub struct System<K: KernelFn, I: IntegrationScheme, A: PressureSolver, N: NeighborSearch, B: BoundaryHandling> {
-    fluid: Fluid,
-    fluid_neighbor_list: NeighborList,
-    boundary: B,
-    integrator: I,
-    acceleration_scheme: A,
-    neighbor_search: N,
-    parameters: SystemParameters,
-    properties: CurrentSystemProperties,
-    time_steps_propagated: u64,
-    // ...
-}
+System<K, I, A, N, B>
 ```
 
-| Type parameter | Trait | Implementations |
-|---|---|---|
+| Parameter | Trait | Description | Implementations or configured variants |
+|-----------|-------|----|----------------------------------------|
+| `K` | `KernelFn` | SPH kernel | `CubicBSpline3D` |
+| `I` | `IntegrationScheme` | Time integration | `ExplicitEuler`, `EulerCromer`, `Verlet`, `TakePredicted` |
+| `A` | `AccelerationScheme` | Acceleration computation scheme | `Sequential`, `MonolithicLCPSPH` |
+| `N` | `NeighborSearch` | Neighbor search variant | `SpatialHashing` |
+| `B` | `BoundaryHandling` | Boundary handling variant| `StaticSampleBoundary`, `VolumeMapBoundary` |
+
+The acceleration scheme is selected using `AccelerationSchemeVariant`:
+
+- `Sequential` combines a `FluidSolverVariant` with a
+  `BoundaryContactSolverVariant` in `SequentialAccelerationScheme<F, C>`.
+  Available fluid solver variants are `SESPH`, `SESPHwSplitting`, `IISPH`,
+  `IISPHwOST`, and `LCPSPH`. The contact solver variant is
+  `BoundaryContactLcpSolver`.
+- `MonolithicLCPSPH` solves fluid pressure, rigid-contact pressure, and contact
+  friction together in one iterative solve.
+
+`System<K, I, A, N, B>` implements the object-safe, cloneable `SPHSystem`
+trait. Consumers can hold a `Box<dyn SPHSystem>` without knowing its concrete
+generic types.
+
+Dynamic boundaries use `RigidBodyMotion` to store body state and accumulated
+forces and torques. `VolumeMapBoundary` provides SDF-based rigid-rigid contact
+handling.
+
+### Generic system composition
+
+The core simulation type is generic over five numerical components:
+
+```rust
+System<K, I, A, N, B>
+```
+
+| Parameter | Trait | Implementations or configured variants |
+|-----------|-------|----------------------------------------|
 | `K` | `KernelFn` | `CubicBSpline3D` |
 | `I` | `IntegrationScheme` | `ExplicitEuler`, `EulerCromer`, `Verlet`, `TakePredicted` |
-| `A` | `AccelerationScheme` | `SESPH`, `SESPHwSplitting`, `IISPH`, `IISPHwOST` |
+| `A` | `AccelerationScheme` | `SESPH`, `SESPHwSplitting`, `IISPH`, `IISPHwOST`, `SeqLCPSPH`, `MonolithicLCPSPH` |
 | `N` | `NeighborSearch` | `SpatialHashing` |
 | `B` | `BoundaryHandling` | `StaticSampleBoundary`, `VolumeMapBoundary` |
 
-`System<K, I, P, N, B>` implements the object-safe, `dyn_clone`-able **`SPHSystem`** trait. Consumers (`sci-phi-backend`) only ever hold a `Box<dyn SPHSystem>` and never see the concrete generic instantiation.
+`System<K, I, A, N, B>` implements the object-safe, cloneable `SPHSystem` trait.
+Consumers can hold a `Box<dyn SPHSystem>` without knowing its concrete generic
+types.
 
-Both `StaticSampleBoundary` and `VolumeMapBoundary` support **dynamic (rigid-body) boundaries** in addition to static ones: a `RigidBodyMotion` tracks pose, linear/angular velocity and accumulated force/torque from fluid-boundary coupling, integrated via a Euler-Cromer scheme each time step.
+Both boundary representations support dynamic rigid-body boundaries.
+`RigidBodyMotion` stores body state and accumulated forces and torques. Its time
+integration advances linear and angular motion and updates orientation using a
+quaternion rotation.
+
+`VolumeMapBoundary` also provides SDF-based rigid-rigid contact handling.
+The sequential LCP scheme solves fluid pressure and rigid contact separately.
+The monolithic LCP scheme combines fluid pressure, rigid-contact pressure, and
+contact friction in one iterative solve.
 
 ### Assembly from configuration
 
-`setup::new_boxed_system3d` reads a `Procedures` enum selection (one variant per type parameter, deserialized from `.toml`) and nested macros (`with_integrator!` → `with_pressure!` → `with_neighbor!` → `with_boundary!`) expand to the matching concrete `System<...>`, wrapped in `Box<dyn SPHSystem>`:
+`setup::new_boxed_system3d` selects concrete implementations from the
+deserialized `Procedures` configuration and constructs a matching `System`,
+returned as a `Box<dyn SPHSystem>`.
 
+```text
+Procedures (from TOML)
+    |
+    +-- kernel function
+    +-- integration scheme
+    +-- acceleration scheme
+    +-- neighbor search
+    +-- boundary handling
+    |
+    v
+SystemConstructor<K, I, A, N, B>
+    |
+    v
+System<K, I, A, N, B> -> Box<dyn SPHSystem>
 ```
-Procedures (from .toml)
-    └─ KernelFnVariant, IntegrationSchemeVariant, PressureSolverVariant,
-       NeighborSearchVariant, BoundaryHandlingVariant
-            │
-            ▼  (macro expansion, cartesian product)
-    SystemConstructor<K, I, A, N, B>::new(params, scene, state)
-            │
-            ▼
-    System::<K, I, A, N, B>::new_boxed(constructor)  ->  Box<dyn SPHSystem>
-```
+For `AccelerationSchemeVariant::Sequential`, the selected fluid and
+boundary-contact solvers determine the concrete
+`SequentialAccelerationScheme<F, C>` type. For `MonolithicLCPSPH`, the
+monolithic scheme is selected directly.
 
-`Parameters` and `Scene` (also from `.toml`) supply numeric constants and the scene graph (fluid/boundary mesh instances with transforms), which `SystemConstructor` uses to sample particles (`utilities::sampling`) and build boundary representations. If a saved state file is supplied, `SystemConstructor` restores fluid samples, dynamic boundary pose/velocity and the elapsed simulation time/step count from it instead of sampling fresh geometry from the scene (see Checkpointing and state persistence).
+The configured `pressure_lcp_solver` is passed to the acceleration scheme.
+The sequential scheme forwards it to both component solvers; solvers that do
+not use an LCP solver ignore it.
+
+`Parameters` and `Scene` provide numerical settings and the scene graph.
+`SystemConstructor` uses them to sample fluid particles and construct boundary
+representations. If a saved state is supplied, it restores fluid samples, dynamic
+boundary state, and elapsed time and step count.
 
 ### Time step pipeline
+Each call to `SPHSystem::step_forward_in_time` advances the fluid and boundary
+state and then updates quantities for the next step:
 
-Each call to `SPHSystem::step_forward_in_time` runs:
+```text
 
+1. Integrate fluid positions and velocities using the current acceleration.
+2. Integrate dynamic boundaries using their accumulated forces and torques.
+
+3. Advance the time-step counter.
+4. Update the system:
+
+   a. Drop fluid samples below the configured threshold.
+   b. Select the next CFL time step, if enabled.
+   c. Rebuild fluid-fluid and fluid-boundary neighbor lists.
+   d. Recompute fluid sample volumes.
+   e. Run AccelerationScheme::set_acceleration:
+
+      - reset fluid accelerations;
+      - add gravity and viscosity;
+
+      - solve for pressure and, depending on the scheme, rigid contact;
+      - accumulate resulting forces and torques.
+
+   f. Update system properties.
 ```
-1. integrator.integrate(fluid, dt)         — advance position/velocity (integration_schemes)
-   boundary.step_forward_in_time(dt)       — integrate dynamic boundary rigid-body motion
-2. time_steps_propagated += 1
-3. update():
-   a. disable/drop out-of-bounds particles
-   b. neighbor_search.find_samples(...)     — rebuild fluid-fluid NeighborList (neighbor_search)
-   c. boundary.find_boundary_samples(...)   — rebuild fluid-boundary neighbors (sph::boundary_handling)
-   d. quantities::get_volume(...)           — recompute per-particle volume
-   e. calc_acceleration():
-        reset_acceleration
-        add_non_pressure_acceleration()     — gravity + viscosity (non_pressure_accelerations)
-        pressure_solver.solve_and_add_acceleration(...)  — pressure_solver (also accumulates
-                                                           reaction force/torque onto dynamic
-                                                           boundaries via RigidBodyMotion::add_force)
-   f. update CurrentSystemProperties (avg. density, [CFL time step if enabled])
-```
 
-Every stage is implemented via the `for_each!` macro (per-particle loop, sequential or `rayon`-parallel depending on the `parallel` feature) and dispatches to the concrete `K`, `N`, `B`, `A` chosen at construction time.
+The exact solve in step 4e depends on the selected acceleration scheme. In the
+monolithic LCP scheme, each iteration combines fluid-pressure and contact
+contributions before evaluating fluid and contact residuals.
+
+For LCP-based schemes, the reported `predicted_density_error` is based on a
+Fischer-Burmeister convergence metric. It is not a direct measurement of the
+physical density error.
 
 ### Data flow to the frontend
 
-```
-SPHSystem::take_measurement()      -> Measurement        (measurement.rs)
-SPHSystem::get_fluid_surface()     -> Vec<(u32, RenderMesh)>   (fluid.rs, via splashsurf_lib)
-SPHSystem::get_*_visualization()   -> FluidVisualization / BoundaryVisualization (render_info.rs)
-              │
-              ▼
-       TimeStepInfo::from_system(...)   — bundles measurement + fluid + boundary visualization
-              │
-              ▼  sent over crossbeam channel to UI (see sci-phi-backend)
+```text
+SPHSystem::take_measurement()    -> Measurement
+SPHSystem::get_fluid_surface()   -> Vec<(u32, RenderMesh)>
+SPHSystem boundary visualization -> BoundaryVisualization
+                |
+                v
+TimeStepInfo bundles measurement and visualization data
+                |
+                v
+Sent to the frontend
 ```
 
 ### Checkpointing and state persistence
 
-Two related but distinct mechanisms snapshot fluid and dynamic boundary state:
+Two related mechanisms snapshot fluid and dynamic boundary state:
 
-- **`SystemCheckpoint`** (`SystemCheckpoint::from_sph_system` / `SPHSystem::continue_from_checkpoint`) — a lightweight, `nalgebra`-typed in-memory snapshot (fluid samples, per-boundary `RigidBodyMotionState`, `time_steps_propagated`, elapsed simulation time) used to rewind an already-running system to an earlier point in time within the same process (e.g. rebuilding the visualization buffer or changing visualization settings in `sci-phi-backend`).
-- **`SerSystemCheckpoint`** — the serializable counterpart (`Serialize`/`Deserialize`/`Encode`/`Decode`), obtained via `From<SystemCheckpoint>`, used to persist a full system state to a `.ron` file (`--state` / "save state") and later resume a simulation across separate program runs. `System3DConstructor::new` restores fluid, dynamic boundary state and the step/time counters from it, assuming the scene file defines the same boundaries (order, count, static/dynamic kind) as when the state was saved.
+- **`SystemCheckpoint`** is an in-memory snapshot used to restore a system
+  within the same process. It includes fluid data, dynamic boundary state, the
+  step count, and elapsed simulation time.
+- **`SerSystemCheckpoint`** is the serializable counterpart. It can be written
+  to and read from a RON state file. Restoring boundary state assumes that the
+  scene defines matching boundaries in the same order and with the same
+  static/dynamic kinds.
+
+Dynamic rigid-body state is represented by `RigidBodyMotionCheckpoint` and its
+serializable counterpart, `SerRigidBodyMotionCheckpoint`.
 
 ## Features
 
 | Feature | Default | Description |
-|---------|---------|--------------|
-| `logging` | ✅ | Enables `tracing` log statements (`dep:tracing`) |
-| `parallel` | ✅ | Enables `rayon`-based parallel iteration in `for_each!` and elsewhere (`dep:rayon`) |
-| `cfl_time_step` | ❌ | Switches to an adaptive CFL-condition-based time step instead of a fixed time increment |
+|---------|---------|-------------|
+| `logging` | Yes | Enables `tracing` log statements |
+| `parallel` | Yes | Enables Rayon-based parallel iteration in the iteration helpers and simulation code |
+| `cfl_time_step` | No | Uses an adaptive CFL-based time step instead of a fixed time increment |
 
 ## Dependencies
 
 | Crate | Purpose |
 |-------|---------|
-| `nalgebra` | Linear algebra (`Point3`, `Vector3`, `Matrix3`, `UnitQuaternion`, `Isometry3`) |
-| `glam` | Interop type used by `parry3d-f64` point queries |
-| `parry3d-f64` | Triangle mesh representation, AABB, signed-distance/point queries, mass properties |
-| `splashsurf_lib` | Surface reconstruction of fluid particles into a triangle mesh |
-| `num-traits` | Generic numeric traits (e.g. `Zero`) |
-| `gauss-quad` | Gauss-Legendre quadrature for volume-map integration |
-| `rustc-hash` | Fast hash map used by the spatial hashing neighbor search |
-| `crossbeam` | (Currently unused directly here but part of the workspace's threading model) |
-| `serde` | Deserializing scene/parameter `.toml` files, serializing checkpoints |
-| `tobj` | Loading `.obj`/`.mtl` triangle meshes |
-| `ron` | Serializing/deserializing `SerSystemCheckpoint` state files |
-| `csv` | Writing measurement series to disk |
-| `toml` | Parsing scene and parameter configuration files |
-| `bincode` | Compact binary (de)serialization of `TimeStepInfo` / checkpoints |
-| `bytemuck` | Casting `RenderVertex` data into GPU buffer bytes |
-| `thiserror` | Error type definitions (`EvaluationError`) |
-| `dyn-clone` | Enables cloning `Box<dyn SPHSystem>` trait objects |
-| `tracing` *(optional, `logging`)* | Structured logging |
-| `rayon` *(optional, `parallel`)* | Data parallelism for per-particle computations |
+| `nalgebra` | Linear algebra: points, vectors, matrices, quaternions, and transformations |
+| `glam` | Interoperability with `parry3d-f64` point queries |
+| `parry3d-f64` | Triangle meshes, bounding boxes, geometric queries, and mass properties |
+| `splashsurf_lib` | Fluid surface reconstruction |
+| `num-traits` | Generic numeric traits |
+| `gauss-quad` | Gauss-Legendre quadrature |
+| `rustc-hash` | Hash map used by spatial hashing |
+| `crossbeam` | Workspace threading infrastructure |
+| `serde` | Configuration and checkpoint serialization |
+| `tobj` | OBJ/MTL triangle-mesh loading |
+| `ron` | Serializable state files |
+| `csv` | Measurement recording |
+| `toml` | Scene and parameter configuration |
+| `bincode` | Binary serialization |
+| `bytemuck` | Casting render data into GPU buffer bytes |
+| `thiserror` | Error type definitions |
+| `dyn-clone` | Cloning `Box<dyn SPHSystem>` trait objects |
+| `tracing` | Structured logging |
+| `rayon` | Parallel iteration |
 
 ## Usage
 
 ```rust
-use simulation_lib::setup::input::{Parameters, Procedures, Scene};
-use simulation_lib::setup::new_boxed_system3d;
+use simulation_lib::sph::setup::input::{ParameterFile, Scene};
+use simulation_lib::sph::setup::new_boxed_system3d;
 
-let procedures = Procedures::from_file("params.toml")?;
-let params = Parameters::from_file("params.toml")?;
-let scene = Scene::from_file("scene.toml")?;
+fn main() -> Result<(), Box> {
+    let config = ParameterFile::from_file("params.toml")?;
+    let scene = Scene::from_file("scene.toml")?;
 
-// state_file_path: Some(path) to resume from a saved SerSystemCheckpoint (`--state`),
-// restoring fluid samples, dynamic boundary state and elapsed time/step count.
-let mut system = new_boxed_system3d(&procedures, &params, &scene, None)?;
+    // Optional arguments: saved-state path and progress callback.
+    let mut system = new_boxed_system3d(
+        &config.procedures,
+        &config.parameters,
+        &scene,
+        None,
+        None,
+    )?;
 
-// Advance the simulation and take a measurement
-system.step_forward_in_time();
-let measurement = system.take_measurement();
-println!("time: {}, density error: {}%", measurement.time, measurement.density_error);
+    system.step_forward_in_time();
+
+    let measurement = system.take_measurement();
+    println!(
+        "time: {}, density error: {}%",
+        measurement.time, measurement.density_error
+    );
+    Ok(())
+}
 ```
 
 ### Testing
@@ -197,23 +287,21 @@ Run the full suite:
 cargo test
 ```
 
-Since several tests are gated on the `cfl_time_step` feature (fixed vs. adaptive time
-stepping select different code paths and, in some cases, different assertions), also run:
+Also test the adaptive time-step and non-default-feature configurations:
 
 ```bash
 cargo test --features cfl_time_step
 cargo test --no-default-features   # exercises the sequential (non-rayon) `for_each!` path
 ```
 
-A few tests are marked `#[ignore]` because they exercise expensive code paths (the real
-Gauss-Legendre volume-map quadrature in `VolumeMapBoundary`, full `splashsurf_lib`
-surface reconstruction) whose execution is too slow to run automatically; run them explicitly via:
+Run ignored tests explicitly (Gauss-Legendre volume-map quadrature in `VolumeMapBoundary`, `splashsurf_lib`
+surface reconstruction):
 
 ```bash
 cargo test -- --ignored
 ```
 
-#### Coverage overview
+<!--#### Coverage overview
 
 | Area | Status |
 |------|--------|
@@ -228,4 +316,4 @@ cargo test -- --ignored
 | `setup` / `setup::input` | ✅ TOML (de)serialization, cross-reference validation, full system construction (success + failure paths) |
 | `utilities::triangle_mesh`, `utilities::sampling`, `utilities::discretization` | ✅ |
 | `fluid` (surface reconstruction), `measurement` | ✅ core logic; surface reconstruction covered only by an `#[ignore]`d smoke test |
-| `render_info` | ✅ `SimulationParameters`/bincode round trips, `RenderPose` conversion, visualization dispatch logic (`FluidVisualization`/`FluidSampleColoring`/`BoundaryVisualization`) |
+| `render_info` | ✅ `SimulationParameters`/bincode round trips, `RenderPose` conversion, visualization dispatch logic (`FluidVisualization`/`FluidSampleColoring`/`BoundaryVisualization`) |-->
