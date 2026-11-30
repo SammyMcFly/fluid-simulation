@@ -208,7 +208,8 @@ pub struct Parameters {
     /// per particle, smoother fields and higher cost per step.
     pub kernel_support_radius: f64,
 
-    /// Volume Map cubic serendipity discretization cell size.
+    /// Volume Map cubic serendipity discretization cell size in
+    /// units of rest_density_grid_spacing.
     pub discretization_cell_size: f64,
 
     /// Height threshold below which particles are deactivated.

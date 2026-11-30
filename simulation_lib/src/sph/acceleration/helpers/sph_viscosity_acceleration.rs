@@ -13,6 +13,7 @@ use crate::sph::vector;
 /// Calculate viscosity acceleration at current time and add it to respective fluid samples.
 ///
 /// The function return the mirrored forces that act on the boundary.
+#[allow(clippy::too_many_arguments)]
 pub fn add_viscosity_acceleration<K: KernelFn>(
     fluid_positon: &[Point3<f64>],
     fluid_velocity: &[Vector3<f64>],
@@ -247,7 +248,7 @@ mod tests {
         /// Recorded via `Boundary::add_acceleration`, purely for test
         /// assertions — the real `RigidBodyMotion`'s force accumulator
         /// isn't inspectable from outside `boundary_handling`.
-        accumulated_acceleration: Vector3<f64>,
+        _accumulated_acceleration: Vector3<f64>,
     }
 
     impl Default for MockBoundaryEntry {
@@ -257,7 +258,7 @@ mod tests {
                 neighbors_normal: Vec::new(),
                 neighbors_viscosity: Vec::new(),
                 center_of_mass: None,
-                accumulated_acceleration: Vector3::zeros(),
+                _accumulated_acceleration: Vector3::zeros(),
             }
         }
     }

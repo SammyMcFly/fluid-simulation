@@ -266,9 +266,9 @@ mod tests {
     /// `Clone`/`Debug`), captured for test assertions.
     #[derive(Debug, Clone, Copy)]
     struct RecordedForce {
-        id: usize,
-        force: Vector3<f64>,
-        force_location: Point3<f64>,
+        _id: usize,
+        _force: Vector3<f64>,
+        _force_location: Point3<f64>,
     }
 
     #[derive(Clone, Default)]
@@ -357,9 +357,9 @@ mod tests {
     impl DynamicBoundaryHandling for MockBoundary {
         fn add_force(&mut self, force: &ForceOntoBoundary) {
             self.recorded_forces.push(RecordedForce {
-                id: force.id,
-                force: force.force,
-                force_location: force.force_location,
+                _id: force.id,
+                _force: force.force,
+                _force_location: force.force_location,
             });
         }
         fn reset_extra_forces(&mut self) {

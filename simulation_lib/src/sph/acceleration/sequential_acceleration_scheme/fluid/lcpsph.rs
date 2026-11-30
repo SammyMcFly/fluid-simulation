@@ -44,7 +44,7 @@ impl LCPSPH {
 
 impl FluidSolver for LCPSPH {
     fn new(params: &Parameters) -> Self {
-        Self {
+        let mut solver = Self {
             joint: JointNncg::default(),
             target_fluid_volume_error: params.target_fluid_volume_error / 100.,
             relaxation_factor: params.relaxation_factor,
@@ -53,7 +53,9 @@ impl FluidSolver for LCPSPH {
             fluid_iterate: FluidIterate::default(),
             last_solver_iterations: u32::default(),
             predicted_density_error: f64::default(),
-        }
+        };
+        solver.set_lcp_solver(LcpSolverVariant::default());
+        solver
     }
 
     fn velocity_slots() -> usize {

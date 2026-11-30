@@ -201,8 +201,8 @@ impl<T: BlockValue> NncgBlock<T> {
             |i, x_i, s_i| {
                 match accept(i, x_jacobi[i] + *s_i * *beta_ref) {
                     Some(v) => {
-                        *s_i = *s_i * *beta_ref - grad[i];
                         *x_i = v;
+                        *s_i = *s_i * *beta_ref - grad[i];
                     }
                     None => {
                         *x_i = x_jacobi[i];

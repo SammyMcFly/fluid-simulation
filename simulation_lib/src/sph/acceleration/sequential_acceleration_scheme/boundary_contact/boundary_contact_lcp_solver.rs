@@ -29,13 +29,15 @@ pub struct BoundaryContactLcpSolver {
 
 impl BoundaryContactSolver for BoundaryContactLcpSolver {
     fn new(params: &Parameters) -> Self {
-        Self {
+        let mut solver = Self {
             target_contact_volume_error: params.target_contact_volume_error / 100.,
             target_contact_friction_error: params.target_contact_friction_error,
             boundary_friction_coefficient: params.boundary_friction_coefficient,
             relaxation_factor: params.relaxation_factor,
             ..Default::default()
-        }
+        };
+        solver.set_lcp_solver(LcpSolverVariant::default());
+        solver
     }
 
     // Selects the LCP solver variant. Solvers without an LCP solve ignore it.
@@ -193,56 +195,6 @@ impl BoundaryContactLcpSolver {
                 pressure_ok,
                 |_, candidate| accept_contact_pressure(candidate),
             );
-
-            // match (self.solver, step) {
-            //     (LcpSolverVariant::ProjectedJacobi, ..) | (.., JointStep::Reset) => {
-            //         bound_it.block_friction.fall_back(
-            //             &mut bound_it.contact_variables.friction,
-            //             &contact_vars_jacobi.friction,
-            //         );
-            //         if pressure_ok {
-            //             bound_it.block_pressure.freeze()
-            //         } else {
-            //             bound_it.block_pressure.fall_back(
-            //                 &mut bound_it.contact_variables.pressure,
-            //                 &contact_vars_jacobi.pressure,
-            //             );
-            //         }
-            //     }
-            //     (
-            //         LcpSolverVariant::NncgClamp | LcpSolverVariant::NncgReset,
-            //         JointStep::Extrapolate(beta),
-            //     ) => {
-            //         {
-            //             let p_old = &bound_it.contact_variables.pressure;
-            //             bound_it.block_friction.extrapolate(
-            //                 &mut bound_it.contact_variables.friction,
-            //                 &contact_vars_jacobi.friction,
-            //                 &grad_friction,
-            //                 beta,
-            //                 |i, candidate| {
-            //                     boundary.accept_contact_friction(
-            //                         i,
-            //                         p_old[i],
-            //                         candidate,
-            //                         friction_coefficient,
-            //                     )
-            //                 },
-            //             );
-            //         }
-            //         if pressure_ok {
-            //             bound_it.block_pressure.freeze()
-            //         } else {
-            //             bound_it.block_pressure.extrapolate(
-            //                 &mut bound_it.contact_variables.pressure,
-            //                 &contact_vars_jacobi.pressure,
-            //                 &grad_pressure,
-            //                 beta,
-            //                 |_, candidate| (candidate >= 0.0).then_some(candidate),
-            //             );
-            //         }
-            //     }
-            // }
 
             boundary.reset_extra_forces();
             boundary.add_contact_forces(&bound_it.contact_variables);

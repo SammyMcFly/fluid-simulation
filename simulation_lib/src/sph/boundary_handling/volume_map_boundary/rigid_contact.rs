@@ -173,7 +173,9 @@ impl ContactProblem {
         }
     }
 
-    /// Calculate projected_jacobi step, provides (p_jacobi, lambda_jacobi)
+    /// Calculate projected relaxed Jacobi step (p_jacobi, lambda_jacobi)
+    /// with the `n_max` normalization needed since a contact cell couples
+    /// *two* bodies rather than linking a single particle to one body.
     pub fn projected_jacobi_step(
         &self,
         pressure: &[f64],
@@ -183,17 +185,70 @@ impl ContactProblem {
         relaxation_factor: f64,
         friction_coefficient: f64,
     ) -> (Vec<f64>, Vec<Vector3<f64>>) {
-        projected_jacobi(
-            &self.cells,
-            &self.body_cell_index,
-            pressure,
-            volume_error,
-            friction,
-            tangential_velocity,
-            self.n_bodies,
-            MIN_DIAGONAL_ELEMENT,
-            relaxation_factor,
-            friction_coefficient,
+        let mut n_active = vec![0u32; self.n_bodies];
+        n_active
+            .feature_iter_mut()
+            .enumerate()
+            .for_each(|(body, n)| {
+                *n = self
+                    .body_cell_index
+                    .entries_for(body)
+                    .iter()
+                    .filter(|&&(cell_idx, _)| {
+                        volume_error[cell_idx] < 0.0 || pressure[cell_idx] > 0.0
+                    })
+                    .count() as u32;
+            });
+
+        (
+            self.cells
+                .feature_iter()
+                .zip(pressure.feature_iter().zip(volume_error.feature_iter()))
+                .map(|(cell, (&p_c, &verr_c))| {
+                    let n_max = n_active[cell.body_a].max(n_active[cell.body_b]).max(1) as f64;
+                    let alpha =
+                        relaxation_factor / n_max / cell.a_cc_pressure.max(MIN_DIAGONAL_ELEMENT);
+
+                    // apply proximal operator -> clamp to set of allowed pressure
+                    (p_c - alpha * verr_c).max(0.0)
+                })
+                .collect(),
+            self.cells
+                .feature_iter()
+                .enumerate()
+                .zip(
+                    friction
+                        .feature_iter()
+                        .zip(tangential_velocity.feature_iter()),
+                )
+                .map(|((cell_idx, cell), (&lambda_c, &v_tang_c))| {
+                    let n_max = n_active[cell.body_a].max(n_active[cell.body_b]).max(1) as f64;
+                    // let alpha = relaxation / n_max / cell.a_cc_friction.max(min_diagonal_element);
+                    let lambda_max_mag =
+                        friction_coefficient * pressure[cell_idx] * cell.f_a.norm();
+
+                    // λ*
+                    // apply proximal operator -> project and clamp to friction cone (projection is not necessary here, as v_tang_c is in the tangetial plane by construction)
+                    let lambda_c_star_raw =
+                        -v_tang_c / cell.a_cc_friction.max(MIN_DIAGONAL_ELEMENT);
+                    let lambda_c_star_raw_norm = lambda_c_star_raw.norm();
+                    let lambda_c_star = if lambda_c_star_raw_norm > lambda_max_mag {
+                        lambda_max_mag * lambda_c_star_raw / lambda_c_star_raw_norm
+                    } else {
+                        lambda_c_star_raw
+                    };
+
+                    // λ_{l+1}
+                    // apply proximal operator -> project and clamp to friction cone (projection is not necessary here, as v_tang_c is in the tangetial plane by construction)
+                    let lambda_c_new = lambda_c + relaxation_factor / n_max * lambda_c_star;
+                    let lambda_c_new_norm = lambda_c_new.norm();
+                    if lambda_c_new_norm > lambda_max_mag {
+                        lambda_max_mag * lambda_c_new / lambda_c_new_norm
+                    } else {
+                        lambda_c_new
+                    }
+                })
+                .collect(),
         )
     }
 
@@ -667,76 +722,4 @@ pub fn predicted_tangential_velocity(
             *id_v_tang = cell.tangential_projection
                 * (point_velocity(cell.body_a) - point_velocity(cell.body_b));
         });
-}
-
-/// Projected relaxed Jacobi step (p_c^{k+1} = max(0, p_c^k + α_c·V_c^err)),
-/// with the `n_max` normalization needed since a contact cell couples
-/// *two* bodies rather than linking a single particle to one body.
-pub fn projected_jacobi(
-    active_cells: &[ContactCell],
-    body_cell_index: &BodyCellIndex,
-    p: &[f64],
-    v_err: &[f64],
-    lambda: &[Vector3<f64>],
-    v_tang: &[Vector3<f64>],
-    n_bodies: usize,
-    min_diagonal_element: f64,
-    relaxation: f64,
-    friction_coefficient: f64,
-) -> (Vec<f64>, Vec<Vector3<f64>>) {
-    let mut n_active = vec![0u32; n_bodies];
-    n_active
-        .feature_iter_mut()
-        .enumerate()
-        .for_each(|(body, n)| {
-            *n = body_cell_index
-                .entries_for(body)
-                .iter()
-                .filter(|&&(cell_idx, _)| v_err[cell_idx] < 0.0 || p[cell_idx] > 0.0)
-                .count() as u32;
-        });
-
-    (
-        active_cells
-            .feature_iter()
-            .zip(p.feature_iter().zip(v_err.feature_iter()))
-            .map(|(cell, (&p_c, &verr_c))| {
-                let n_max = n_active[cell.body_a].max(n_active[cell.body_b]).max(1) as f64;
-                let alpha = relaxation / n_max / cell.a_cc_pressure.max(min_diagonal_element);
-
-                // apply proximal operator -> clamp to set of allowed pressure
-                (p_c - alpha * verr_c).max(0.0)
-            })
-            .collect(),
-        active_cells
-            .feature_iter()
-            .enumerate()
-            .zip(lambda.feature_iter().zip(v_tang.feature_iter()))
-            .map(|((cell_idx, cell), (&lambda_c, &v_tang_c))| {
-                let n_max = n_active[cell.body_a].max(n_active[cell.body_b]).max(1) as f64;
-                // let alpha = relaxation / n_max / cell.a_cc_friction.max(min_diagonal_element);
-                let lambda_max_mag = friction_coefficient * p[cell_idx] * cell.f_a.norm();
-
-                // λ*
-                // apply proximal operator -> project and clamp to friction cone (projection is not necessary here, as v_tang_c is in the tangetial plane by construction)
-                let lambda_c_star_raw = -v_tang_c / cell.a_cc_friction.max(min_diagonal_element);
-                let lambda_c_star_raw_norm = lambda_c_star_raw.norm();
-                let lambda_c_star = if lambda_c_star_raw_norm > lambda_max_mag {
-                    lambda_max_mag * lambda_c_star_raw / lambda_c_star_raw_norm
-                } else {
-                    lambda_c_star_raw
-                };
-
-                // λ_{l+1}
-                // apply proximal operator -> project and clamp to friction cone (projection is not necessary here, as v_tang_c is in the tangetial plane by construction)
-                let lambda_c_new = lambda_c + relaxation / n_max * lambda_c_star;
-                let lambda_c_new_norm = lambda_c_new.norm();
-                if lambda_c_new_norm > lambda_max_mag {
-                    lambda_max_mag * lambda_c_new / lambda_c_new_norm
-                } else {
-                    lambda_c_new
-                }
-            })
-            .collect(),
-    )
 }

@@ -304,67 +304,6 @@ impl MonolithicLCPSPH {
                 fluid_pressure_ok && boundary_pressure_ok,
                 |_, candidate| accept_contact_pressure(candidate),
             );
-            // match (self.solver_variant, step) {
-            //     (LcpSolverVariant::ProjectedJacobi, ..) | (.., JointStep::Reset) => {
-            //         bound_it.block_friction.fall_back(
-            //             &mut bound_it.contact_variables.friction,
-            //             &contact_vars_jacobi.friction,
-            //         );
-            //         if fluid_pressure_ok && boundary_pressure_ok {
-            //             fluid_it.block_pressure.freeze();
-            //             bound_it.block_pressure.freeze();
-            //         } else {
-            //             fluid_it
-            //                 .block_pressure
-            //                 .fall_back(&mut fluid.pressure, &fluid_pressure_jacobi);
-            //             bound_it.block_pressure.fall_back(
-            //                 &mut bound_it.contact_variables.pressure,
-            //                 &contact_vars_jacobi.pressure,
-            //             );
-            //         }
-            //     }
-            //     (
-            //         LcpSolverVariant::NncgClamp | LcpSolverVariant::NncgReset,
-            //         JointStep::Extrapolate(beta),
-            //     ) => {
-            //         {
-            //             let p_old = &bound_it.contact_variables.pressure;
-            //             bound_it.block_friction.extrapolate(
-            //                 &mut bound_it.contact_variables.friction,
-            //                 &contact_vars_jacobi.friction,
-            //                 &grad_b_fric,
-            //                 beta,
-            //                 |i, candidate| {
-            //                     boundary.accept_contact_friction(
-            //                         i,
-            //                         p_old[i],
-            //                         candidate,
-            //                         self.boundary_friction_coefficient,
-            //                     )
-            //                 },
-            //             );
-            //         }
-            //         if fluid_pressure_ok && boundary_pressure_ok {
-            //             fluid_it.block_pressure.freeze();
-            //             bound_it.block_pressure.freeze();
-            //         } else {
-            //             fluid_it.block_pressure.extrapolate(
-            //                 &mut fluid.pressure,
-            //                 &fluid_pressure_jacobi,
-            //                 &grad_f_pres,
-            //                 beta,
-            //                 |_, candidate| (candidate >= 0.0).then_some(candidate),
-            //             );
-            //             bound_it.block_pressure.extrapolate(
-            //                 &mut bound_it.contact_variables.pressure,
-            //                 &contact_vars_jacobi.pressure,
-            //                 &grad_b_pres,
-            //                 beta,
-            //                 |_, candidate| (candidate >= 0.0).then_some(candidate),
-            //             );
-            //         }
-            //     }
-            // }
 
             boundary.reset_extra_forces();
             fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
