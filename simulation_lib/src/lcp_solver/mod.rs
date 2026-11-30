@@ -44,6 +44,31 @@ pub trait LcpSolver<T: BlockValue>: Debug + Clone + Default {
         F: Fn(usize, T) -> Option<T> + Sync;
 }
 
+#[allow(dead_code)]
+pub enum TerminationCondition {
+    AfterIteration(u32),
+    WithFBTolerance(f64),
+}
+
+pub fn converged(
+    convergence_measurement: f64,
+    termination_condition: &TerminationCondition,
+    solver_iteration: u32,
+) -> bool {
+    match termination_condition {
+        TerminationCondition::AfterIteration(number) => solver_iteration > *number,
+        TerminationCondition::WithFBTolerance(tol) => {
+            let min_solver_iterations = 2;
+            let max_solver_iteration = 5000;
+            if solver_iteration == max_solver_iteration {
+                tracing::warn!("Solver exceeded {} iterations limit", max_solver_iteration);
+            }
+            (solver_iteration > min_solver_iterations && convergence_measurement < *tol)
+                || solver_iteration >= max_solver_iteration
+        }
+    }
+}
+
 /// Wertetyp eines Blocks (Skalar oder Vektor).
 pub trait BlockValue:
     Copy

@@ -262,16 +262,16 @@ pub struct Parameters {
     /// fraction in the solver constructors.
     ///
     /// Ignored by state-equation solvers.
-    pub target_volume_error: f64,
+    pub target_fluid_volume_error: f64,
 
     /// Volume/density error  at which an iterative pressure solver that solves the
     /// rigid contact problem is considered converged, in percent of the rest density
     /// (e.g. `0.01` means 0.01 %).
-    pub target_contact_error: f64,
+    pub target_contact_volume_error: f64,
 
     /// Friction error at which an iterative pressure solver is considered converged,
     /// in units of velocity.
-    pub target_friction_error: f64,
+    pub target_contact_friction_error: f64,
 
     /// Relaxation factor of the iterative pressure solver's update.
     ///

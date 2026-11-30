@@ -54,7 +54,7 @@ pub enum TerminationCondition {
 impl FluidSolver for IISPH {
     fn new(params: &Parameters) -> Self {
         Self {
-            target_density_error: params.target_volume_error / 100.,
+            target_density_error: params.target_fluid_volume_error / 100.,
             relaxation_factor: params.relaxation_factor,
             min_diagonal_element: params.min_diagonal_element,
             s_f: Vec::new(),

@@ -3,7 +3,10 @@
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 use crate::iteration::FeatureIterMut;
-use crate::lcp_solver::{BetaJoinRule, JointNncg, LcpSolver, LcpSolverVariant, NncgBlock};
+use crate::lcp_solver::{
+    BetaJoinRule, JointNncg, LcpSolver, LcpSolverVariant, NncgBlock, TerminationCondition,
+    converged,
+};
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::acceleration::SolverMeasurementInfo;
@@ -17,18 +20,12 @@ use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
 use crate::sph::setup::input::Parameters;
 
-#[allow(dead_code)]
-pub enum TerminationCondition {
-    AfterIteration(u32),
-    TargetDensityError(f64),
-}
-
 #[derive(Clone)]
 pub struct LCPSPH {
     joint: JointNncg<1>,
 
     /// Target density error as fraction of the rest density, not percent.
-    pub target_density_error: f64,
+    pub target_fluid_volume_error: f64,
     pub relaxation_factor: f64,
     pub min_diagonal_element: f64,
 
@@ -49,7 +46,7 @@ impl FluidSolver for LCPSPH {
     fn new(params: &Parameters) -> Self {
         Self {
             joint: JointNncg::default(),
-            target_density_error: params.target_volume_error / 100.,
+            target_fluid_volume_error: params.target_fluid_volume_error / 100.,
             relaxation_factor: params.relaxation_factor,
             min_diagonal_element: params.min_diagonal_element,
             fluid_lcp: FluidProblem::default(),
@@ -110,7 +107,7 @@ impl FluidSolver for LCPSPH {
             boundary,
             params,
             // TerminationCondition::AfterIteration(params.solver_iterations),
-            TerminationCondition::TargetDensityError(self.target_density_error),
+            TerminationCondition::WithFBTolerance(self.target_fluid_volume_error),
         );
         // commit extra force
         fluid
@@ -125,7 +122,7 @@ impl FluidSolver for LCPSPH {
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
         SolverMeasurementInfo {
-            target_density_error: self.target_density_error * 100.,
+            target_density_error: self.target_fluid_volume_error * 100.,
             solver_iterations: self.last_solver_iterations,
             relaxation_factor: self.relaxation_factor,
             predicted_density_error: self.predicted_density_error * 100.,
@@ -135,27 +132,6 @@ impl FluidSolver for LCPSPH {
 }
 
 impl LCPSPH {
-    fn converged(
-        convergence_measurement: f64,
-        termination_condition: &TerminationCondition,
-        solver_iteration: u32,
-    ) -> bool {
-        // println!(
-        //     "convergence_measurement: {}, tolerance: {}, solver_iteration: {}",
-        //     convergence_measurement, tolerance, solver_iteration
-        // );
-        match termination_condition {
-            TerminationCondition::AfterIteration(number) => solver_iteration > *number,
-            TerminationCondition::TargetDensityError(tde) => {
-                let min_solver_iterations = 2;
-                let max_solver_iteration = 5000;
-                (solver_iteration > min_solver_iterations && convergence_measurement < *tde)
-                    || solver_iteration >= max_solver_iteration
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub fn solve_lcp<K: KernelFn>(
         &mut self,
         fluid: &mut Fluid,
@@ -203,7 +179,7 @@ impl LCPSPH {
 
         // ── LcpSolver loop ──
         let mut solver_iteration = 0;
-        while !Self::converged(
+        while !converged(
             fluid_it.fb_pressure(fluid_pr, &fluid.pressure),
             &termination_condition,
             solver_iteration,

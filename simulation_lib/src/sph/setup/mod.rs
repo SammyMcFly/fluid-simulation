@@ -492,9 +492,9 @@ mod tests {
             boundary_pressure_acceleration_weighting: 0.0,
             boundary_rest_volume_weighting: 0.0,
             stiffness: 0.0,
-            target_volume_error: 0.01,
-            target_contact_error: 0.001,
-            target_friction_error: 1e-3,
+            target_fluid_volume_error: 0.01,
+            target_contact_volume_error: 0.001,
+            target_contact_friction_error: 1e-3,
             relaxation_factor: 0.5,
             min_diagonal_element: 1e-9,
         }

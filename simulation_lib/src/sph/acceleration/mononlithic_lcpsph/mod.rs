@@ -4,7 +4,10 @@
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 use crate::iteration::FeatureIterMut;
-use crate::lcp_solver::{BetaJoinRule, JointNncg, LcpSolver, LcpSolverVariant, NncgBlock};
+use crate::lcp_solver::{
+    BetaJoinRule, JointNncg, LcpSolver, LcpSolverVariant, NncgBlock, TerminationCondition,
+    converged,
+};
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::acceleration::helpers::contact_lcp::ContactIterate;
@@ -18,20 +21,16 @@ use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
 use crate::sph::setup::input::Parameters;
 
-#[allow(dead_code)]
-pub enum TerminationCondition {
-    AfterIteration(u32),
-    WithFBTolerance(f64),
-}
-
 #[derive(Debug, Default, Clone)]
 pub struct MonolithicLCPSPH {
     joint: JointNncg<3>,
 
-    /// Target volume/density error as fraction of the rest density, not percent.
-    target_volume_error: f64,
+    /// Target fluid volume/density error as fraction of the rest density, not percent.
+    target_fluid_volume_error: f64,
+    /// Target conctact volume error as fraction of ???. \\ TODO
+    target_contact_volume_error: f64,
     /// Target friction error.
-    target_friction_error: f64,
+    target_contact_friction_error: f64,
     boundary_friction_coefficient: f64,
     relaxation_factor: f64,
     min_diagonal_element: f64,
@@ -54,8 +53,9 @@ impl MonolithicLCPSPH {
 impl AccelerationScheme for MonolithicLCPSPH {
     fn new(params: &Parameters) -> Self {
         let mut solver = Self {
-            target_volume_error: params.target_volume_error / 100.,
-            target_friction_error: params.target_friction_error,
+            target_fluid_volume_error: params.target_fluid_volume_error / 100.,
+            target_contact_volume_error: params.target_contact_volume_error / 100.,
+            target_contact_friction_error: params.target_contact_friction_error,
             boundary_friction_coefficient: params.boundary_friction_coefficient,
             relaxation_factor: params.relaxation_factor,
             min_diagonal_element: params.min_diagonal_element,
@@ -116,8 +116,9 @@ impl AccelerationScheme for MonolithicLCPSPH {
             fluid,
             boundary,
             params,
-            TerminationCondition::WithFBTolerance(self.target_volume_error),
-            TerminationCondition::WithFBTolerance(self.target_friction_error),
+            TerminationCondition::WithFBTolerance(self.target_fluid_volume_error),
+            TerminationCondition::WithFBTolerance(self.target_contact_volume_error),
+            TerminationCondition::WithFBTolerance(self.target_contact_friction_error),
         );
         // commit extra force
         fluid
@@ -132,7 +133,7 @@ impl AccelerationScheme for MonolithicLCPSPH {
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
         SolverMeasurementInfo {
-            target_density_error: self.target_volume_error * 100.,
+            target_density_error: self.target_fluid_volume_error * 100.,
             solver_iterations: self.last_solver_iterations,
             relaxation_factor: self.relaxation_factor,
             predicted_density_error: self.predicted_density_error * 100.,
@@ -142,32 +143,14 @@ impl AccelerationScheme for MonolithicLCPSPH {
 }
 
 impl MonolithicLCPSPH {
-    const ITERATION_WARN_LIMIT: u32 = 100;
-
-    fn converged(
-        convergence_measurement: f64,
-        termination_condition: &TerminationCondition,
-        solver_iteration: u32,
-    ) -> bool {
-        match termination_condition {
-            TerminationCondition::AfterIteration(number) => solver_iteration > *number,
-            TerminationCondition::WithFBTolerance(fb_tolerance) => {
-                let min_solver_iterations = 2;
-                let max_solver_iteration = 5000;
-                (solver_iteration > min_solver_iterations
-                    && convergence_measurement < *fb_tolerance)
-                    || solver_iteration >= max_solver_iteration
-            }
-        }
-    }
-
     pub fn solve_lcp<K: KernelFn>(
         &mut self,
         fluid: &mut Fluid,
         boundary: &mut impl BoundaryHandling,
         params: &SystemParameters,
-        termination_condition_pressure: TerminationCondition,
-        termination_condition_friction: TerminationCondition,
+        termination_condition_fluid_pressure: TerminationCondition,
+        termination_condition_contact_pressure: TerminationCondition,
+        termination_condition_contact_friction: TerminationCondition,
     ) {
         boundary.prepare_contact_lcp(params.time_increment);
         let n_b = boundary.contact_count();
@@ -237,27 +220,27 @@ impl MonolithicLCPSPH {
             &mut bound_it.contact_merits,
             self.boundary_friction_coefficient,
         );
-        while !(Self::converged(
+        while !(converged(
             fluid_it.fb_pressure(fluid_pr, &fluid.pressure),
-            &termination_condition_pressure,
+            &termination_condition_fluid_pressure,
             solver_iteration,
-        ) && Self::converged(
+        ) && converged(
             bound_it.contact_merits.pressure,
-            &termination_condition_pressure,
+            &termination_condition_contact_pressure,
             solver_iteration,
-        ) && Self::converged(
+        ) && converged(
             bound_it.contact_merits.friction,
-            &termination_condition_friction,
+            &termination_condition_contact_friction,
             solver_iteration,
         )) {
-            let fluid_pressure_ok = Self::converged(
+            let fluid_pressure_ok = converged(
                 fluid_it.fb_pressure(fluid_pr, &fluid.pressure),
-                &termination_condition_pressure,
+                &termination_condition_fluid_pressure,
                 solver_iteration,
             );
-            let boundary_pressure_ok = Self::converged(
+            let boundary_pressure_ok = converged(
                 bound_it.contact_merits.pressure,
-                &termination_condition_pressure,
+                &termination_condition_contact_pressure,
                 solver_iteration,
             );
             let fluid_pressure_jacobi =
@@ -398,9 +381,6 @@ impl MonolithicLCPSPH {
             );
 
             solver_iteration += 1;
-            if solver_iteration == Self::ITERATION_WARN_LIMIT {
-                tracing::warn!("Solver exceeded {} iterations", Self::ITERATION_WARN_LIMIT);
-            }
         }
         #[cfg(feature = "logging")]
         tracing::info!("final solver_iteration: {}", solver_iteration);

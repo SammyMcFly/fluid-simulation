@@ -1,6 +1,9 @@
 //! Boundary contact solver module
 
-use crate::lcp_solver::{BetaJoinRule, JointNncg, LcpSolver, LcpSolverVariant, NncgBlock};
+use crate::lcp_solver::{
+    BetaJoinRule, JointNncg, LcpSolver, LcpSolverVariant, NncgBlock, TerminationCondition,
+    converged,
+};
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::acceleration::SolverMeasurementInfo;
@@ -15,9 +18,9 @@ pub struct BoundaryContactLcpSolver {
     joint: JointNncg<2>,
 
     /// Target volume/density error as fraction of the rest density, not percent.
-    target_volume_error: f64,
+    target_contact_volume_error: f64,
     /// Target friction error.
-    target_friction_error: f64,
+    target_contact_friction_error: f64,
     boundary_friction_coefficient: f64,
     relaxation_factor: f64,
 
@@ -27,8 +30,8 @@ pub struct BoundaryContactLcpSolver {
 impl BoundaryContactSolver for BoundaryContactLcpSolver {
     fn new(params: &Parameters) -> Self {
         Self {
-            target_volume_error: params.target_volume_error / 100.,
-            target_friction_error: params.target_friction_error,
+            target_contact_volume_error: params.target_contact_volume_error / 100.,
+            target_contact_friction_error: params.target_contact_friction_error,
             boundary_friction_coefficient: params.boundary_friction_coefficient,
             relaxation_factor: params.relaxation_factor,
             ..Default::default()
@@ -53,7 +56,12 @@ impl BoundaryContactSolver for BoundaryContactLcpSolver {
         params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
-        self.solve(boundary, params.time_increment);
+        self.solve(
+            boundary,
+            params.time_increment,
+            TerminationCondition::WithFBTolerance(self.target_contact_volume_error),
+            TerminationCondition::WithFBTolerance(self.target_contact_friction_error),
+        );
     }
 
     /// Return solver-specific measurement data
@@ -63,18 +71,6 @@ impl BoundaryContactSolver for BoundaryContactLcpSolver {
 }
 
 impl BoundaryContactLcpSolver {
-    const ITERATION_WARN_LIMIT: u32 = 100;
-
-    fn converged(convergence_measurement: f64, tolerance: f64, solver_iteration: u32) -> bool {
-        if solver_iteration == Self::ITERATION_WARN_LIMIT {
-            tracing::warn!("Solver exceeded {} iterations", Self::ITERATION_WARN_LIMIT);
-        }
-        if convergence_measurement < tolerance {
-            return true;
-        }
-        false
-    }
-
     /// Solves the rigid-rigid contact pressure LCP for all currently
     /// active cells via NNCG-accelerated Jacobi iteration (Probst &
     /// Teschner, Algorithm 2, extended with the SDF-quadrature-based
@@ -84,7 +80,13 @@ impl BoundaryContactLcpSolver {
     /// Note: this only *adds* to `motion.force`/`motion.torque` — it does
     /// NOT call `step_forward_in_time`. The caller (`step_forward_in_time`
     /// of this `BoundaryHandling` impl) must still integrate afterwards.
-    pub fn solve(&mut self, boundary: &mut impl BoundaryHandling, time_increment: f64) {
+    pub fn solve(
+        &mut self,
+        boundary: &mut impl BoundaryHandling,
+        time_increment: f64,
+        termination_condition_contact_pressure: TerminationCondition,
+        termination_condition_contact_friction: TerminationCondition,
+    ) {
         boundary.prepare_contact_lcp(time_increment);
         let n = boundary.contact_count();
         if n == 0 {
@@ -132,18 +134,18 @@ impl BoundaryContactLcpSolver {
             &mut bound_it.contact_merits,
             self.boundary_friction_coefficient,
         );
-        while !(Self::converged(
+        while !(converged(
             bound_it.contact_merits.pressure,
-            self.target_volume_error,
+            &termination_condition_contact_pressure,
             solver_iteration,
-        ) && Self::converged(
+        ) && converged(
             bound_it.contact_merits.friction,
-            self.target_friction_error,
+            &termination_condition_contact_friction,
             solver_iteration,
         )) {
-            let pressure_ok = Self::converged(
+            let pressure_ok = converged(
                 bound_it.contact_merits.pressure,
-                self.target_volume_error,
+                &termination_condition_contact_pressure,
                 solver_iteration,
             );
             let contact_vars_jacobi = boundary.contact_jacobi_step(
