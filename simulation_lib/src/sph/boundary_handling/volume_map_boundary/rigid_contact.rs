@@ -206,6 +206,12 @@ impl ContactProblem {
     ) -> Option<Vector3<f64>> {
         let tangential = self.cells[cell].tangential_projection * candidate;
         let max_mag = friction_coefficient * pressure * self.cells[cell].f_a.norm();
+        // let tangential_norm = tangential.norm();
+        // if tangential_norm <= max_mag {
+        //     Some(tangential)
+        // } else {
+        //     Some(max_mag * tangential / tangential_norm)
+        // }
         (tangential.norm() <= max_mag).then_some(tangential)
     }
 

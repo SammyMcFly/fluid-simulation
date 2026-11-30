@@ -7,7 +7,7 @@ use crate::lcp_solver::{
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
 use crate::sph::acceleration::SolverMeasurementInfo;
-use crate::sph::acceleration::helpers::contact_lcp::ContactIterate;
+use crate::sph::acceleration::helpers::contact_lcp::{ContactIterate, accept_contact_pressure};
 use crate::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactSolver;
 use crate::sph::boundary_handling::BoundaryHandling;
 use crate::sph::kernel::KernelFn;
@@ -191,7 +191,7 @@ impl BoundaryContactLcpSolver {
                 &grad_pressure,
                 beta,
                 pressure_ok,
-                |_, candidate| (candidate >= 0.0).then_some(candidate),
+                |_, candidate| accept_contact_pressure(candidate),
             );
 
             // match (self.solver, step) {

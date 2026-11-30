@@ -9,6 +9,11 @@ use crate::sph::boundary_handling::ContactLcpMerit;
 use crate::sph::boundary_handling::ContactLcpResiduals;
 use crate::sph::boundary_handling::ContactLcpVariables;
 
+pub fn accept_contact_pressure(candidate: f64) -> Option<f64> {
+    // candidate.max(0.)
+    (candidate >= 0.0).then_some(candidate)
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ContactIterate {
     pub contact_variables: ContactLcpVariables,

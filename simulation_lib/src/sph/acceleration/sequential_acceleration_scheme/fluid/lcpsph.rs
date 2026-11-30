@@ -203,7 +203,7 @@ impl LCPSPH {
                 &grad_p,
                 beta,
                 false,
-                |_, candidate| (candidate >= 0.0).then_some(candidate),
+                |_, candidate| FluidProblem::accept_pressure(candidate),
             );
 
             boundary.reset_extra_forces();

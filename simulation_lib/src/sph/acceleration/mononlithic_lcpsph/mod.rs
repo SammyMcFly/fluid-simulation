@@ -10,7 +10,7 @@ use crate::lcp_solver::{
 };
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
-use crate::sph::acceleration::helpers::contact_lcp::ContactIterate;
+use crate::sph::acceleration::helpers::contact_lcp::{ContactIterate, accept_contact_pressure};
 use crate::sph::acceleration::helpers::fluid_lcp::{FluidIterate, FluidProblem};
 use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
 use crate::sph::acceleration::helpers::reset_acceleration;
@@ -294,7 +294,7 @@ impl MonolithicLCPSPH {
                 &grad_f_pres,
                 beta,
                 fluid_pressure_ok && boundary_pressure_ok,
-                |_, candidate| (candidate >= 0.0).then_some(candidate),
+                |_, candidate| FluidProblem::accept_pressure(candidate),
             );
             bound_it.block_pressure.step(
                 &mut bound_it.contact_variables.pressure,
@@ -302,7 +302,7 @@ impl MonolithicLCPSPH {
                 &grad_b_pres,
                 beta,
                 fluid_pressure_ok && boundary_pressure_ok,
-                |_, candidate| (candidate >= 0.0).then_some(candidate),
+                |_, candidate| accept_contact_pressure(candidate),
             );
             // match (self.solver_variant, step) {
             //     (LcpSolverVariant::ProjectedJacobi, ..) | (.., JointStep::Reset) => {
