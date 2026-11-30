@@ -361,7 +361,7 @@ impl ContactLcpResolvable for StaticSampleBoundary {
         unimplemented!()
     }
 
-    fn calculate_pred_velocities(&mut self) {
+    fn calculate_pred_velocities(&mut self, _time_increment: f64) {
         unimplemented!()
     }
 

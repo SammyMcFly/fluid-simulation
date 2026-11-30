@@ -100,7 +100,7 @@ impl BoundaryContactLcpSolver {
         // ── Start: erster Jacobi-Schritt mit p = 0 ──
         boundary.reset_extra_forces();
         boundary.add_contact_forces(&bound_it.contact_variables);
-        boundary.calculate_pred_velocities();
+        boundary.calculate_pred_velocities(time_increment);
         boundary.contact_residuals(&mut bound_it.contact_residuals);
 
         let contact_vars_start = boundary.contact_jacobi_step(
@@ -123,7 +123,7 @@ impl BoundaryContactLcpSolver {
 
         boundary.reset_extra_forces();
         boundary.add_contact_forces(&bound_it.contact_variables);
-        boundary.calculate_pred_velocities();
+        boundary.calculate_pred_velocities(time_increment);
         boundary.contact_residuals(&mut bound_it.contact_residuals);
 
         // ── LcpSolver loop ──
@@ -246,7 +246,7 @@ impl BoundaryContactLcpSolver {
 
             boundary.reset_extra_forces();
             boundary.add_contact_forces(&bound_it.contact_variables);
-            boundary.calculate_pred_velocities();
+            boundary.calculate_pred_velocities(time_increment);
             boundary.contact_residuals(&mut bound_it.contact_residuals);
 
             boundary.contact_merit(

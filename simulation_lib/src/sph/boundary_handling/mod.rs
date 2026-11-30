@@ -210,7 +210,7 @@ pub trait ContactLcpResolvable: Send + Sync {
     /// extra-force accumulators. Does NOT reset them.
     fn add_contact_forces(&mut self, variables: &ContactLcpVariables);
 
-    fn calculate_pred_velocities(&mut self);
+    fn calculate_pred_velocities(&mut self, time_increment: f64);
 
     /// Evaluate contact residuals using the bodies' current trial velocities.
     fn contact_residuals(&self, output: &mut ContactLcpResiduals);

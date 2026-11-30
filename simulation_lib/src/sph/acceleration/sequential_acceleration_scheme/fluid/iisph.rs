@@ -1041,7 +1041,7 @@ mod tests {
             fn add_contact_forces(&mut self, _variables: &ContactLcpVariables) {
                 unimplemented!()
             }
-            fn calculate_pred_velocities(&mut self) {
+            fn calculate_pred_velocities(&mut self, _time_increment: f64) {
                 unimplemented!()
             }
             fn contact_residuals(&self, _output: &mut ContactLcpResiduals) {

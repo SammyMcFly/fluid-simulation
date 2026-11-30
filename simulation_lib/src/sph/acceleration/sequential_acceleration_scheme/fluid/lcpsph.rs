@@ -174,7 +174,7 @@ impl LCPSPH {
 
         boundary.reset_extra_forces();
         fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
-        boundary.calculate_pred_velocities();
+        boundary.calculate_pred_velocities(params.time_increment);
         fluid_it.update_volume_error::<K>(fluid, boundary, params);
 
         // ── LcpSolver loop ──
@@ -208,7 +208,7 @@ impl LCPSPH {
 
             boundary.reset_extra_forces();
             fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
-            boundary.calculate_pred_velocities();
+            boundary.calculate_pred_velocities(params.time_increment);
             fluid_it.update_volume_error::<K>(fluid, boundary, params);
 
             // #[cfg(feature = "logging")]

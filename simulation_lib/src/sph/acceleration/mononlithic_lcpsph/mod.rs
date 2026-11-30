@@ -177,7 +177,7 @@ impl MonolithicLCPSPH {
 
         boundary.reset_extra_forces();
         // boundary.add_contact_forces(&bound_it.contact_variables); // noop
-        boundary.calculate_pred_velocities();
+        boundary.calculate_pred_velocities(params.time_increment);
         fluid_it.init_residual::<K>(fluid, boundary, params);
         boundary.contact_residuals(&mut bound_it.contact_residuals);
 
@@ -208,7 +208,7 @@ impl MonolithicLCPSPH {
         boundary.reset_extra_forces();
         fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
         boundary.add_contact_forces(&bound_it.contact_variables);
-        boundary.calculate_pred_velocities();
+        boundary.calculate_pred_velocities(params.time_increment);
         fluid_it.update_volume_error::<K>(fluid, boundary, params);
         boundary.contact_residuals(&mut bound_it.contact_residuals);
 
@@ -369,7 +369,7 @@ impl MonolithicLCPSPH {
             boundary.reset_extra_forces();
             fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
             boundary.add_contact_forces(&bound_it.contact_variables);
-            boundary.calculate_pred_velocities();
+            boundary.calculate_pred_velocities(params.time_increment);
             fluid_it.update_volume_error::<K>(fluid, boundary, params);
             boundary.contact_residuals(&mut bound_it.contact_residuals);
 
