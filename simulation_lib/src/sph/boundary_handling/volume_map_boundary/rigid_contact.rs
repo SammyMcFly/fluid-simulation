@@ -599,7 +599,7 @@ pub fn accumulate_extra_forces(
             }
 
             if let Some(motion) = boundary.motion_mut() {
-                motion.set_extra_force_and_torque(f, t);
+                motion.add_extra_force_and_torque(f, t);
             }
         });
 }

@@ -197,12 +197,6 @@ impl RigidBodyMotion {
         self.extra_torque += torque;
     }
 
-    /// Replaces the candidate force and torque of the current solver iterate.
-    pub fn set_extra_force_and_torque(&mut self, force: Vector3<f64>, torque: Vector3<f64>) {
-        self.extra_force = force;
-        self.extra_torque = torque;
-    }
-
     /// Adds extra force to force and extra torque to torque.
     pub fn commit_extra_force_and_torque_and_reset(&mut self) {
         self.force += self.extra_force;
