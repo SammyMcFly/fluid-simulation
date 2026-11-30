@@ -492,6 +492,24 @@ impl SimulationController {
     }
 }
 
+/// Progress callback of a background load. Always reports under its OWN
+/// generation id and returns `false` once it has been superseded.
+fn make_progress_cb(
+    to_ui: Sender<WorkerMessage>,
+    current_generation: Arc<AtomicU64>,
+    generation: u64,
+) -> impl FnMut(f32) -> bool {
+    move |progress: f32| -> bool {
+        let still_current = current_generation.load(Ordering::SeqCst) == generation;
+        let _ = to_ui.send(WorkerMessage::ReportProgress(
+            generation as usize,
+            ProgressType::VolumeMapInitialization,
+            progress,
+        ));
+        still_current
+    }
+}
+
 /// Outcome of a `Simulation::load(...)` call performed on a background
 /// thread (see `WorkerCommand::Simulate`/`Reload` below). Sent over an
 /// internal channel -- NOT `to_ui` -- since it carries the full
@@ -559,15 +577,8 @@ pub fn worker_loop(from_ui: Receiver<WorkerCommand>, to_ui: Sender<WorkerMessage
                     let load_info_for_thread = load_info.clone();
 
                     std::thread::spawn(move || {
-                        let mut progress_cb = move |progress: f32| -> bool {
-                            let curr_gen = current_generation.load(Ordering::SeqCst);
-                            let _ = to_ui.send(WorkerMessage::ReportProgress(
-                                curr_gen as usize,
-                                ProgressType::VolumeMapInitialization,
-                                progress,
-                            ));
-                            curr_gen == generation
-                        };
+                        let mut progress_cb =
+                            make_progress_cb(to_ui.clone(), current_generation, generation);
                         let result =
                             Simulation::load(&load_info_for_thread, Some(&mut progress_cb));
                         let _ = load_tx.send(LoadOutcome::Simulate {
@@ -647,15 +658,8 @@ pub fn worker_loop(from_ui: Receiver<WorkerCommand>, to_ui: Sender<WorkerMessage
                         let current_generation = current_generation.clone();
 
                         std::thread::spawn(move || {
-                            let mut progress_cb = move |progress: f32| -> bool {
-                                let curr_gen = current_generation.load(Ordering::SeqCst);
-                                let _ = to_ui.send(WorkerMessage::ReportProgress(
-                                    curr_gen as usize,
-                                    ProgressType::VolumeMapInitialization,
-                                    progress,
-                                ));
-                                curr_gen == generation
-                            };
+                            let mut progress_cb =
+                                make_progress_cb(to_ui.clone(), current_generation, generation);
                             let result = Simulation::load(&load_info, Some(&mut progress_cb));
                             let _ = load_tx.send(LoadOutcome::Reload {
                                 generation,
