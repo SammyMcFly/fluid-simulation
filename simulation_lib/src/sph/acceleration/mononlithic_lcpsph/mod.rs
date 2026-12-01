@@ -25,9 +25,9 @@ use crate::sph::setup::input::Parameters;
 pub struct MonolithicLCPSPH {
     joint: JointNncg<3>,
 
-    /// Target fluid volume/density error as fraction of the rest density, not percent.
+    /// Target fluid volume/density error as fraction of the fluid rest volume/density, not percent.
     target_fluid_volume_error: f64,
-    /// Target conctact volume error as fraction of ???. \\ TODO
+    /// Target conctact volume error as fraction of the rest volume/density, not percent.
     target_contact_volume_error: f64,
     /// Target friction error.
     target_contact_friction_error: f64,
@@ -225,7 +225,7 @@ impl MonolithicLCPSPH {
             &termination_condition_fluid_pressure,
             solver_iteration,
         ) && converged(
-            bound_it.contact_merits.pressure,
+            bound_it.contact_merits.pressure / params.rest_density_grid_spacing, // convert volume error from units of volume to units of params.rest_density_grid_spacing
             &termination_condition_contact_pressure,
             solver_iteration,
         ) && converged(
@@ -239,7 +239,7 @@ impl MonolithicLCPSPH {
                 solver_iteration,
             );
             let boundary_pressure_ok = converged(
-                bound_it.contact_merits.pressure,
+                bound_it.contact_merits.pressure / params.rest_density_grid_spacing, // convert volume error from units of volume to units of params.rest_density_grid_spacing
                 &termination_condition_contact_pressure,
                 solver_iteration,
             );

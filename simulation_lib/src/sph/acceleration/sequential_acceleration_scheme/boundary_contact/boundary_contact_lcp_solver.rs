@@ -61,6 +61,7 @@ impl BoundaryContactSolver for BoundaryContactLcpSolver {
         self.solve(
             boundary,
             params.time_increment,
+            params.rest_density_grid_spacing,
             TerminationCondition::WithFBTolerance(self.target_contact_volume_error),
             TerminationCondition::WithFBTolerance(self.target_contact_friction_error),
         );
@@ -86,6 +87,7 @@ impl BoundaryContactLcpSolver {
         &mut self,
         boundary: &mut impl BoundaryHandling,
         time_increment: f64,
+        rest_density_grid_spacing: f64,
         termination_condition_contact_pressure: TerminationCondition,
         termination_condition_contact_friction: TerminationCondition,
     ) {
@@ -137,7 +139,7 @@ impl BoundaryContactLcpSolver {
             self.boundary_friction_coefficient,
         );
         while !(converged(
-            bound_it.contact_merits.pressure,
+            bound_it.contact_merits.pressure / rest_density_grid_spacing, // convert volume error from units of volume to units of params.rest_density_grid_spacing
             &termination_condition_contact_pressure,
             solver_iteration,
         ) && converged(
@@ -146,7 +148,7 @@ impl BoundaryContactLcpSolver {
             solver_iteration,
         )) {
             let pressure_ok = converged(
-                bound_it.contact_merits.pressure,
+                bound_it.contact_merits.pressure / rest_density_grid_spacing, // convert volume error from units of volume to units of params.rest_density_grid_spacing
                 &termination_condition_contact_pressure,
                 solver_iteration,
             );

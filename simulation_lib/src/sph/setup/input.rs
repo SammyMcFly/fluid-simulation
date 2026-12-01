@@ -259,15 +259,14 @@ pub struct Parameters {
     // /// Number of iterations to perform in the iterative pressure solver.
     // solver_iterations: u32,
     /// Volume/density error at which an iterative pressure solver is considered converged,
-    /// in percent of the rest density (e.g. `0.01` means 0.01 %). Converted to a
-    /// fraction in the solver constructors.
+    /// in percent of a fluid sample's rest volume/density (e.g. `0.01` means 0.01 %).
     ///
     /// Ignored by state-equation solvers.
     pub target_fluid_volume_error: f64,
 
-    /// Volume/density error  at which an iterative pressure solver that solves the
-    /// rigid contact problem is considered converged, in percent of the rest density
-    /// (e.g. `0.01` means 0.01 %).
+    /// Volume error at which an iterative pressure solver that solves the
+    /// rigid contact problem is considered converged, in percent of a fluid sample's
+    /// rest volume (e.g. `0.01` means 0.01 %).
     pub target_contact_volume_error: f64,
 
     /// Friction error at which an iterative pressure solver is considered converged,
