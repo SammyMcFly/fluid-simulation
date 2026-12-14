@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod inspector;
+mod notifications;
 mod pages;
 mod playback;
 
@@ -95,9 +96,9 @@ pub struct AppModel {
     rendering: Option<RenderingState>,
     /// Close program when finish time is reached
     exit_when_finished: bool,
-    /// Toast notifications (e.g. a selected sensor-plane quantity that the
-    /// boundary handling of a loaded simulation cannot provide)
-    toasts: widget::Toasts<Message>,
+    /// Notification cards rendered over the simulation viewport (transient
+    /// event cards plus persistent process status cards)
+    notifications: notifications::Notifications,
 }
 
 /// Messages emitted by the application and its widgets.
@@ -154,8 +155,8 @@ pub enum Message {
     DiscardNow,
     ToggleLoop,
     ToggleInvertTime,
-    // Toast notifications
-    ToastClosed(widget::ToastId),
+    // Notification cards
+    ToastClosed(usize),
 }
 
 // Enable conversion from ViewportEvent → Message
@@ -321,7 +322,7 @@ impl cosmic::Application for AppModel {
                 None
             },
             exit_when_finished: args.exit,
-            toasts: widget::Toasts::new(Message::ToastClosed),
+            notifications: notifications::Notifications::default(),
         };
 
         // Hide navigation bar
@@ -401,9 +402,18 @@ impl cosmic::Application for AppModel {
                     .width(Length::Fill)
                     .height(Length::Fill);
 
+                // Notification cards float over the viewport as the top
+                // layer of the stack, anchored to the bottom left.
+                let viewport = iced_widget::Stack::with_children([
+                    shader_widget.into(),
+                    self.notifications.view(&self.inspector.info),
+                ])
+                .width(Length::Fill)
+                .height(Length::Fill);
+
                 widget::column::with_capacity(2)
                     .push(top_bar)
-                    .push(shader_widget)
+                    .push(viewport)
                     .spacing(space_s)
                     .height(Length::Fill)
                     .into()
@@ -424,17 +434,14 @@ impl cosmic::Application for AppModel {
             }
         };
 
-        widget::toaster(
-            &self.toasts,
-            widget::container(content)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .apply(widget::container)
-                .width(Length::Fill)
-                .align_x(Horizontal::Center)
-                .align_y(Vertical::Center),
-        )
-        .into()
+        widget::container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .apply(widget::container)
+            .width(Length::Fill)
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
+            .into()
     }
 
     /// Register subscriptions for this application.
@@ -648,6 +655,9 @@ impl cosmic::Application for AppModel {
                 self.last_tick = now;
                 self.simulation_page.camera.tick(dt);
                 self.simulation_page.light.tick(dt);
+
+                // Expire transient notification cards
+                self.notifications.sweep();
 
                 // 2. Poll worker channel (drain all available messages)
                 let mut task: Option<Task<cosmic::Action<Message>>> = None;
@@ -1038,7 +1048,7 @@ impl cosmic::Application for AppModel {
                 }
             }
             Message::ToastClosed(id) => {
-                self.toasts.remove(id);
+                self.notifications.remove(id);
             }
         }
         Task::none()
@@ -1220,8 +1230,8 @@ impl AppModel {
                     // by the boundary handling of the loaded simulation: fall
                     // back to the first supported one and tell the user why.
                     self.sim_settings.sensor_plane_quantity = quantity_option;
-                    let toast = widget::Toast::new(fl!("quantity-unavailable-toast"));
-                    return Some(self.toasts.push(toast).map(cosmic::Action::App));
+                    self.notifications
+                        .push(fl!("notifications", "quantity-unavailable"));
                 }
                 None
             }

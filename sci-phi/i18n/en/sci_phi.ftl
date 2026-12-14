@@ -102,8 +102,14 @@ quantity =
     .contact-cell-pressure = Contact cell pressure
     .contact-cell-friction-norm = Contact cell friction
 
-# Toasts
-quantity-unavailable-toast = The selected sensor-plane quantity is not available for this boundary handling and was reset.
+# Notification cards rendered over the simulation viewport
+notifications =
+    .quantity-unavailable = The selected sensor-plane quantity is not available for this boundary handling and was reset.
+    .process-measurement = Measurement
+    .process-recording = Recording
+    .process-rendering = Rendering
+    .status-queued = queued but not started
+    .status-in-progress = in progress
 
 # Boundary visualization options
 boundary-vis =
