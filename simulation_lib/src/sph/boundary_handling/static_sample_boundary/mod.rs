@@ -24,8 +24,8 @@ use crate::sph::setup::input::StaticBoundaryDef;
 use crate::utilities::discretization::EvaluationError;
 use crate::utilities::euler_deg_to_quaternion;
 use crate::utilities::sampling::sample_triangle_mesh_surface;
-use crate::utilities::triangle_mesh::MeshContainer;
 use crate::utilities::triangle_mesh::RenderMesh;
+use crate::utilities::triangle_mesh::{MeshContainer, count_topology_defects};
 use crate::utilities::vector;
 
 #[derive(Debug, Default, Clone)]
@@ -62,7 +62,23 @@ impl BoundaryHandling for StaticSampleBoundary {
             &boundary.rotation_euler_deg,
             &boundary.scale,
         );
-        let trimesh = mesh.trimesh();
+        let trimesh = mesh
+            .try_trimesh()
+            .map_err(|e| BoundaryConstructionError::MeshBuild {
+                boundary_id: boundary.boundary_id,
+                message: e.to_string(),
+            })?;
+        let (open_edges, bad_edges) = count_topology_defects(trimesh);
+        if open_edges + bad_edges > 0 {
+            tracing::warn!(
+                boundary_id = boundary.boundary_id,
+                open_edges,
+                bad_edges,
+                "static boundary mesh is not closed/consistently oriented: the SDF sign \
+                 is discontinuous beyond the open rim and the volume map is only a \
+                 one-sided slab; expect leaks"
+            );
+        }
         let position = sample_triangle_mesh_surface(trimesh, 0.7 * rest_density_grid_spacing);
         let len = position.len();
         let boundary = BoundaryType::StaticBoundary {
@@ -90,7 +106,20 @@ impl BoundaryHandling for StaticSampleBoundary {
     ) -> Result<(), BoundaryConstructionError> {
         // apply scale
         mesh.transform(&[0., 0., 0.], &[0., 0., 0.], &boundary.scale);
-        let trimesh = mesh.trimesh();
+        let trimesh = mesh
+            .try_trimesh()
+            .map_err(|e| BoundaryConstructionError::MeshBuild {
+                boundary_id: boundary.boundary_id,
+                message: e.to_string(),
+            })?;
+        let (open_edges, bad_edges) = count_topology_defects(trimesh);
+        if open_edges + bad_edges > 0 {
+            return Err(BoundaryConstructionError::InvalidMesh {
+                boundary_id: boundary.boundary_id,
+                open_edges,
+                bad_edges,
+            });
+        }
         // calc local center of mass, total mass and inertia tensor
         let mass_props: MassProperties = trimesh.mass_properties(boundary.density);
         // translate the mesh such that its local center of mass lies in the origin

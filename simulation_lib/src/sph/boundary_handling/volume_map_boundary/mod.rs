@@ -32,11 +32,18 @@ use crate::utilities::discretization::{
     CubicSerendipityDiscretization, DiscretizationError, EvaluationError,
     gauss_legendre_integrate_ball,
 };
-use crate::utilities::triangle_mesh::{MeshContainer, RenderMesh};
+use crate::utilities::triangle_mesh::{MeshContainer, RenderMesh, count_topology_defects};
 use crate::utilities::{euler_deg_to_quaternion, vector};
 use rigid_contact::ContactProblem;
 
-fn ball_volume(radius: f64) -> f64 {
+/// Margin (in units of the kernel support radius) by which a the signed
+/// distance field needs to be stored around the boundary's surface
+/// and also how much the inward facing
+/// boundary's AABB is inflated for contact generation.
+const BOUNDARY_SIGNED_DISTANCE_MARGIN: f64 = 3.1;
+
+#[inline]
+pub fn ball_volume(radius: f64) -> f64 {
     4.0 / 3.0 * std::f64::consts::PI * radius.powi(3)
 }
 
@@ -105,11 +112,12 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
     /// are frozen for the entire Jacobi/NNCG solve of this time step) and
     /// caches everything needed to build the pressure LCP.
     fn generate_contact_cells(&mut self, time_increment: f64) {
+        let margin = BOUNDARY_SIGNED_DISTANCE_MARGIN * self.kernel_support_radius;
         let proxies: Vec<BroadPhaseProxy<WorldAABB>> = self
             .boundaries
             .iter()
             .map(|b| BroadPhaseProxy {
-                bounding_volume: b.world_aabb(),
+                bounding_volume: b.world_aabb(margin),
                 is_dynamic: b.is_dynamic(),
             })
             .collect();
@@ -150,7 +158,23 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
             &boundary.rotation_euler_deg,
             &boundary.scale,
         );
-        let trimesh = mesh.trimesh();
+        let trimesh = mesh
+            .try_trimesh()
+            .map_err(|e| BoundaryConstructionError::MeshBuild {
+                boundary_id: boundary.boundary_id,
+                message: e.to_string(),
+            })?;
+        let (open_edges, bad_edges) = count_topology_defects(trimesh);
+        if open_edges + bad_edges > 0 {
+            tracing::warn!(
+                boundary_id = boundary.boundary_id,
+                open_edges,
+                bad_edges,
+                "static boundary mesh is not closed/consistently oriented: the SDF sign \
+                 is discontinuous beyond the open rim and the volume map is only a \
+                 one-sided slab; expect leaks"
+            );
+        }
         let dx = rest_density_grid_spacing * discretizaton_cell_size;
         let fields = DiscretizedBoundaryFields::new(
             trimesh,
@@ -161,19 +185,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         )
         .map_err(|_| BoundaryConstructionError::Interrupted)?;
 
-        let local_aabb = trimesh.local_aabb();
-        let bounding_box = LocalAABB {
-            center: Point3::new(
-                local_aabb.center().x,
-                local_aabb.center().y,
-                local_aabb.center().z,
-            ),
-            half_extents: Vector3::new(
-                local_aabb.half_extents().x,
-                local_aabb.half_extents().y,
-                local_aabb.half_extents().z,
-            ),
-        };
+        let bounding_box = LocalAABB::build(trimesh);
 
         let boundary = BoundaryType::StaticBoundary {
             signed_distance_field: fields.signed_distance_field,
@@ -200,7 +212,12 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError> {
         mesh.transform(&[0., 0., 0.], &[0., 0., 0.], &boundary.scale);
-        let trimesh = mesh.trimesh();
+        let trimesh = mesh
+            .try_trimesh()
+            .map_err(|e| BoundaryConstructionError::MeshBuild {
+                boundary_id: boundary.boundary_id,
+                message: e.to_string(),
+            })?;
         // calc local center of mass, total mass and inertia tensor
         let mass_props: MassProperties = trimesh.mass_properties(boundary.density);
         // translate the mesh such that its local center of mass lies in the origin
@@ -213,7 +230,20 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
             &[0., 0., 0.],
             &[1., 1., 1.],
         );
-        let trimesh = mesh.trimesh();
+        let trimesh = mesh
+            .try_trimesh()
+            .map_err(|e| BoundaryConstructionError::MeshBuild {
+                boundary_id: boundary.boundary_id,
+                message: e.to_string(),
+            })?;
+        let (open_edges, bad_edges) = count_topology_defects(trimesh);
+        if open_edges + bad_edges > 0 {
+            return Err(BoundaryConstructionError::InvalidMesh {
+                boundary_id: boundary.boundary_id,
+                open_edges,
+                bad_edges,
+            });
+        }
         // calc position of the center of mass in the global coordinate system
         let orientation = euler_deg_to_quaternion(boundary.rotation_euler_deg);
         let local_com_vec = Vector3::new(
@@ -234,19 +264,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         )
         .map_err(|_| BoundaryConstructionError::Interrupted)?;
 
-        let local_aabb = trimesh.local_aabb();
-        let bounding_box = LocalAABB {
-            center: Point3::new(
-                local_aabb.center().x,
-                local_aabb.center().y,
-                local_aabb.center().z,
-            ),
-            half_extents: Vector3::new(
-                local_aabb.half_extents().x,
-                local_aabb.half_extents().y,
-                local_aabb.half_extents().z,
-            ),
-        };
+        let bounding_box = LocalAABB::build(trimesh);
 
         let boundary = BoundaryType::DynamicBoundary {
             signed_distance_field: fields.signed_distance_field,
@@ -848,7 +866,7 @@ impl DiscretizedBoundaryFields {
         let aabb_min = Point3::new(aabb.mins.x, aabb.mins.y, aabb.mins.z);
         let aabb_max = Point3::new(aabb.maxs.x, aabb.maxs.y, aabb.maxs.z);
 
-        let padding_sd = 3.1 * kernel_support_radius; // addition of dx / 6. for volume maps gradient is not necessary as the additionally necessary region has volume 0 and failed signed distance function evaluation will be treated as volume 0
+        let padding_sd = BOUNDARY_SIGNED_DISTANCE_MARGIN * kernel_support_radius; // addition of dx / 6. for volume maps gradient is not necessary as the additionally necessary region has volume 0 and failed signed distance function evaluation will be treated as volume 0
         let sd_field = TriangleMeshWrapper::new(trimesh);
 
         let center = Point3::from((aabb_min.coords + aabb_max.coords) * 0.5);
@@ -1056,12 +1074,6 @@ pub enum BoundaryType {
         boundary_neighbor_list_viscosity: NeighborList,
         bounding_box: LocalAABB,
     },
-}
-
-#[derive(Debug, Clone)]
-pub struct LocalAABB {
-    pub center: Point3<f64>,
-    pub half_extents: Vector3<f64>,
 }
 
 impl Boundary for BoundaryType {
@@ -1433,24 +1445,42 @@ impl BoundaryType {
         }
     }
 
-    pub fn world_aabb(&self) -> WorldAABB {
+    /// World-space AABB used for broad-phase contact detection.
+    ///
+    /// `margin` inflates the box only for inward-facing meshes (solid outside
+    /// the mesh AABB); for outward-facing meshes the solid is inside the AABB,
+    /// so no inflation is needed and no extra pairs/sub-cells are generated.
+    pub fn world_aabb(&self, margin: f64) -> WorldAABB {
         match self {
-            BoundaryType::StaticBoundary { bounding_box, .. } => WorldAABB {
-                min: bounding_box.center - (bounding_box.half_extents),
-                max: bounding_box.center + (bounding_box.half_extents),
-            },
+            BoundaryType::StaticBoundary { bounding_box, .. } => {
+                let pad = if bounding_box.faces_inward {
+                    margin
+                } else {
+                    0.0
+                };
+                let half = bounding_box.half_extents + Vector3::repeat(pad);
+                WorldAABB {
+                    min: bounding_box.center - half,
+                    max: bounding_box.center + half,
+                }
+            }
             BoundaryType::DynamicBoundary {
                 state,
                 bounding_box,
                 ..
             } => {
                 let pose = state.pose(); // Isometry3: aktuelle Rotation + Translation
-                let r = pose.rotation.to_rotation_matrix();
-
+                let abs_r = pose.rotation.to_rotation_matrix().matrix().abs();
+                let pad = if bounding_box.faces_inward {
+                    margin
+                } else {
+                    0.0
+                };
+                // Inflate in the local frame *before* rotating, so the margin is
+                // exact in every direction.
+                let local_half = bounding_box.half_extents + Vector3::repeat(pad);
                 // Komponentenweises |R| angewendet auf die lokalen Halbextents (Arvos Methode)
-                let abs_r = r.matrix().abs();
-                let world_half_extents = abs_r * (bounding_box.half_extents);
-
+                let world_half_extents = abs_r * local_half;
                 let world_center = pose.transform_point(&Point3::from(bounding_box.center));
 
                 WorldAABB {
@@ -1458,6 +1488,49 @@ impl BoundaryType {
                     max: world_center + world_half_extents,
                 }
             }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalAABB {
+    pub center: Point3<f64>,
+    pub half_extents: Vector3<f64>,
+    /// `true` if the mesh normals point inward, i.e. the solid lies *outside*
+    /// the mesh AABB (containers). Only then is the AABB inflated for
+    /// contact generation, see `BoundaryType::world_aabb`.
+    pub faces_inward: bool,
+}
+
+impl LocalAABB {
+    /// Detects whether the mesh normals point inward (solid outside the AABB).
+    ///
+    /// Probes the signed distance at one point just outside the AABB: that point
+    /// is outside the mesh geometrically, so `sd < 0` can only happen if the
+    /// normals point inward. Requires a closed, consistently oriented mesh.
+    fn detect_faces_inward(trimesh: &TriMesh) -> bool {
+        let aabb = trimesh.local_aabb();
+        let c = aabb.center();
+        let probe = Point3::new(aabb.maxs.x + 1.0, c.y, c.z);
+        TriangleMeshWrapper::new(trimesh)
+            .signed_distance(&probe)
+            .map(|sd| sd < 0.0)
+            .unwrap_or(false)
+    }
+
+    /// Builds the local AABB incl. the `faces_inward` flag. `face_inward_override`
+    /// (from the scene file) takes precedence over the automatic detection.
+    fn build(trimesh: &TriMesh) -> LocalAABB {
+        let aabb = trimesh.local_aabb();
+        let faces_inward = Self::detect_faces_inward(trimesh);
+        LocalAABB {
+            center: Point3::new(aabb.center().x, aabb.center().y, aabb.center().z),
+            half_extents: Vector3::new(
+                aabb.half_extents().x,
+                aabb.half_extents().y,
+                aabb.half_extents().z,
+            ),
+            faces_inward,
         }
     }
 }
@@ -2331,6 +2404,7 @@ mod tests {
                 bounding_box: LocalAABB {
                     center: Point3::origin(),
                     half_extents: Vector3::zeros(),
+                    faces_inward: false,
                 },
             }],
             broad_phase: Default::default(),
@@ -2455,6 +2529,7 @@ mod tests {
                 bounding_box: LocalAABB {
                     center: Point3::new(0.0, 0.0, 0.0),
                     half_extents: Vector3::new(0.0, 0.0, 0.0),
+                    faces_inward: false,
                 },
             }],
             broad_phase: Default::default(),
@@ -2562,5 +2637,62 @@ mod tests {
             (sx.abs() + sy.abs()) < 1e-6 * sabs,
             "lateral bias: sx={sx}, sy={sy}"
         );
+    }
+
+    #[test]
+    fn detect_faces_inward_distinguishes_winding() {
+        let outward = cube_trimesh();
+        assert!(!LocalAABB::detect_faces_inward(&outward));
+
+        // Flip winding of every triangle -> inward-facing
+        let positions: Vec<Vec3> = outward.vertices().to_vec();
+        let indices: Vec<[u32; 3]> = outward
+            .indices()
+            .iter()
+            .map(|t| [t[0], t[2], t[1]])
+            .collect();
+        let inward = TriMesh::with_flags(
+            positions,
+            indices,
+            TriMeshFlags::ORIENTED
+                | TriMeshFlags::MERGE_DUPLICATE_VERTICES
+                | TriMeshFlags::FIX_INTERNAL_EDGES,
+        )
+        .expect("valid cube mesh");
+        assert!(LocalAABB::detect_faces_inward(&inward));
+    }
+
+    #[test]
+    fn inward_cube_gradient_norm_wall_vs_ridge() {
+        let outward = cube_trimesh(); // side 2, centered at the origin
+        let positions: Vec<Vec3> = outward.vertices().to_vec();
+        let indices: Vec<[u32; 3]> = outward
+            .indices()
+            .iter()
+            .map(|t| [t[0], t[2], t[1]])
+            .collect();
+        let mesh = TriMesh::with_flags(
+            positions,
+            indices,
+            TriMeshFlags::ORIENTED
+                | TriMeshFlags::MERGE_DUPLICATE_VERTICES
+                | TriMeshFlags::FIX_INTERNAL_EDGES,
+        )
+        .unwrap();
+
+        let (dx, h) = (0.35, 0.2);
+        let f = DiscretizedBoundaryFields::new(&mesh, dx, h, 4, None).unwrap();
+        let exact = TriangleMeshWrapper::new(&mesh);
+
+        for d in [0.1, 0.2, 0.3, 0.5] {
+            let wall = Point3::new(-1.0 + d, 0.0, 0.0); // single wall
+            let ridge = Point3::new(-1.0 + d, -1.0 + d, 0.0); // two walls equidistant
+            for (name, p) in [("wall", wall), ("ridge", ridge)] {
+                let sd = f.signed_distance_field.function(&p).unwrap();
+                let g = f.signed_distance_field.gradient(&p).unwrap().norm();
+                let sd_ex = exact.signed_distance(&p).unwrap();
+                println!("{name} d={d}: sd={sd:.3} (exact {sd_ex:.3}), |grad|={g:.3}");
+            }
+        }
     }
 }

@@ -17,6 +17,10 @@ pub enum MeshError {
         #[source]
         source: tobj::LoadError,
     },
+    /// parry3d could not build the mesh topology (non-manifold edges,
+    /// inconsistent winding, ...).
+    #[error("could not build triangle mesh: {message}")]
+    Topology { message: String },
 }
 
 /// Mesh handle which references a mesh in the [[MeshLibrary]]
@@ -34,6 +38,32 @@ pub struct LoadedMesh {
     /// Vertex normals from OBJ
     pub normals: Vec<Vector3<f64>>,
     pub indices: Vec<[u32; 3]>,
+}
+
+/// Counts edges that violate "closed, consistently oriented 2-manifold":
+/// every directed edge (a,b) must occur exactly once and be paired with
+/// exactly one opposite edge (b,a). Counts are of offending directed edges,
+/// so each defect typically contributes 1–2.
+pub fn count_topology_defects(trimesh: &TriMesh) -> (usize, usize) {
+    use std::collections::HashMap;
+
+    let mut directed: HashMap<(u32, u32), u32> = HashMap::new();
+    for tri in trimesh.indices() {
+        for k in 0..3 {
+            *directed.entry((tri[k], tri[(k + 1) % 3])).or_insert(0) += 1;
+        }
+    }
+
+    let (mut open, mut bad) = (0usize, 0usize);
+    for (&(a, b), &n) in &directed {
+        let rev = directed.get(&(b, a)).copied().unwrap_or(0);
+        match (n, rev) {
+            (1, 1) => {}         // ok
+            (1, 0) => open += 1, // boundary edge -> open mesh
+            _ => bad += 1,       // non-manifold or inconsistent winding
+        }
+    }
+    (open, bad)
 }
 
 /// Render vertex (for wgpu)
@@ -191,26 +221,33 @@ impl MeshContainer {
         }
     }
 
-    /// Get or build parry3d_f64 TriMesh with ORIENTED flag
-    /// (angle-weighted pseudo normals for signed distance)
-    pub fn trimesh(&mut self) -> &TriMesh {
+    /// Get or build the parry3d TriMesh (ORIENTED: angle-weighted pseudo normals
+    /// for signed distance). Fails if parry rejects the topology.
+    pub fn try_trimesh(&mut self) -> Result<&TriMesh, MeshError> {
         if self.trimesh.is_none() {
-            self.trimesh = Some(
-                TriMesh::with_flags(
-                    self.raw
-                        .positions
-                        .iter()
-                        .map(|p| Vec3::new(p.x, p.y, p.z))
-                        .collect(),
-                    self.raw.indices.clone(),
-                    TriMeshFlags::ORIENTED
-                        | TriMeshFlags::MERGE_DUPLICATE_VERTICES
-                        | TriMeshFlags::FIX_INTERNAL_EDGES,
-                )
-                .expect("Could not convert mesh to parry3d Trimesh."),
-            );
+            let mesh = TriMesh::with_flags(
+                self.raw
+                    .positions
+                    .iter()
+                    .map(|p| Vec3::new(p.x, p.y, p.z))
+                    .collect(),
+                self.raw.indices.clone(),
+                TriMeshFlags::ORIENTED
+                    | TriMeshFlags::MERGE_DUPLICATE_VERTICES
+                    | TriMeshFlags::FIX_INTERNAL_EDGES,
+            )
+            .map_err(|e| MeshError::Topology {
+                message: format!("{e:?}"),
+            })?;
+            self.trimesh = Some(mesh);
         }
-        self.trimesh.as_ref().unwrap()
+        Ok(self.trimesh.as_ref().unwrap())
+    }
+
+    /// Panicking convenience wrapper; prefer [`Self::try_trimesh`].
+    pub fn trimesh(&mut self) -> &TriMesh {
+        self.try_trimesh()
+            .expect("Could not convert mesh to parry3d Trimesh.")
     }
 
     /// Get or build render mesh with angle-weighted smooth normals

@@ -12,6 +12,7 @@ use crate::collision_detection::WorldAABB;
 use crate::iteration::{FeatureIter, FeatureIterMut, flat_collect};
 use crate::sph::boundary_handling::Boundary;
 use crate::sph::boundary_handling::ContactLcpVariables;
+use crate::sph::boundary_handling::volume_map_boundary::BOUNDARY_SIGNED_DISTANCE_MARGIN;
 use crate::sph::boundary_handling::volume_map_boundary::{
     BoundaryType, cubic_extension_fn, cubic_extension_fn_derivative,
 };
@@ -72,8 +73,9 @@ impl ContactProblem {
             // No SDF evaluation happens yet, so sequential cost here is negligible.
             let mut tasks: Vec<(usize, usize, SubCell)> = Vec::new();
             for (body_a, body_b) in pairs {
-                let aabb_a = boundaries[*body_a].world_aabb();
-                let aabb_b = boundaries[*body_b].world_aabb();
+                let margin = BOUNDARY_SIGNED_DISTANCE_MARGIN * kernel_support_radius;
+                let aabb_a = boundaries[*body_a].world_aabb(margin);
+                let aabb_b = boundaries[*body_b].world_aabb(margin);
                 let Some(overlap) = aabb_a.intersection(&aabb_b) else {
                     continue;
                 };

@@ -28,6 +28,19 @@ use crate::{
 /// (`BoundaryHandling::add_static_boundary`/`add_dynamic_boundary`).
 #[derive(Debug, thiserror::Error)]
 pub enum BoundaryConstructionError {
+    /// The mesh is not a closed, consistently oriented 2-manifold.
+    #[error(
+        "Mesh of boundary {boundary_id} is not closed/consistently oriented \
+             ({open_edges} open and {bad_edges} non-manifold/inconsistent edges)."
+    )]
+    InvalidMesh {
+        boundary_id: u32,
+        open_edges: usize,
+        bad_edges: usize,
+    },
+    /// parry3d rejected the mesh topology.
+    #[error("Mesh of boundary {boundary_id} could not be built: {message}")]
+    MeshBuild { boundary_id: u32, message: String },
     /// Construction was interrupted via the progress callback.
     #[error("Boundary construction was interrupted via the progress callback.")]
     Interrupted,
