@@ -1212,6 +1212,26 @@ impl AppModel {
                     .set_length_limit(sim_info.buffer_length_limit);
                 self.frame.reset();
 
+                // The worker re-armed its start/finish latches for the
+                // reloaded simulation (see
+                // `SimulationController::apply_load_result`), so
+                // `ReachedStartTime`/`ReachedFinishTime` fire again when
+                // the fresh run crosses the measurement window. Reset the
+                // status to that fresh lifecycle instead of letting those
+                // messages advance the stale one, which would panic once
+                // it is `Finished`.
+                let recording_armed =
+                    self.inspector.info.is_measurement_saved || self.inspector.info.is_recorded;
+                self.inspector.info.recording_status = if recording_armed {
+                    RecordingStatus::NotStarted
+                } else {
+                    RecordingStatus::None
+                };
+                // `rendering_status` needs no reset: it advances in
+                // lockstep with the UI-local rendering state, which a
+                // reload preserves (an active capture continues on the
+                // reloaded simulation, a finished one stays finished).
+
                 let boundary_viz_option = self
                     .sim_settings
                     .update_boundary_viz_option(sim_info.explicitly_sampled_boundary);

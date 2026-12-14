@@ -387,9 +387,17 @@ impl SimulationController {
         match result {
             Ok((initial_state, sim)) => {
                 self.simulation = Some(sim);
-                // If recording should also start after a reload
-                // self.start_registered = false;
-                // self.finish_registered = false;
+                // Re-arm the recording notifications for the freshly loaded
+                // simulation: it re-crosses the measurement window and gets
+                // to report both crossings again (the UI resets its status
+                // accordingly on `FinishedReloading`). Keeping the old
+                // latches instead would not only leave the UI stale, but
+                // also stop the reloaded run from ever pausing at the
+                // finish time again and from saving its measurement
+                // (`stop()` skips the save once `finish_registered` is
+                // set).
+                self.start_registered = false;
+                self.finish_registered = false;
                 Ok(initial_state)
             }
             Err(e) => Err(e),
