@@ -131,6 +131,7 @@ impl BoundaryContactLcpSolver {
         boundary.contact_residuals(&mut bound_it.contact_residuals);
 
         // ── LcpSolver loop ──
+        let contact_volume_scale = 1.0 / rest_density_grid_spacing.powi(3);
         let mut solver_iteration = 0;
         boundary.contact_merit(
             &bound_it.contact_variables,
@@ -138,20 +139,18 @@ impl BoundaryContactLcpSolver {
             &mut bound_it.contact_merits,
             self.boundary_friction_coefficient,
         );
-        while !(converged(
-            bound_it.contact_merits.pressure / rest_density_grid_spacing, // convert volume error from units of volume to units of params.rest_density_grid_spacing
+        let mut contact_pressure_converged = converged(
+            bound_it.contact_merits.pressure * contact_volume_scale, // convert volume error from units of volume to units of params.rest_density_grid_spacing^3
             &termination_condition_contact_pressure,
             solver_iteration,
-        ) && converged(
-            bound_it.contact_merits.friction,
-            &termination_condition_contact_friction,
-            solver_iteration,
-        )) {
-            let pressure_ok = converged(
-                bound_it.contact_merits.pressure / rest_density_grid_spacing, // convert volume error from units of volume to units of params.rest_density_grid_spacing
-                &termination_condition_contact_pressure,
+        );
+        while !(contact_pressure_converged
+            && converged(
+                bound_it.contact_merits.friction,
+                &termination_condition_contact_friction,
                 solver_iteration,
-            );
+            ))
+        {
             let contact_vars_jacobi = boundary.contact_jacobi_step(
                 &bound_it.contact_variables,
                 &bound_it.contact_residuals,
@@ -194,7 +193,7 @@ impl BoundaryContactLcpSolver {
                 &contact_vars_jacobi.pressure,
                 &grad_pressure,
                 beta,
-                pressure_ok,
+                contact_pressure_converged,
                 |_, candidate| accept_contact_pressure(candidate),
             );
 
@@ -208,6 +207,12 @@ impl BoundaryContactLcpSolver {
                 &bound_it.contact_residuals,
                 &mut bound_it.contact_merits,
                 self.boundary_friction_coefficient,
+            );
+
+            contact_pressure_converged = converged(
+                bound_it.contact_merits.pressure * contact_volume_scale, // convert volume error from units of volume to units of params.rest_density_grid_spacing^3
+                &termination_condition_contact_pressure,
+                solver_iteration,
             );
 
             solver_iteration += 1;

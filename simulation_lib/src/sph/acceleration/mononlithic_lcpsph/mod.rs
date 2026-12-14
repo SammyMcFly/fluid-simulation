@@ -213,6 +213,7 @@ impl MonolithicLCPSPH {
         boundary.contact_residuals(&mut bound_it.contact_residuals);
 
         // ── LcpSolver loop ──
+        let contact_volume_scale = 1.0 / params.rest_density_grid_spacing.powi(3);
         let mut solver_iteration = 0;
         boundary.contact_merit(
             &bound_it.contact_variables,
@@ -220,29 +221,24 @@ impl MonolithicLCPSPH {
             &mut bound_it.contact_merits,
             self.boundary_friction_coefficient,
         );
-        while !(converged(
+        let mut fluid_pressure_converged = converged(
             fluid_it.fb_pressure(fluid_pr, &fluid.pressure),
             &termination_condition_fluid_pressure,
             solver_iteration,
-        ) && converged(
-            bound_it.contact_merits.pressure / params.rest_density_grid_spacing, // convert volume error from units of volume to units of params.rest_density_grid_spacing
+        );
+        let mut contact_pressure_converged = converged(
+            bound_it.contact_merits.pressure * contact_volume_scale, // convert volume error from units of volume to units of params.rest_density_grid_spacing^3
             &termination_condition_contact_pressure,
             solver_iteration,
-        ) && converged(
-            bound_it.contact_merits.friction,
-            &termination_condition_contact_friction,
-            solver_iteration,
-        )) {
-            let fluid_pressure_ok = converged(
-                fluid_it.fb_pressure(fluid_pr, &fluid.pressure),
-                &termination_condition_fluid_pressure,
+        );
+        while !(fluid_pressure_converged
+            && contact_pressure_converged
+            && converged(
+                bound_it.contact_merits.friction,
+                &termination_condition_contact_friction,
                 solver_iteration,
-            );
-            let boundary_pressure_ok = converged(
-                bound_it.contact_merits.pressure / params.rest_density_grid_spacing, // convert volume error from units of volume to units of params.rest_density_grid_spacing
-                &termination_condition_contact_pressure,
-                solver_iteration,
-            );
+            ))
+        {
             let fluid_pressure_jacobi =
                 fluid_pr.jacobi_step(&fluid.pressure, fluid_it, self.relaxation_factor);
             let contact_vars_jacobi = boundary.contact_jacobi_step(
@@ -263,9 +259,18 @@ impl MonolithicLCPSPH {
                 &contact_vars_jacobi.friction,
             );
 
+            let pressure_frozen = fluid_pressure_converged && contact_pressure_converged;
             let beta = self.joint.advance([
-                grad_norm_sq_f_pres,
-                grad_norm_sq_b_pres,
+                if pressure_frozen {
+                    0.
+                } else {
+                    grad_norm_sq_f_pres
+                },
+                if pressure_frozen {
+                    0.
+                } else {
+                    grad_norm_sq_b_pres
+                },
                 grad_norm_sq_b_fric,
             ]);
 
@@ -293,7 +298,7 @@ impl MonolithicLCPSPH {
                 &fluid_pressure_jacobi,
                 &grad_f_pres,
                 beta,
-                fluid_pressure_ok && boundary_pressure_ok,
+                pressure_frozen,
                 |_, candidate| FluidProblem::accept_pressure(candidate),
             );
             bound_it.block_pressure.step(
@@ -301,7 +306,7 @@ impl MonolithicLCPSPH {
                 &contact_vars_jacobi.pressure,
                 &grad_b_pres,
                 beta,
-                fluid_pressure_ok && boundary_pressure_ok,
+                pressure_frozen,
                 |_, candidate| accept_contact_pressure(candidate),
             );
 
@@ -317,6 +322,17 @@ impl MonolithicLCPSPH {
                 &bound_it.contact_residuals,
                 &mut bound_it.contact_merits,
                 self.boundary_friction_coefficient,
+            );
+
+            fluid_pressure_converged = converged(
+                fluid_it.fb_pressure(fluid_pr, &fluid.pressure),
+                &termination_condition_fluid_pressure,
+                solver_iteration,
+            );
+            contact_pressure_converged = converged(
+                bound_it.contact_merits.pressure * contact_volume_scale, // convert volume error from units of volume to units of params.rest_density_grid_spacing^3
+                &termination_condition_contact_pressure,
+                solver_iteration,
             );
 
             solver_iteration += 1;
