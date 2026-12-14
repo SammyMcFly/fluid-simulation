@@ -783,6 +783,8 @@ impl cosmic::Application for AppModel {
                                 rendering.active = true;
                                 rendering.frame_counter = 0;
                                 self.inspector.info.rendering_status.advance_to_next_state();
+                                self.notifications
+                                    .push(fl!("notifications", "rendering-started"));
                                 // deactivate looping
                                 self.playback.play_looped = false;
                                 tracing::info!(
@@ -811,6 +813,8 @@ impl cosmic::Application for AppModel {
                             rendering.active = false;
                             rendering.finished_once = true;
                             self.inspector.info.rendering_status.advance_to_next_state();
+                            self.notifications
+                                .push(fl!("notifications", "rendering-finished"));
                             self.playback.pause();
                             tracing::info!(
                                 "Rendering complete: {} frames captured",
@@ -1248,10 +1252,14 @@ impl AppModel {
             }
             WorkerMessage::ReachedStartTime => {
                 self.inspector.info.recording_status.advance_to_next_state();
+                self.notifications
+                    .push(fl!("notifications", "reached-start-time"));
                 None
             }
             WorkerMessage::ReachedFinishTime => {
                 self.inspector.info.recording_status.advance_to_next_state();
+                self.notifications
+                    .push(fl!("notifications", "reached-finish-time"));
                 let rendering_active = self.rendering.as_ref().is_some_and(|r| r.active);
                 if !rendering_active {
                     self.playback.pause();
@@ -1266,11 +1274,12 @@ impl AppModel {
                 None
             }
             WorkerMessage::SavedState => {
-                // Show notification or update status
+                self.notifications.push(fl!("notifications", "state-saved"));
                 None
             }
             WorkerMessage::SavedMeasurement => {
-                // Show notification or update status
+                self.notifications
+                    .push(fl!("notifications", "measurement-saved"));
                 None
             }
             WorkerMessage::Error(e) => {

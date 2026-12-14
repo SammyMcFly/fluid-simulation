@@ -110,6 +110,13 @@ notifications =
     .process-rendering = Rendering
     .status-queued = queued but not started
     .status-in-progress = in progress
+    .reached-start-time = Reached start time
+    .reached-finish-time = Reached finish time
+    .measurement-saved = Measurement saved
+    .state-saved = State saved
+    .rendering-started = Rendering started
+    .rendering-finished = Rendering finished
+    .no-simulation-loaded = No simulation loaded
 
 # Boundary visualization options
 boundary-vis =

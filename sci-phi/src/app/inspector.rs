@@ -36,6 +36,9 @@ pub struct InfoData {
     pub recording_status: RecordingStatus,
     /// Rendering status
     pub rendering_status: RecordingStatus,
+    /// Whether a time step is currently staged for display; false until
+    /// the first time step of a (re)load arrives.
+    pub has_time_step: bool,
 }
 
 impl InfoData {
@@ -86,6 +89,7 @@ impl Inspector {
 
     pub fn update_info(&mut self, info: Option<&TimeStepInfo>, queue_length: usize) {
         self.info.queue_length = queue_length;
+        self.info.has_time_step = info.is_some();
         if let Some(info) = info {
             self.info.time = info.measurement.time as f32;
             self.info.time_increment = info.measurement.time_step_size as f32;
@@ -211,6 +215,13 @@ impl Inspector {
     }
 
     fn info_view(&self) -> Element<'_, Message, cosmic::Theme, cosmic::Renderer> {
+        if !self.info.has_time_step {
+            // Shown from launch until the first time step of the loaded
+            // simulation arrives, and again while a reload replacement is
+            // still on its way.
+            return widget::text::body(fl!("notifications", "no-simulation-loaded")).into();
+        }
+
         let spacing = theme::active().cosmic().spacing;
 
         let info_row = |label: &str, value: String| -> Element<'_, Message, _, _> {
@@ -225,8 +236,10 @@ impl Inspector {
             .into()
         };
 
-        // Left column: existing info
-        let left_column = widget::column::with_children(vec![
+        // The measurement/recording/rendering statuses used to live here
+        // as raw rows; they are now communicated by the persistent status
+        // cards over the simulation viewport (see `app::notifications`).
+        widget::column::with_children(vec![
             info_row("Time:", format!("{:.4}", self.info.time)),
             info_row(
                 "Time increment:",
@@ -239,39 +252,8 @@ impl Inspector {
             info_row("Buffer remaining:", format!("{}", self.info.queue_length)),
         ])
         .spacing(spacing.space_xxs)
-        .width(cosmic::iced::Length::Fill);
-
-        // Right column: status indicators (only if active)
-        let mut right_items: Vec<Element<'_, Message, _, _>> = Vec::new();
-
-        if self.info.is_measurement_saved {
-            right_items.push(info_row(
-                "Measurement:",
-                format!("{:?}", self.info.recording_status),
-            ));
-        }
-
-        if self.info.is_recorded {
-            right_items.push(info_row(
-                "Recording:",
-                format!("{:?}", self.info.recording_status),
-            ));
-        }
-
-        if self.info.is_rendered_to_file {
-            right_items.push(info_row(
-                "Rendering:",
-                format!("{:?}", self.info.rendering_status),
-            ));
-        }
-
-        let right_column = widget::column::with_children(right_items)
-            .spacing(spacing.space_xxs)
-            .width(cosmic::iced::Length::Fill);
-
-        widget::row::with_children(vec![left_column.into(), right_column.into()])
-            .spacing(spacing.space_m)
-            .into()
+        .width(cosmic::iced::Length::Fill)
+        .into()
     }
 }
 

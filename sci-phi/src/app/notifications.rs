@@ -23,8 +23,8 @@ use cosmic::style;
 use cosmic::widget::{self, icon};
 use cosmic::{Renderer, Theme, cosmic_theme, theme};
 
-use crate::app::inspector::InfoData;
 use crate::app::Message;
+use crate::app::inspector::InfoData;
 use crate::fl;
 use simulation_lib::measurement::RecordingStatus;
 
@@ -84,10 +84,8 @@ impl Notifications {
 
         let status_texts = status_card_texts(info);
 
-        let mut column = widget::column::with_capacity(
-            self.transient.len() + status_texts.len(),
-        )
-        .spacing(spacing.space_xxs);
+        let mut column = widget::column::with_capacity(self.transient.len() + status_texts.len())
+            .spacing(spacing.space_xxs);
 
         for card in &self.transient {
             column = column.push(transient_card(card, &spacing));
