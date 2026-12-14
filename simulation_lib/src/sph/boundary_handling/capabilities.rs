@@ -50,7 +50,7 @@ pub enum BoundaryFeature {
 /// The supertrait bound encodes that rigid contact presupposes moving
 /// bodies: through a single acquired probe, the solver can also call every
 /// motion method on the same object.
-pub trait RigidContactProtocol: RigidBodyMotionHandling + Send + Sync {
+pub trait RigidBodyContactProtocol: RigidBodyMotionHandling + Send + Sync {
     /// Build contact cells and precompute their geometry and diagonals.
     /// Called once per time step, before the iterative solve.
     fn prepare_contact_lcp(&mut self, time_increment: f64);
@@ -96,7 +96,7 @@ pub trait RigidContactProtocol: RigidBodyMotionHandling + Send + Sync {
 /// Read-only contact queries for the sensor plane (debug tooling), a read
 /// view on the live, *solvable* contact problem — hence the supertrait
 /// bound on [`RigidContactProtocol`].
-pub trait ContactInspectable: RigidContactProtocol + Send + Sync {
+pub trait ContactInspectable: RigidBodyContactProtocol + Send + Sync {
     /// Pointwise evaluation of the contact integrand of `ContactCell::build`
     /// (`s_a * s_b` with `s = CONTACT_SDF_SCALING * phi + h`), summed over
     /// all body pairs (skipping static-static).

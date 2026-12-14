@@ -24,8 +24,8 @@ use crate::sph::boundary_handling::volume_map_boundary::rigid_contact::{
 use crate::sph::boundary_handling::{
     Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryFeature, BoundaryHandling,
     ContactInspectable, ContactLcpMerit, ContactLcpResiduals, ContactLcpVariables,
-    ForceOntoBoundary, RequestMode, RigidBodyMotion, RigidBodyMotionCheckpoint,
-    RigidBodyMotionHandling, RigidContactProtocol, SignedDistanceQueryable,
+    ForceOntoBoundary, RequestMode, RigidBodyContactProtocol, RigidBodyMotion,
+    RigidBodyMotionCheckpoint, RigidBodyMotionHandling, SignedDistanceQueryable,
 };
 use crate::sph::kernel::{CubicBSpline3D, KernelFn};
 use crate::sph::setup::input::{DynamicBoundaryDef, StaticBoundaryDef};
@@ -526,7 +526,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         Some(self)
     }
 
-    fn rigid_contact(&mut self) -> Option<&mut dyn RigidContactProtocol> {
+    fn rigid_contact(&mut self) -> Option<&mut dyn RigidBodyContactProtocol> {
         Some(self)
     }
 
@@ -697,7 +697,7 @@ impl<B: BroadPhaseCD> RigidBodyMotionHandling for VolumeMapBoundary<B> {
     }
 }
 
-impl<B: BroadPhaseCD> RigidContactProtocol for VolumeMapBoundary<B> {
+impl<B: BroadPhaseCD> RigidBodyContactProtocol for VolumeMapBoundary<B> {
     fn prepare_contact_lcp(&mut self, time_increment: f64) {
         self.generate_contact_cells(time_increment);
     }

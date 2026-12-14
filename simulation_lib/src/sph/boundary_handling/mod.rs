@@ -5,12 +5,12 @@ mod static_sample_boundary;
 mod volume_map_boundary;
 
 use bincode::{Decode, Encode};
+pub use capabilities::{
+    BoundaryFeature, ContactInspectable, RigidBodyContactProtocol, SignedDistanceQueryable,
+};
 use nalgebra::{Matrix3, Point3, Vector3};
 #[cfg(feature = "parallel")]
 use rayon::iter::IndexedParallelIterator;
-pub use capabilities::{
-    BoundaryFeature, ContactInspectable, RigidContactProtocol, SignedDistanceQueryable,
-};
 pub use rigid_body_motion::{
     RigidBodyMotion, RigidBodyMotionCheckpoint, SerRigidBodyMotionCheckpoint,
 };
@@ -160,7 +160,7 @@ pub trait BoundaryHandling: Send + Sync + Clone {
     /// Rigid-rigid contact protocol (presupposes moving bodies). Absent ⇒
     /// a contact-solving scheme is rejected at setup; the solver also
     /// no-ops defensively with a warning.
-    fn rigid_contact(&mut self) -> Option<&mut dyn RigidContactProtocol> {
+    fn rigid_contact(&mut self) -> Option<&mut dyn RigidBodyContactProtocol> {
         None
     }
 
