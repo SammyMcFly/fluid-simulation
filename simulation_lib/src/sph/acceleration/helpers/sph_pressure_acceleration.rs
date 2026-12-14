@@ -155,9 +155,9 @@ mod tests {
     use crate::render_info::BoundaryVisualization;
     use crate::sph::acceleration::helpers::gravity::GravityMode;
     use crate::sph::boundary_handling::{
-        Boundary, BoundaryCheckpoint, BoundaryConstructionError, ContactLcpMerit,
-        ContactLcpResiduals, ContactLcpResolvable, ContactLcpVariables, DynamicBoundaryHandling,
-        VolumeMapBoundary,
+        Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryFeature,
+        ContactInspectable, ContactLcpMerit, ContactLcpResiduals, ContactLcpVariables,
+        RigidBodyMotionHandling, RigidContactProtocol, VolumeMapBoundary,
     };
     use crate::sph::fluid::{Fluid, Len};
     use crate::sph::kernel::CubicBSpline3D;
@@ -349,27 +349,47 @@ mod tests {
     }
 
     impl BoundaryHandling for MockBoundary {
+        const NAME: &'static str = "MockBoundary";
+
         fn new() -> Self {
             Self::default()
         }
         fn is_empty(&self) -> bool {
             self.entries.is_empty()
         }
+        // ─── Optional capabilities ────────────────────────────────────────
+        // The mock advertises every non-SDF capability so that tests
+        // exercise the same code paths as the real handlings; SDF support
+        // derives from the per-object probes (absent here).
+        fn supports(&self, feature: BoundaryFeature) -> bool {
+            matches!(
+                feature,
+                BoundaryFeature::RigidBodyMotion
+                    | BoundaryFeature::RigidContact
+                    | BoundaryFeature::ContactDiagnostics
+            )
+        }
+
+        fn rigid_body_motion(&mut self) -> Option<&mut dyn RigidBodyMotionHandling> {
+            Some(self)
+        }
+
+        fn rigid_body_motion_ref(&self) -> Option<&dyn RigidBodyMotionHandling> {
+            Some(self)
+        }
+
+        fn rigid_contact(&mut self) -> Option<&mut dyn RigidContactProtocol> {
+            Some(self)
+        }
+
+        fn contact_inspection(&self) -> Option<&dyn ContactInspectable> {
+            Some(self)
+        }
+
         fn add_static_boundary(
             &mut self,
             _mesh: &mut MeshContainer,
             _boundary: &StaticBoundaryDef,
-            _rest_density_grid_spacing: f64,
-            _kernel_support_radius: f64,
-            _discretizaton_cell_size: f64,
-            _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
-        ) -> Result<(), BoundaryConstructionError> {
-            unimplemented!("not exercised by pressure_solver tests")
-        }
-        fn add_dynamic_boundary(
-            &mut self,
-            _mesh: &mut MeshContainer,
-            _boundary: &DynamicBoundaryDef,
             _rest_density_grid_spacing: f64,
             _kernel_support_radius: f64,
             _discretizaton_cell_size: f64,
@@ -425,7 +445,22 @@ mod tests {
             unimplemented!("not exercised by pressure_solver tests")
         }
     }
-    impl DynamicBoundaryHandling for MockBoundary {
+    impl RigidBodyMotionHandling for MockBoundary {
+        fn add_dynamic_boundary(
+            &mut self,
+            _mesh: &mut MeshContainer,
+            _boundary: &DynamicBoundaryDef,
+            _rest_density_grid_spacing: f64,
+            _kernel_support_radius: f64,
+            _discretizaton_cell_size: f64,
+            _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+        ) -> Result<(), BoundaryConstructionError> {
+            unimplemented!("not exercised by pressure_solver tests")
+        }
+        fn calculate_pred_velocities(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
+
         fn add_force(&mut self, force: &ForceOntoBoundary) {
             self.recorded_forces.push(RecordedForce {
                 id: force.id,
@@ -445,10 +480,6 @@ mod tests {
         fn step_forward_in_time(&mut self, _dt: f64) {
             unimplemented!()
         }
-        fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
-            0.0
-        }
-
         fn get_checkpoint(&self) -> BoundaryCheckpoint {
             BoundaryCheckpoint::default()
         }
@@ -457,7 +488,7 @@ mod tests {
         }
     }
 
-    impl ContactLcpResolvable for MockBoundary {
+    impl RigidContactProtocol for MockBoundary {
         fn prepare_contact_lcp(&mut self, _time_increment: f64) {
             unimplemented!()
         }
@@ -465,9 +496,6 @@ mod tests {
             unimplemented!()
         }
         fn add_contact_forces(&mut self, _variables: &ContactLcpVariables) {
-            unimplemented!()
-        }
-        fn calculate_pred_velocities(&mut self, _time_increment: f64) {
             unimplemented!()
         }
         fn contact_residuals(&self, _output: &mut ContactLcpResiduals) {
@@ -500,13 +528,16 @@ mod tests {
         ) {
             unimplemented!()
         }
-        fn get_intersection_volume_density_at(&self, position: &Point3<f64>) -> f64 {
+    }
+
+    impl ContactInspectable for MockBoundary {
+        fn get_intersection_volume_density_at(&self, _position: &Point3<f64>) -> f64 {
             unimplemented!()
         }
-        fn get_contact_cell_pressure_at(&self, position: &Point3<f64>) -> f64 {
+        fn get_contact_cell_pressure_at(&self, _position: &Point3<f64>) -> f64 {
             unimplemented!()
         }
-        fn get_contact_cell_friction_norm_at(&self, position: &Point3<f64>) -> f64 {
+        fn get_contact_cell_friction_norm_at(&self, _position: &Point3<f64>) -> f64 {
             unimplemented!()
         }
     }

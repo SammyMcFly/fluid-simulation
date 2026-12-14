@@ -100,8 +100,10 @@ impl FluidSolver for LCPSPH {
             params,
             &mut fluid.acceleration,
         );
-        for force in forces_onto_boundary {
-            boundary.add_force(&force);
+        if let Some(motion) = boundary.rigid_body_motion() {
+            for force in forces_onto_boundary {
+                motion.add_force(&force);
+            }
         }
         // solve pressure equation system
         self.solve_lcp::<K>(
@@ -119,7 +121,9 @@ impl FluidSolver for LCPSPH {
             .for_each(|(id_acc, id_extra_acc)| {
                 *id_acc += *id_extra_acc;
             });
-        boundary.commit_extra_force_and_torque_and_reset();
+        if let Some(motion) = boundary.rigid_body_motion() {
+            motion.commit_extra_force_and_torque_and_reset();
+        }
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
@@ -157,10 +161,14 @@ impl LCPSPH {
         fluid.pressure.feature_iter_mut().for_each(|id_pressure| {
             *id_pressure = 0.;
         });
-        boundary.reset_extra_forces();
+        if let Some(motion) = boundary.rigid_body_motion() {
+            motion.reset_extra_forces();
+        }
         fluid_it.reset_force::<K>(fluid);
         fluid_it.init_velocity::<K>(fluid, params);
-        boundary.calculate_pred_velocities(params.time_increment);
+        if let Some(motion) = boundary.rigid_body_motion() {
+            motion.calculate_pred_velocities(params.time_increment);
+        }
         fluid_it.init_residual::<K>(fluid, boundary, params);
 
         assert!(
@@ -172,9 +180,13 @@ impl LCPSPH {
         let grad_norm_sq = fluid_it.block_pressure.start(&mut fluid.pressure, &p1);
         self.joint.start([grad_norm_sq]);
 
-        boundary.reset_extra_forces();
+        if let Some(motion) = boundary.rigid_body_motion() {
+            motion.reset_extra_forces();
+        }
         fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
-        boundary.calculate_pred_velocities(params.time_increment);
+        if let Some(motion) = boundary.rigid_body_motion() {
+            motion.calculate_pred_velocities(params.time_increment);
+        }
         fluid_it.update_volume_error::<K>(fluid, boundary, params);
 
         // ── LcpSolver loop ──
@@ -206,9 +218,13 @@ impl LCPSPH {
                 |_, candidate| FluidProblem::accept_pressure(candidate),
             );
 
-            boundary.reset_extra_forces();
+            if let Some(motion) = boundary.rigid_body_motion() {
+                motion.reset_extra_forces();
+            }
             fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
-            boundary.calculate_pred_velocities(params.time_increment);
+            if let Some(motion) = boundary.rigid_body_motion() {
+                motion.calculate_pred_velocities(params.time_increment);
+            }
             fluid_it.update_volume_error::<K>(fluid, boundary, params);
 
             // #[cfg(feature = "logging")]

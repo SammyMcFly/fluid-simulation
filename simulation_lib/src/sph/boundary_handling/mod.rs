@@ -8,7 +8,9 @@ use bincode::{Decode, Encode};
 use nalgebra::{Matrix3, Point3, Vector3};
 #[cfg(feature = "parallel")]
 use rayon::iter::IndexedParallelIterator;
-pub use capabilities::SignedDistanceQueryable;
+pub use capabilities::{
+    BoundaryFeature, ContactInspectable, RigidContactProtocol, SignedDistanceQueryable,
+};
 pub use rigid_body_motion::{
     RigidBodyMotion, RigidBodyMotionCheckpoint, SerRigidBodyMotionCheckpoint,
 };
@@ -54,9 +56,9 @@ pub enum BoundaryHandlingVariant {
     VolumeMapBoundary,
 }
 
-pub trait BoundaryHandling:
-    DynamicBoundaryHandling + ContactLcpResolvable + Send + Sync + Clone
-{
+pub trait BoundaryHandling: Send + Sync + Clone {
+    const NAME: &'static str;
+
     fn new() -> Self;
 
     fn is_empty(&self) -> bool;
@@ -71,15 +73,11 @@ pub trait BoundaryHandling:
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError>;
 
-    fn add_dynamic_boundary(
-        &mut self,
-        mesh: &mut MeshContainer,
-        boundary: &DynamicBoundaryDef,
-        rest_density_grid_spacing: f64,
-        kernel_support_radius: f64,
-        discretizaton_cell_size: f64,
-        progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
-    ) -> Result<(), BoundaryConstructionError>;
+    // NOTE: `add_dynamic_boundary` lives on the `RigidBodyMotionHandling`
+    // capability trait (probed via `rigid_body_motion`): constructing dynamic
+    // boundaries only makes sense for a handling with moving bodies. The
+    // construction path in `SystemConstructor::new` therefore doubles as
+    // the setup-time enforcement point.
 
     fn initialize<K: KernelFn>(
         &mut self,
@@ -113,9 +111,87 @@ pub trait BoundaryHandling:
     fn feature_iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_;
 
     fn get_visualization(&self, selector: &BoundaryVisualization) -> BoundaryVisualization;
+
+    /// Name of this concrete handling, reachable through `dyn BoundaryHandling`
+    /// for logging. Mirrors [`Self::NAME`].
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    /// Depth of the fluid body (e.g. hydrostatic depth) — a scene-level
+    /// property, independent of boundary dynamics. Default: unknown (`0.`).
+    fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
+        0.
+    }
+
+    // ─── Optional capabilities ──────────────────────────────────────────
+    //
+    // Only the structural core above is a requirement of being a boundary
+    // handling. Everything optional is probed; every probe must agree with
+    // `supports` (coherence is unit-tested). Default: a bare handling
+    // supports nothing optional.
+
+    /// Whether this handling provides the given optional feature. The
+    /// default derives the SDF answer from the per-object probes; everything
+    /// else defaults to `false`.
+    fn supports(&self, feature: BoundaryFeature) -> bool {
+        match feature {
+            BoundaryFeature::SignedDistanceQuery => self.iter().any(|b| b.sdf_query().is_some()),
+            _ => false,
+        }
+    }
+
+    /// Moving bodies: construction of dynamic boundaries, two-way force
+    /// coupling, predicted velocities, integrated stepping, checkpoints.
+    /// Absent ⇒ the scene must not define dynamic boundaries (enforced at
+    /// construction); consumers early-return.
+    fn rigid_body_motion(&mut self) -> Option<&mut dyn RigidBodyMotionHandling> {
+        None
+    }
+
+    /// Read-only twin of [`Self::rigid_body_motion`], for the `&self`
+    /// access paths the mutating probe cannot serve (e.g.
+    /// `SPHSystem::get_boundary_checkpoint`). Must return `Some` exactly
+    /// when the mutating probe does.
+    fn rigid_body_motion_ref(&self) -> Option<&dyn RigidBodyMotionHandling> {
+        None
+    }
+
+    /// Rigid-rigid contact protocol (presupposes moving bodies). Absent ⇒
+    /// a contact-solving scheme is rejected at setup; the solver also
+    /// no-ops defensively with a warning.
+    fn rigid_contact(&mut self) -> Option<&mut dyn RigidContactProtocol> {
+        None
+    }
+
+    /// Read-only contact diagnostics for the sensor plane (presupposes the
+    /// contact protocol). Absent ⇒ the contact quantities are not offered.
+    fn contact_inspection(&self) -> Option<&dyn ContactInspectable> {
+        None
+    }
 }
 
-pub trait DynamicBoundaryHandling {
+/// Moving-boundary capability: construction of dynamic boundaries, two-way
+/// fluid–boundary force coupling, predicted-velocity bookkeeping, rigid-body
+/// integration, and boundary checkpoints.
+///
+/// A handling without this capability has no moving bodies at all: dynamic
+/// scene entries are rejected at construction (see
+/// `SystemConstructor::new`), force-coupling consumers early-return, and
+/// there is no dynamic state to checkpoint.
+pub trait RigidBodyMotionHandling: Send + Sync {
+    /// Construct a dynamic boundary. Moved here from the composite trait:
+    /// only a handling with moving bodies can construct them.
+    fn add_dynamic_boundary(
+        &mut self,
+        mesh: &mut MeshContainer,
+        boundary: &DynamicBoundaryDef,
+        rest_density_grid_spacing: f64,
+        kernel_support_radius: f64,
+        discretizaton_cell_size: f64,
+        progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+    ) -> Result<(), BoundaryConstructionError>;
+
     fn add_force(&mut self, force: &ForceOntoBoundary);
 
     fn reset_extra_forces(&mut self);
@@ -124,9 +200,12 @@ pub trait DynamicBoundaryHandling {
 
     fn commit_extra_force_and_torque_and_reset(&mut self);
 
-    fn step_forward_in_time(&mut self, time_increment: f64);
+    /// Predicted velocities of all moving bodies for the supplied time
+    /// increment. Moved here from the rigid contact protocol: it is
+    /// body-motion bookkeeping that the contact loop shares.
+    fn calculate_pred_velocities(&mut self, time_increment: f64);
 
-    fn get_fluid_depth(&self, fluid_volume: f64) -> f64;
+    fn step_forward_in_time(&mut self, time_increment: f64);
 
     /// Captures the dynamic state of all boundaries for later restoration via
     /// [`Self::restore_from_checkpoint`].
@@ -222,55 +301,6 @@ pub struct ContactLcpResiduals {
 pub struct ContactLcpMerit {
     pub pressure: f64,
     pub friction: f64,
-}
-
-pub trait ContactLcpResolvable: Send + Sync {
-    /// Build contact cells and precompute their geometry and diagonals.
-    /// Called once per time step, before the iterative solve.
-    fn prepare_contact_lcp(&mut self, time_increment: f64);
-
-    fn contact_count(&self) -> usize;
-
-    /// Add the contact forces for the supplied iterate to the bodies'
-    /// extra-force accumulators. Does NOT reset them.
-    fn add_contact_forces(&mut self, variables: &ContactLcpVariables);
-
-    fn calculate_pred_velocities(&mut self, time_increment: f64);
-
-    /// Evaluate contact residuals using the bodies' current trial velocities.
-    fn contact_residuals(&self, output: &mut ContactLcpResiduals);
-
-    /// Calculate candidates from the supplied iterate and residuals.
-    fn contact_jacobi_step(
-        &self,
-        variables: &ContactLcpVariables,
-        residuals: &ContactLcpResiduals,
-        friction_coefficient: f64,
-        relaxation_factor: f64,
-    ) -> ContactLcpVariables;
-
-    /// Validate/project an extrapolated friction candidate using the
-    /// pressure iterate from which the Jacobi candidate was computed.
-    fn accept_contact_friction(
-        &self,
-        cell: usize,
-        pressure: f64,
-        candidate: Vector3<f64>,
-        friction_coefficient: f64,
-    ) -> Option<Vector3<f64>>;
-
-    /// Return separate convergence measurements.
-    fn contact_merit(
-        &mut self,
-        variables: &ContactLcpVariables,
-        residuals: &ContactLcpResiduals,
-        merits: &mut ContactLcpMerit,
-        friction_coefficient: f64,
-    );
-
-    fn get_intersection_volume_density_at(&self, position: &Point3<f64>) -> f64;
-    fn get_contact_cell_pressure_at(&self, position: &Point3<f64>) -> f64;
-    fn get_contact_cell_friction_norm_at(&self, position: &Point3<f64>) -> f64;
 }
 
 /// Snapshot of the dynamic state of all boundaries in a [`BoundaryHandling`]

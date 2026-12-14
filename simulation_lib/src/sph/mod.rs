@@ -127,8 +127,9 @@ impl<
 
         self.integrator
             .integrate(&mut self.fluid, self.parameters.time_increment);
-        self.boundary
-            .step_forward_in_time(self.parameters.time_increment);
+        if let Some(motion) = self.boundary.rigid_body_motion() {
+            motion.step_forward_in_time(self.parameters.time_increment);
+        }
 
         self.time_steps_propagated += 1;
         // Advance elapsed physical time by the step just taken.
@@ -392,7 +393,12 @@ impl<
     }
 
     fn get_boundary_checkpoint(&self) -> BoundaryCheckpoint {
-        self.boundary.get_checkpoint()
+        // Read through the `&self` twin probe: a handling without moving
+        // bodies has no dynamic state to checkpoint.
+        self.boundary
+            .rigid_body_motion_ref()
+            .map(|motion| motion.get_checkpoint())
+            .unwrap_or_default()
     }
 
     fn continue_from_checkpoint(&mut self, checkpoint: Arc<SystemCheckpoint>) {
@@ -409,8 +415,26 @@ impl<
             A::velocity_slots(),
             A::acceleration_slots(),
         );
-        self.boundary
-            .restore_from_checkpoint(checkpoint.get_boundary());
+        let boundary_state = checkpoint.get_boundary();
+        match self.boundary.rigid_body_motion() {
+            Some(motion) => motion.restore_from_checkpoint(boundary_state),
+            None => {
+                // A handling without moving bodies has no dynamic state to
+                // restore. Skipping silently is correct for an empty
+                // checkpoint; a checkpoint that *does* carry dynamic state
+                // indicates a scene/setup change and is warned about
+                // rather than silently dropped.
+                let has_dynamic_state =
+                    !boundary_state.dynamic_states.iter().all(Option::is_none);
+                if has_dynamic_state {
+                    #[cfg(feature = "logging")]
+                    tracing::warn!(
+                        "Boundary checkpoint with dynamic boundary state ignored: \
+                         the boundary handling has no moving-body capability."
+                    );
+                }
+            }
+        }
         self.update();
     }
 }

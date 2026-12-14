@@ -137,8 +137,10 @@ impl FluidIterate {
             true,
             &mut fluid.solver_acceleration_slots[0],
         );
-        for force in forces_onto_boundary {
-            boundary.add_extra_force(&force);
+        if let Some(motion) = boundary.rigid_body_motion() {
+            for force in forces_onto_boundary {
+                motion.add_extra_force(&force);
+            }
         }
         // compute predicted velocities
         compute_trial_velocities(

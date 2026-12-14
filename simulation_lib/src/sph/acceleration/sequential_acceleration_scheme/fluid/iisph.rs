@@ -100,8 +100,10 @@ impl FluidSolver for IISPH {
             params,
             &mut fluid.acceleration,
         );
-        for force in forces_onto_boundary {
-            boundary.add_force(&force);
+        if let Some(motion) = boundary.rigid_body_motion() {
+            for force in forces_onto_boundary {
+                motion.add_force(&force);
+            }
         }
 
         self.resize_scratch(fluid.len());
@@ -136,8 +138,10 @@ impl FluidSolver for IISPH {
             false,
             &mut fluid.acceleration,
         );
-        for force in forces_onto_boundary {
-            boundary.add_force(&force);
+        if let Some(motion) = boundary.rigid_body_motion() {
+            for force in forces_onto_boundary {
+                motion.add_force(&force);
+            }
         }
     }
 
@@ -549,8 +553,8 @@ mod tests {
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
     use crate::sph::acceleration::helpers::gravity::GravityMode;
     use crate::sph::boundary_handling::{
-        BoundaryConstructionError, ContactLcpMerit, ContactLcpResiduals, ContactLcpResolvable,
-        ContactLcpVariables, DynamicBoundaryHandling, VolumeMapBoundary,
+        BoundaryConstructionError, ContactLcpMerit, ContactLcpResiduals, ContactLcpVariables,
+        VolumeMapBoundary,
     };
     use crate::sph::kernel::CubicBSpline3D;
     use crate::utilities::vector;
@@ -849,7 +853,10 @@ mod tests {
 
     #[test]
     fn set_diagonal_element_matches_manual_formula_with_a_boundary_neighbor() {
-        use crate::sph::boundary_handling::{Boundary, BoundaryHandling, RequestMode};
+        use crate::sph::boundary_handling::{
+            Boundary, BoundaryFeature, BoundaryHandling, ContactInspectable, RequestMode,
+            RigidBodyMotionHandling, RigidContactProtocol,
+        };
 
         let h = 1.0;
         let dt = 0.05;
@@ -929,27 +936,47 @@ mod tests {
         #[derive(Clone, Default)]
         struct SingleBoundary(Vec<Entry>);
         impl BoundaryHandling for SingleBoundary {
+            const NAME: &'static str = "SingleBoundary";
+
             fn new() -> Self {
                 Self::default()
             }
             fn is_empty(&self) -> bool {
                 self.0.is_empty()
             }
+            // ─── Optional capabilities ────────────────────────────────────
+            // The mock advertises every non-SDF capability so that tests
+            // exercise the same code paths as the real handlings; SDF
+            // support derives from the per-object probes (absent here).
+            fn supports(&self, feature: BoundaryFeature) -> bool {
+                matches!(
+                    feature,
+                    BoundaryFeature::RigidBodyMotion
+                        | BoundaryFeature::RigidContact
+                        | BoundaryFeature::ContactDiagnostics
+                )
+            }
+
+            fn rigid_body_motion(&mut self) -> Option<&mut dyn RigidBodyMotionHandling> {
+                Some(self)
+            }
+
+            fn rigid_body_motion_ref(&self) -> Option<&dyn RigidBodyMotionHandling> {
+                Some(self)
+            }
+
+            fn rigid_contact(&mut self) -> Option<&mut dyn RigidContactProtocol> {
+                Some(self)
+            }
+
+            fn contact_inspection(&self) -> Option<&dyn ContactInspectable> {
+                Some(self)
+            }
+
             fn add_static_boundary(
                 &mut self,
                 _m: &mut crate::utilities::triangle_mesh::MeshContainer,
                 _b: &crate::sph::setup::input::StaticBoundaryDef,
-                _r: f64,
-                _k: f64,
-                _s: f64,
-                _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
-            ) -> Result<(), BoundaryConstructionError> {
-                unimplemented!("not exercised by iisph tests")
-            }
-            fn add_dynamic_boundary(
-                &mut self,
-                _m: &mut crate::utilities::triangle_mesh::MeshContainer,
-                _b: &crate::sph::setup::input::DynamicBoundaryDef,
                 _r: f64,
                 _k: f64,
                 _s: f64,
@@ -999,7 +1026,22 @@ mod tests {
                 unimplemented!()
             }
         }
-        impl DynamicBoundaryHandling for SingleBoundary {
+        impl RigidBodyMotionHandling for SingleBoundary {
+            fn add_dynamic_boundary(
+                &mut self,
+                _m: &mut crate::utilities::triangle_mesh::MeshContainer,
+                _b: &crate::sph::setup::input::DynamicBoundaryDef,
+                _r: f64,
+                _k: f64,
+                _s: f64,
+                _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+            ) -> Result<(), BoundaryConstructionError> {
+                unimplemented!("not exercised by iisph tests")
+            }
+            fn calculate_pred_velocities(&mut self, _time_increment: f64) {
+                unimplemented!()
+            }
+
             fn add_force(&mut self, _force: &crate::sph::boundary_handling::ForceOntoBoundary) {}
             fn reset_extra_forces(&mut self) {
                 unimplemented!()
@@ -1014,10 +1056,6 @@ mod tests {
                 unimplemented!()
             }
             fn step_forward_in_time(&mut self, _dt: f64) {}
-            fn get_fluid_depth(&self, _v: f64) -> f64 {
-                0.0
-            }
-
             fn get_checkpoint(&self) -> crate::sph::boundary_handling::BoundaryCheckpoint {
                 Default::default()
             }
@@ -1028,7 +1066,7 @@ mod tests {
             }
         }
 
-        impl ContactLcpResolvable for SingleBoundary {
+        impl RigidContactProtocol for SingleBoundary {
             fn prepare_contact_lcp(&mut self, _time_increment: f64) {
                 unimplemented!()
             }
@@ -1036,9 +1074,6 @@ mod tests {
                 unimplemented!()
             }
             fn add_contact_forces(&mut self, _variables: &ContactLcpVariables) {
-                unimplemented!()
-            }
-            fn calculate_pred_velocities(&mut self, _time_increment: f64) {
                 unimplemented!()
             }
             fn contact_residuals(&self, _output: &mut ContactLcpResiduals) {
@@ -1071,13 +1106,16 @@ mod tests {
             ) {
                 unimplemented!()
             }
-            fn get_intersection_volume_density_at(&self, position: &Point3<f64>) -> f64 {
+        }
+
+        impl ContactInspectable for SingleBoundary {
+            fn get_intersection_volume_density_at(&self, _position: &Point3<f64>) -> f64 {
                 unimplemented!()
             }
-            fn get_contact_cell_pressure_at(&self, position: &Point3<f64>) -> f64 {
+            fn get_contact_cell_pressure_at(&self, _position: &Point3<f64>) -> f64 {
                 unimplemented!()
             }
-            fn get_contact_cell_friction_norm_at(&self, position: &Point3<f64>) -> f64 {
+            fn get_contact_cell_friction_norm_at(&self, _position: &Point3<f64>) -> f64 {
                 unimplemented!()
             }
         }

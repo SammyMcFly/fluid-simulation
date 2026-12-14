@@ -108,8 +108,10 @@ impl AccelerationScheme for MonolithicLCPSPH {
             params,
             &mut fluid.acceleration,
         );
-        for force in forces_onto_boundary {
-            boundary.add_force(&force);
+        if let Some(motion) = boundary.rigid_body_motion() {
+            for force in forces_onto_boundary {
+                motion.add_force(&force);
+            }
         }
         // solve pressure equation system
         self.solve_lcp::<K>(
@@ -128,7 +130,9 @@ impl AccelerationScheme for MonolithicLCPSPH {
             .for_each(|(id_acc, id_extra_acc)| {
                 *id_acc += *id_extra_acc;
             });
-        boundary.commit_extra_force_and_torque_and_reset();
+        if let Some(motion) = boundary.rigid_body_motion() {
+            motion.commit_extra_force_and_torque_and_reset();
+        }
     }
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
@@ -152,8 +156,24 @@ impl MonolithicLCPSPH {
         termination_condition_contact_pressure: TerminationCondition,
         termination_condition_contact_friction: TerminationCondition,
     ) {
-        boundary.prepare_contact_lcp(params.time_increment);
-        let n_b = boundary.contact_count();
+        // Fluid and rigid-contact LCPs are solved as one coupled system;
+        // its boundary side is carried by the rigid contact protocol.
+        // Setup rejects this scheme for handlings without the capability,
+        // so an absent probe means a bypassed setup: warn and skip the
+        // solve instead of leaving it half-solved. The probe is re-taken
+        // below at each contiguous protocol region — the interleaved fluid
+        // helpers borrow `boundary`, so a single probe cannot span them.
+        let Some(contact) = boundary.rigid_contact() else {
+            #[cfg(feature = "logging")]
+            tracing::warn!(
+                handling = boundary.name(),
+                "monolithic LCP-SPH selected, but the boundary handling has no \
+                 rigid contact capability; skipping the coupled solve"
+            );
+            return;
+        };
+        contact.prepare_contact_lcp(params.time_increment);
+        let n_b = contact.contact_count();
         let n_f = fluid.len();
         if n_f == 0 && n_b == 0 {
             return;
@@ -175,14 +195,23 @@ impl MonolithicLCPSPH {
         fluid_it.reset_force::<K>(fluid);
         fluid_it.init_velocity::<K>(fluid, params);
 
-        boundary.reset_extra_forces();
-        // boundary.add_contact_forces(&bound_it.contact_variables); // noop
-        boundary.calculate_pred_velocities(params.time_increment);
+        if let Some(contact) = boundary.rigid_contact() {
+            contact.reset_extra_forces();
+            // add_contact_forces with the initial (zero) iterate is a no-op.
+            contact.calculate_pred_velocities(params.time_increment);
+        }
         fluid_it.init_residual::<K>(fluid, boundary, params);
-        boundary.contact_residuals(&mut bound_it.contact_residuals);
+        if let Some(contact) = boundary.rigid_contact() {
+            contact.contact_residuals(&mut bound_it.contact_residuals);
+        }
 
         let p1 = fluid_pr.jacobi_step(&fluid.pressure, fluid_it, self.relaxation_factor);
-        let contact_vars_start = boundary.contact_jacobi_step(
+        // Re-probe — the borrow cannot span `init_residual` (see the note
+        // at the top of this method).
+        let Some(contact) = boundary.rigid_contact() else {
+            return;
+        };
+        let contact_vars_start = contact.contact_jacobi_step(
             &bound_it.contact_variables,
             &bound_it.contact_residuals,
             self.boundary_friction_coefficient,
@@ -205,22 +234,30 @@ impl MonolithicLCPSPH {
             grad_norm_sq_b_fric,
         ]);
 
-        boundary.reset_extra_forces();
+        if let Some(contact) = boundary.rigid_contact() {
+            contact.reset_extra_forces();
+        }
         fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
-        boundary.add_contact_forces(&bound_it.contact_variables);
-        boundary.calculate_pred_velocities(params.time_increment);
+        if let Some(contact) = boundary.rigid_contact() {
+            contact.add_contact_forces(&bound_it.contact_variables);
+            contact.calculate_pred_velocities(params.time_increment);
+        }
         fluid_it.update_volume_error::<K>(fluid, boundary, params);
-        boundary.contact_residuals(&mut bound_it.contact_residuals);
+        if let Some(contact) = boundary.rigid_contact() {
+            contact.contact_residuals(&mut bound_it.contact_residuals);
+        }
 
         // ── LcpSolver loop ──
         let contact_volume_scale = 1.0 / params.rest_density_grid_spacing.powi(3);
         let mut solver_iteration = 0;
-        boundary.contact_merit(
-            &bound_it.contact_variables,
-            &bound_it.contact_residuals,
-            &mut bound_it.contact_merits,
-            self.boundary_friction_coefficient,
-        );
+        if let Some(contact) = boundary.rigid_contact() {
+            contact.contact_merit(
+                &bound_it.contact_variables,
+                &bound_it.contact_residuals,
+                &mut bound_it.contact_merits,
+                self.boundary_friction_coefficient,
+            );
+        }
         let mut fluid_pressure_converged = converged(
             fluid_it.fb_pressure(fluid_pr, &fluid.pressure),
             &termination_condition_fluid_pressure,
@@ -241,7 +278,10 @@ impl MonolithicLCPSPH {
         {
             let fluid_pressure_jacobi =
                 fluid_pr.jacobi_step(&fluid.pressure, fluid_it, self.relaxation_factor);
-            let contact_vars_jacobi = boundary.contact_jacobi_step(
+            let Some(contact) = boundary.rigid_contact() else {
+                return;
+            };
+            let contact_vars_jacobi = contact.contact_jacobi_step(
                 &bound_it.contact_variables,
                 &bound_it.contact_residuals,
                 self.boundary_friction_coefficient,
@@ -275,7 +315,7 @@ impl MonolithicLCPSPH {
             ]);
 
             // friction first: its cone uses the old p
-            {
+            if let Some(contact) = boundary.rigid_contact() {
                 let p_old = &bound_it.contact_variables.pressure;
                 bound_it.block_friction.step(
                     &mut bound_it.contact_variables.friction,
@@ -284,7 +324,7 @@ impl MonolithicLCPSPH {
                     beta,
                     false,
                     |i, candidate| {
-                        boundary.accept_contact_friction(
+                        contact.accept_contact_friction(
                             i,
                             p_old[i],
                             candidate,
@@ -310,19 +350,27 @@ impl MonolithicLCPSPH {
                 |_, candidate| accept_contact_pressure(candidate),
             );
 
-            boundary.reset_extra_forces();
+            if let Some(contact) = boundary.rigid_contact() {
+                contact.reset_extra_forces();
+            }
             fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
-            boundary.add_contact_forces(&bound_it.contact_variables);
-            boundary.calculate_pred_velocities(params.time_increment);
+            if let Some(contact) = boundary.rigid_contact() {
+                contact.add_contact_forces(&bound_it.contact_variables);
+                contact.calculate_pred_velocities(params.time_increment);
+            }
             fluid_it.update_volume_error::<K>(fluid, boundary, params);
-            boundary.contact_residuals(&mut bound_it.contact_residuals);
+            if let Some(contact) = boundary.rigid_contact() {
+                contact.contact_residuals(&mut bound_it.contact_residuals);
+            }
 
-            boundary.contact_merit(
-                &bound_it.contact_variables,
-                &bound_it.contact_residuals,
-                &mut bound_it.contact_merits,
-                self.boundary_friction_coefficient,
-            );
+            if let Some(contact) = boundary.rigid_contact() {
+                contact.contact_merit(
+                    &bound_it.contact_variables,
+                    &bound_it.contact_residuals,
+                    &mut bound_it.contact_merits,
+                    self.boundary_friction_coefficient,
+                );
+            }
 
             fluid_pressure_converged = converged(
                 fluid_it.fb_pressure(fluid_pr, &fluid.pressure),

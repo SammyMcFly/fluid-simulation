@@ -58,8 +58,10 @@ impl FluidSolver for SESPH {
             params,
             &mut fluid.acceleration,
         );
-        for force in forces_onto_boundary {
-            boundary.add_force(&force);
+        if let Some(motion) = boundary.rigid_body_motion() {
+            for force in forces_onto_boundary {
+                motion.add_force(&force);
+            }
         }
         // calculate pressure
         {
@@ -89,8 +91,10 @@ impl FluidSolver for SESPH {
             false,
             &mut fluid.acceleration,
         );
-        for force in forces_onto_boundary {
-            boundary.add_force(&force);
+        if let Some(motion) = boundary.rigid_body_motion() {
+            for force in forces_onto_boundary {
+                motion.add_force(&force);
+            }
         }
     }
 

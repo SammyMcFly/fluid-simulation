@@ -91,8 +91,24 @@ impl BoundaryContactLcpSolver {
         termination_condition_contact_pressure: TerminationCondition,
         termination_condition_contact_friction: TerminationCondition,
     ) {
-        boundary.prepare_contact_lcp(time_increment);
-        let n = boundary.contact_count();
+        // One probe, held for the whole solve: the rigid contact protocol
+        // presupposes the moving-body capability (supertrait), so the
+        // solver reaches both method families on the same object. Setup
+        // rejects contact-solving schemes on handlings without the
+        // capability; skipping here is defense in depth, leaving the step
+        // contact-free instead of half-solved.
+        let Some(contact) = boundary.rigid_contact() else {
+            #[cfg(feature = "logging")]
+            tracing::warn!(
+                handling = boundary.name(),
+                "boundary contact solver selected, but the boundary handling has no \
+                 rigid contact capability; skipping contact solve"
+            );
+            return;
+        };
+
+        contact.prepare_contact_lcp(time_increment);
+        let n = contact.contact_count();
         if n == 0 {
             return;
         }
@@ -102,12 +118,12 @@ impl BoundaryContactLcpSolver {
         bound_it.reset(n);
 
         // ── Start: erster Jacobi-Schritt mit p = 0 ──
-        boundary.reset_extra_forces();
-        boundary.add_contact_forces(&bound_it.contact_variables);
-        boundary.calculate_pred_velocities(time_increment);
-        boundary.contact_residuals(&mut bound_it.contact_residuals);
+        contact.reset_extra_forces();
+        contact.add_contact_forces(&bound_it.contact_variables);
+        contact.calculate_pred_velocities(time_increment);
+        contact.contact_residuals(&mut bound_it.contact_residuals);
 
-        let contact_vars_start = boundary.contact_jacobi_step(
+        let contact_vars_start = contact.contact_jacobi_step(
             &bound_it.contact_variables,
             &bound_it.contact_residuals,
             self.boundary_friction_coefficient,
@@ -125,15 +141,15 @@ impl BoundaryContactLcpSolver {
         self.joint
             .start([grad_norm_sq_pressure, grad_norm_sq_friction]);
 
-        boundary.reset_extra_forces();
-        boundary.add_contact_forces(&bound_it.contact_variables);
-        boundary.calculate_pred_velocities(time_increment);
-        boundary.contact_residuals(&mut bound_it.contact_residuals);
+        contact.reset_extra_forces();
+        contact.add_contact_forces(&bound_it.contact_variables);
+        contact.calculate_pred_velocities(time_increment);
+        contact.contact_residuals(&mut bound_it.contact_residuals);
 
         // ── LcpSolver loop ──
         let contact_volume_scale = 1.0 / rest_density_grid_spacing.powi(3);
         let mut solver_iteration = 0;
-        boundary.contact_merit(
+        contact.contact_merit(
             &bound_it.contact_variables,
             &bound_it.contact_residuals,
             &mut bound_it.contact_merits,
@@ -151,7 +167,7 @@ impl BoundaryContactLcpSolver {
                 solver_iteration,
             ))
         {
-            let contact_vars_jacobi = boundary.contact_jacobi_step(
+            let contact_vars_jacobi = contact.contact_jacobi_step(
                 &bound_it.contact_variables,
                 &bound_it.contact_residuals,
                 self.boundary_friction_coefficient,
@@ -179,7 +195,7 @@ impl BoundaryContactLcpSolver {
                     beta,
                     false,
                     |i, candidate| {
-                        boundary.accept_contact_friction(
+                        contact.accept_contact_friction(
                             i,
                             p_old[i],
                             candidate,
@@ -197,12 +213,12 @@ impl BoundaryContactLcpSolver {
                 |_, candidate| accept_contact_pressure(candidate),
             );
 
-            boundary.reset_extra_forces();
-            boundary.add_contact_forces(&bound_it.contact_variables);
-            boundary.calculate_pred_velocities(time_increment);
-            boundary.contact_residuals(&mut bound_it.contact_residuals);
+            contact.reset_extra_forces();
+            contact.add_contact_forces(&bound_it.contact_variables);
+            contact.calculate_pred_velocities(time_increment);
+            contact.contact_residuals(&mut bound_it.contact_residuals);
 
-            boundary.contact_merit(
+            contact.contact_merit(
                 &bound_it.contact_variables,
                 &bound_it.contact_residuals,
                 &mut bound_it.contact_merits,
@@ -257,6 +273,6 @@ impl BoundaryContactLcpSolver {
         //     }
         // }
         // tracing::info!("final solver_iteration: {}", solver_iteration);
-        boundary.commit_extra_force_and_torque_and_reset();
+        contact.commit_extra_force_and_torque_and_reset();
     }
 }

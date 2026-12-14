@@ -22,10 +22,10 @@ use crate::sph::boundary_handling::volume_map_boundary::rigid_contact::{
     predicted_volume_error,
 };
 use crate::sph::boundary_handling::{
-    Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryHandling, ContactLcpMerit,
-    ContactLcpResiduals, ContactLcpResolvable, ContactLcpVariables, DynamicBoundaryHandling,
+    Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryFeature, BoundaryHandling,
+    ContactInspectable, ContactLcpMerit, ContactLcpResiduals, ContactLcpVariables,
     ForceOntoBoundary, RequestMode, RigidBodyMotion, RigidBodyMotionCheckpoint,
-    SignedDistanceQueryable,
+    RigidBodyMotionHandling, RigidContactProtocol, SignedDistanceQueryable,
 };
 use crate::sph::kernel::{CubicBSpline3D, KernelFn};
 use crate::sph::setup::input::{DynamicBoundaryDef, StaticBoundaryDef};
@@ -133,6 +133,8 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
 }
 
 impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
+    const NAME: &'static str = "VolumeMapBoundary";
+
     fn new() -> Self {
         Self::default()
     }
@@ -189,98 +191,6 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
             volume_map: fields.volume_map,
             render_mesh: mesh.render_mesh(boundary.render_vertex_normals).clone(),
             render_mesh_id: boundary.boundary_id,
-            boundary_neighbor_list: NeighborList::default(),
-            boundary_neighbor_list_viscosity: NeighborList::default(),
-            bounding_box,
-        };
-        self.rest_density_grid_spacing = rest_density_grid_spacing;
-        self.kernel_support_radius = kernel_support_radius;
-        self.boundaries.push(boundary);
-        Ok(())
-    }
-
-    fn add_dynamic_boundary(
-        &mut self,
-        mesh: &mut MeshContainer,
-        boundary: &DynamicBoundaryDef,
-        rest_density_grid_spacing: f64,
-        kernel_support_radius: f64,
-        discretizaton_cell_size: f64,
-        progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
-    ) -> Result<(), BoundaryConstructionError> {
-        mesh.transform(&[0., 0., 0.], &[0., 0., 0.], &boundary.scale);
-        let trimesh = mesh
-            .try_trimesh()
-            .map_err(|e| BoundaryConstructionError::MeshBuild {
-                boundary_id: boundary.boundary_id,
-                message: e.to_string(),
-            })?;
-        // calc local center of mass, total mass and inertia tensor
-        let mass_props: MassProperties = trimesh.mass_properties(boundary.density);
-        // translate the mesh such that its local center of mass lies in the origin
-        mesh.transform(
-            &[
-                -mass_props.local_com[0],
-                -mass_props.local_com[1],
-                -mass_props.local_com[2],
-            ],
-            &[0., 0., 0.],
-            &[1., 1., 1.],
-        );
-        let trimesh = mesh
-            .try_trimesh()
-            .map_err(|e| BoundaryConstructionError::MeshBuild {
-                boundary_id: boundary.boundary_id,
-                message: e.to_string(),
-            })?;
-        let (open_edges, bad_edges) = count_topology_defects(trimesh);
-        if open_edges + bad_edges > 0 {
-            return Err(BoundaryConstructionError::InvalidMesh {
-                boundary_id: boundary.boundary_id,
-                open_edges,
-                bad_edges,
-            });
-        }
-        // calc position of the center of mass in the global coordinate system
-        let orientation = euler_deg_to_quaternion(boundary.rotation_euler_deg);
-        let local_com_vec = Vector3::new(
-            mass_props.local_com[0],
-            mass_props.local_com[1],
-            mass_props.local_com[2],
-        );
-        let global_center_of_mass = Point3::from(Vector3::from(boundary.translation))
-            + orientation.transform_vector(&local_com_vec);
-        // discretize the mesh
-        let dx = rest_density_grid_spacing * discretizaton_cell_size; // TODO
-        let fields = DiscretizedBoundaryFields::new(
-            trimesh,
-            dx,
-            kernel_support_radius,
-            Self::GAUSS_LEGENDRE_QUADRATURE_DEGREE,
-            progress_cb,
-        )
-        .map_err(|_| BoundaryConstructionError::Interrupted)?;
-
-        let bounding_box = LocalAABB::build(trimesh);
-
-        let boundary = BoundaryType::DynamicBoundary {
-            signed_distance_field: fields.signed_distance_field,
-            volume_map: fields.volume_map,
-            render_mesh: mesh.render_mesh(boundary.render_vertex_normals).clone(),
-            render_mesh_id: boundary.boundary_id,
-            state: Box::new(RigidBodyMotion::new(
-                mass_props.mass(),
-                nalgebra::Matrix3::from(mass_props.reconstruct_inertia_matrix().to_cols_array_2d()),
-                nalgebra::Matrix3::from(
-                    mass_props
-                        .reconstruct_inverse_inertia_matrix()
-                        .to_cols_array_2d(),
-                ),
-                global_center_of_mass,
-                orientation,
-                Vector3::from(boundary.velocity),
-                Vector3::from(boundary.angular_velocity),
-            )),
             boundary_neighbor_list: NeighborList::default(),
             boundary_neighbor_list_viscosity: NeighborList::default(),
             bounding_box,
@@ -594,9 +504,138 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
             }
         }
     }
+
+    // ─── Optional capabilities ────────────────────────────────────────
+    // Volume maps carry moving bodies AND the frozen-quadrature-cell
+    // rigid-rigid contact model, whose live problem also offers the
+    // read-only contact diagnostics; every boundary object exposes an
+    // SDF.
+    fn supports(&self, _feature: BoundaryFeature) -> bool {
+        true
+    }
+
+    fn rigid_body_motion(&mut self) -> Option<&mut dyn RigidBodyMotionHandling> {
+        Some(self)
+    }
+
+    fn rigid_body_motion_ref(&self) -> Option<&dyn RigidBodyMotionHandling> {
+        Some(self)
+    }
+
+    fn rigid_contact(&mut self) -> Option<&mut dyn RigidContactProtocol> {
+        Some(self)
+    }
+
+    fn contact_inspection(&self) -> Option<&dyn ContactInspectable> {
+        Some(self)
+    }
 }
 
-impl<B: BroadPhaseCD> DynamicBoundaryHandling for VolumeMapBoundary<B> {
+impl<B: BroadPhaseCD> RigidBodyMotionHandling for VolumeMapBoundary<B> {
+    /// Construct a dynamic (rigid-body) volume-map boundary. Moved here
+    /// from the composite trait: only a handling with moving bodies can
+    /// construct them.
+    fn add_dynamic_boundary(
+        &mut self,
+        mesh: &mut MeshContainer,
+        boundary: &DynamicBoundaryDef,
+        rest_density_grid_spacing: f64,
+        kernel_support_radius: f64,
+        discretizaton_cell_size: f64,
+        progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+    ) -> Result<(), BoundaryConstructionError> {
+        mesh.transform(&[0., 0., 0.], &[0., 0., 0.], &boundary.scale);
+        let trimesh = mesh
+            .try_trimesh()
+            .map_err(|e| BoundaryConstructionError::MeshBuild {
+                boundary_id: boundary.boundary_id,
+                message: e.to_string(),
+            })?;
+        // calc local center of mass, total mass and inertia tensor
+        let mass_props: MassProperties = trimesh.mass_properties(boundary.density);
+        // translate the mesh such that its local center of mass lies in the origin
+        mesh.transform(
+            &[
+                -mass_props.local_com[0],
+                -mass_props.local_com[1],
+                -mass_props.local_com[2],
+            ],
+            &[0., 0., 0.],
+            &[1., 1., 1.],
+        );
+        let trimesh = mesh
+            .try_trimesh()
+            .map_err(|e| BoundaryConstructionError::MeshBuild {
+                boundary_id: boundary.boundary_id,
+                message: e.to_string(),
+            })?;
+        let (open_edges, bad_edges) = count_topology_defects(trimesh);
+        if open_edges + bad_edges > 0 {
+            return Err(BoundaryConstructionError::InvalidMesh {
+                boundary_id: boundary.boundary_id,
+                open_edges,
+                bad_edges,
+            });
+        }
+        // calc position of the center of mass in the global coordinate system
+        let orientation = euler_deg_to_quaternion(boundary.rotation_euler_deg);
+        let local_com_vec = Vector3::new(
+            mass_props.local_com[0],
+            mass_props.local_com[1],
+            mass_props.local_com[2],
+        );
+        let global_center_of_mass = Point3::from(Vector3::from(boundary.translation))
+            + orientation.transform_vector(&local_com_vec);
+        // discretize the mesh
+        let dx = rest_density_grid_spacing * discretizaton_cell_size; // TODO
+        let fields = DiscretizedBoundaryFields::new(
+            trimesh,
+            dx,
+            kernel_support_radius,
+            Self::GAUSS_LEGENDRE_QUADRATURE_DEGREE,
+            progress_cb,
+        )
+        .map_err(|_| BoundaryConstructionError::Interrupted)?;
+
+        let bounding_box = LocalAABB::build(trimesh);
+
+        let boundary = BoundaryType::DynamicBoundary {
+            signed_distance_field: fields.signed_distance_field,
+            volume_map: fields.volume_map,
+            render_mesh: mesh.render_mesh(boundary.render_vertex_normals).clone(),
+            render_mesh_id: boundary.boundary_id,
+            state: Box::new(RigidBodyMotion::new(
+                mass_props.mass(),
+                nalgebra::Matrix3::from(mass_props.reconstruct_inertia_matrix().to_cols_array_2d()),
+                nalgebra::Matrix3::from(
+                    mass_props
+                        .reconstruct_inverse_inertia_matrix()
+                        .to_cols_array_2d(),
+                ),
+                global_center_of_mass,
+                orientation,
+                Vector3::from(boundary.velocity),
+                Vector3::from(boundary.angular_velocity),
+            )),
+            boundary_neighbor_list: NeighborList::default(),
+            boundary_neighbor_list_viscosity: NeighborList::default(),
+            bounding_box,
+        };
+        self.rest_density_grid_spacing = rest_density_grid_spacing;
+        self.kernel_support_radius = kernel_support_radius;
+        self.boundaries.push(boundary);
+        Ok(())
+    }
+
+    /// Predicted velocities of all moving bodies for the supplied time
+    /// increment. Moved here from the rigid contact protocol: it is
+    /// body-motion bookkeeping that the contact loop shares.
+    fn calculate_pred_velocities(&mut self, time_increment: f64) {
+        self.boundaries.feature_iter_mut().for_each(|id_b| {
+            id_b.calculate_predicted_velocities(time_increment);
+        });
+    }
+
     fn add_force(&mut self, force: &ForceOntoBoundary) {
         if let Some(b) = self.boundaries.get_mut(force.id) {
             b.add_force(force);
@@ -627,10 +666,6 @@ impl<B: BroadPhaseCD> DynamicBoundaryHandling for VolumeMapBoundary<B> {
         });
     }
 
-    fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
-        0.
-    }
-
     fn get_checkpoint(&self) -> BoundaryCheckpoint {
         BoundaryCheckpoint {
             dynamic_states: self
@@ -658,7 +693,7 @@ impl<B: BroadPhaseCD> DynamicBoundaryHandling for VolumeMapBoundary<B> {
     }
 }
 
-impl<B: BroadPhaseCD> ContactLcpResolvable for VolumeMapBoundary<B> {
+impl<B: BroadPhaseCD> RigidContactProtocol for VolumeMapBoundary<B> {
     fn prepare_contact_lcp(&mut self, time_increment: f64) {
         self.generate_contact_cells(time_increment);
     }
@@ -678,12 +713,6 @@ impl<B: BroadPhaseCD> ContactLcpResolvable for VolumeMapBoundary<B> {
             &variables.friction,
             &mut self.boundaries,
         );
-    }
-
-    fn calculate_pred_velocities(&mut self, time_increment: f64) {
-        self.boundaries.feature_iter_mut().for_each(|id_b| {
-            id_b.calculate_predicted_velocities(time_increment);
-        });
     }
 
     fn contact_residuals(&self, output: &mut ContactLcpResiduals) {
@@ -754,6 +783,9 @@ impl<B: BroadPhaseCD> ContactLcpResolvable for VolumeMapBoundary<B> {
         )
     }
 
+}
+
+impl<B: BroadPhaseCD> ContactInspectable for VolumeMapBoundary<B> {
     /// Pointwise evaluation of the contact integrand of `ContactCell::build`
     /// (`s_a · s_b`, with `s = γ*(2·φ + kernel_support_radius)`), summed over
     /// all overlapping body pairs. Non-zero only inside the smooth transition

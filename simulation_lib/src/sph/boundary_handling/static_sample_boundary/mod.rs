@@ -11,11 +11,10 @@ use crate::neighbor_search::NeighborSearch;
 use crate::render_info::RenderPose;
 use crate::render_info::{BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization};
 use crate::sph::boundary_handling::{
-    Boundary, BoundaryCheckpoint, BoundaryHandling, ContactLcpMerit, ContactLcpResiduals,
-    ContactLcpVariables, DynamicBoundaryHandling, ForceOntoBoundary, RequestMode, RigidBodyMotion,
-    RigidBodyMotionCheckpoint,
+    Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryFeature, BoundaryHandling,
+    ForceOntoBoundary, RequestMode, RigidBodyMotion, RigidBodyMotionCheckpoint,
+    RigidBodyMotionHandling,
 };
-use crate::sph::boundary_handling::{BoundaryConstructionError, ContactLcpResolvable};
 use crate::sph::fluid::Len;
 // use crate::sph::boundary_handling::BoundaryParameters;
 use crate::sph::kernel::KernelFn;
@@ -38,12 +37,31 @@ pub struct StaticSampleBoundary {
 }
 
 impl BoundaryHandling for StaticSampleBoundary {
+    const NAME: &'static str = "StaticSampleBoundary";
     fn new() -> Self {
         Self::default()
     }
 
     fn is_empty(&self) -> bool {
         self.boundaries.is_empty()
+    }
+
+    // ─── Optional capabilities ────────────────────────────────────────
+    // Static sample boundaries move their bodies via sampled surface
+    // particles (two-way coupling, stepping, checkpoints), but have no
+    // rigid-rigid contact model — hence no contact protocol and no
+    // contact diagnostics. The SDF feature is derived from the per-object
+    // probes (absent here).
+    fn supports(&self, feature: BoundaryFeature) -> bool {
+        matches!(feature, BoundaryFeature::RigidBodyMotion)
+    }
+
+    fn rigid_body_motion(&mut self) -> Option<&mut dyn RigidBodyMotionHandling> {
+        Some(self)
+    }
+
+    fn rigid_body_motion_ref(&self) -> Option<&dyn RigidBodyMotionHandling> {
+        Some(self)
     }
 
     fn add_static_boundary(
@@ -87,84 +105,6 @@ impl BoundaryHandling for StaticSampleBoundary {
             contr_grad_pairs: vec![vec![]; len],
             render_mesh: mesh.render_mesh(boundary.render_vertex_normals).clone(),
             render_mesh_id: boundary.boundary_id,
-            boundary_neighbor_list: NeighborList::default(),
-        };
-
-        self.boundaries.push(boundary);
-        Ok(())
-    }
-
-    fn add_dynamic_boundary(
-        &mut self,
-        mesh: &mut MeshContainer,
-        boundary: &DynamicBoundaryDef,
-        rest_density_grid_spacing: f64,
-        _kernel_support_radius: f64,
-        _discretizaton_cell_size: f64,
-        _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
-    ) -> Result<(), BoundaryConstructionError> {
-        // apply scale
-        mesh.transform(&[0., 0., 0.], &[0., 0., 0.], &boundary.scale);
-        let trimesh = mesh
-            .try_trimesh()
-            .map_err(|e| BoundaryConstructionError::MeshBuild {
-                boundary_id: boundary.boundary_id,
-                message: e.to_string(),
-            })?;
-        let (open_edges, bad_edges) = count_topology_defects(trimesh);
-        if open_edges + bad_edges > 0 {
-            return Err(BoundaryConstructionError::InvalidMesh {
-                boundary_id: boundary.boundary_id,
-                open_edges,
-                bad_edges,
-            });
-        }
-        // calc local center of mass, total mass and inertia tensor
-        let mass_props: MassProperties = trimesh.mass_properties(boundary.density);
-        // translate the mesh such that its local center of mass lies in the origin
-        mesh.transform(
-            &[
-                -mass_props.local_com[0],
-                -mass_props.local_com[1],
-                -mass_props.local_com[2],
-            ],
-            &[0., 0., 0.],
-            &[1., 1., 1.],
-        );
-        let trimesh = mesh.trimesh();
-        // calc position of the center of mass in the global coordinate system
-        let orientation = euler_deg_to_quaternion(boundary.rotation_euler_deg);
-        let local_com_vec = Vector3::new(
-            mass_props.local_com[0],
-            mass_props.local_com[1],
-            mass_props.local_com[2],
-        );
-        let global_center_of_mass = Point3::from(Vector3::from(boundary.translation))
-            + orientation.transform_vector(&local_com_vec);
-        // sample the mesh
-        let position_body = sample_triangle_mesh_surface(trimesh, 0.7 * rest_density_grid_spacing);
-        let len = position_body.len();
-        let boundary = BoundaryType::DynamicBoundary {
-            position_body,
-            position: vec![Point3::origin(); len],
-            velocity: vec![Vector3::zeros(); len],
-            volume: vec![0.; len],
-            contr_grad_pairs: vec![vec![]; len],
-            render_mesh: mesh.render_mesh(boundary.render_vertex_normals).clone(),
-            render_mesh_id: boundary.boundary_id,
-            state: Box::new(RigidBodyMotion::new(
-                mass_props.mass(),
-                nalgebra::Matrix3::from(mass_props.reconstruct_inertia_matrix().to_cols_array_2d()),
-                nalgebra::Matrix3::from(
-                    mass_props
-                        .reconstruct_inverse_inertia_matrix()
-                        .to_cols_array_2d(),
-                ),
-                global_center_of_mass,
-                euler_deg_to_quaternion(boundary.rotation_euler_deg),
-                Vector3::from(boundary.velocity),
-                Vector3::from(boundary.angular_velocity),
-            )),
             boundary_neighbor_list: NeighborList::default(),
         };
 
@@ -315,7 +255,98 @@ impl BoundaryHandling for StaticSampleBoundary {
     }
 }
 
-impl DynamicBoundaryHandling for StaticSampleBoundary {
+impl RigidBodyMotionHandling for StaticSampleBoundary {
+    /// Construct a dynamic (rigid-body) sample boundary. Moved here from
+    /// the composite trait: only a handling with moving bodies can
+    /// construct them.
+    fn add_dynamic_boundary(
+        &mut self,
+        mesh: &mut MeshContainer,
+        boundary: &DynamicBoundaryDef,
+        rest_density_grid_spacing: f64,
+        _kernel_support_radius: f64,
+        _discretizaton_cell_size: f64,
+        _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+    ) -> Result<(), BoundaryConstructionError> {
+        // apply scale
+        mesh.transform(&[0., 0., 0.], &[0., 0., 0.], &boundary.scale);
+        let trimesh = mesh
+            .try_trimesh()
+            .map_err(|e| BoundaryConstructionError::MeshBuild {
+                boundary_id: boundary.boundary_id,
+                message: e.to_string(),
+            })?;
+        let (open_edges, bad_edges) = count_topology_defects(trimesh);
+        if open_edges + bad_edges > 0 {
+            return Err(BoundaryConstructionError::InvalidMesh {
+                boundary_id: boundary.boundary_id,
+                open_edges,
+                bad_edges,
+            });
+        }
+        // calc local center of mass, total mass and inertia tensor
+        let mass_props: MassProperties = trimesh.mass_properties(boundary.density);
+        // translate the mesh such that its local center of mass lies in the origin
+        mesh.transform(
+            &[
+                -mass_props.local_com[0],
+                -mass_props.local_com[1],
+                -mass_props.local_com[2],
+            ],
+            &[0., 0., 0.],
+            &[1., 1., 1.],
+        );
+        let trimesh = mesh.trimesh();
+        // calc position of the center of mass in the global coordinate system
+        let orientation = euler_deg_to_quaternion(boundary.rotation_euler_deg);
+        let local_com_vec = Vector3::new(
+            mass_props.local_com[0],
+            mass_props.local_com[1],
+            mass_props.local_com[2],
+        );
+        let global_center_of_mass = Point3::from(Vector3::from(boundary.translation))
+            + orientation.transform_vector(&local_com_vec);
+        // sample the mesh
+        let position_body = sample_triangle_mesh_surface(trimesh, 0.7 * rest_density_grid_spacing);
+        let len = position_body.len();
+        let boundary = BoundaryType::DynamicBoundary {
+            position_body,
+            position: vec![Point3::origin(); len],
+            velocity: vec![Vector3::zeros(); len],
+            volume: vec![0.; len],
+            contr_grad_pairs: vec![vec![]; len],
+            render_mesh: mesh.render_mesh(boundary.render_vertex_normals).clone(),
+            render_mesh_id: boundary.boundary_id,
+            state: Box::new(RigidBodyMotion::new(
+                mass_props.mass(),
+                nalgebra::Matrix3::from(mass_props.reconstruct_inertia_matrix().to_cols_array_2d()),
+                nalgebra::Matrix3::from(
+                    mass_props
+                        .reconstruct_inverse_inertia_matrix()
+                        .to_cols_array_2d(),
+                ),
+                global_center_of_mass,
+                euler_deg_to_quaternion(boundary.rotation_euler_deg),
+                Vector3::from(boundary.velocity),
+                Vector3::from(boundary.angular_velocity),
+            )),
+            boundary_neighbor_list: NeighborList::default(),
+        };
+
+        self.boundaries.push(boundary);
+        Ok(())
+    }
+
+    /// Predicted velocities of all moving bodies for the supplied time
+    /// increment — evaluates each dynamic body's `RigidBodyMotion` state
+    /// (static variants no-op). Moved here from the rigid contact protocol:
+    /// it is body-motion bookkeeping that the contact loop shares.
+    fn calculate_pred_velocities(&mut self, time_increment: f64) {
+        for b in &mut self.boundaries {
+            b.calculate_predicted_velocities(time_increment);
+        }
+    }
+
     fn add_force(&mut self, force: &ForceOntoBoundary) {
         if let Some(b) = self.boundaries.get_mut(force.id) {
             b.add_force(force);
@@ -346,10 +377,6 @@ impl DynamicBoundaryHandling for StaticSampleBoundary {
         }
     }
 
-    fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
-        0.
-    }
-
     fn get_checkpoint(&self) -> BoundaryCheckpoint {
         BoundaryCheckpoint {
             dynamic_states: self
@@ -374,68 +401,6 @@ impl DynamicBoundaryHandling for StaticSampleBoundary {
         for (boundary, saved) in self.boundaries.iter_mut().zip(&state.dynamic_states) {
             boundary.restore_from_checkpoint(saved);
         }
-    }
-}
-
-impl ContactLcpResolvable for StaticSampleBoundary {
-    fn prepare_contact_lcp(&mut self, time_increment: f64) {
-        unimplemented!()
-    }
-
-    fn contact_count(&self) -> usize {
-        unimplemented!()
-    }
-
-    fn add_contact_forces(&mut self, variables: &ContactLcpVariables) {
-        unimplemented!()
-    }
-
-    fn calculate_pred_velocities(&mut self, _time_increment: f64) {
-        unimplemented!()
-    }
-
-    fn contact_residuals(&self, output: &mut ContactLcpResiduals) {
-        unimplemented!()
-    }
-
-    fn contact_jacobi_step(
-        &self,
-        variables: &ContactLcpVariables,
-        residuals: &ContactLcpResiduals,
-        friction_coefficient: f64,
-        relaxation_factor: f64,
-    ) -> ContactLcpVariables {
-        unimplemented!()
-    }
-
-    fn accept_contact_friction(
-        &self,
-        cell: usize,
-        pressure: f64,
-        candidate: Vector3<f64>,
-        friction_coefficient: f64,
-    ) -> Option<Vector3<f64>> {
-        unimplemented!()
-    }
-
-    fn contact_merit(
-        &mut self,
-        variables: &ContactLcpVariables,
-        residuals: &ContactLcpResiduals,
-        merits: &mut ContactLcpMerit,
-        friction_coefficient: f64,
-    ) {
-        unimplemented!()
-    }
-
-    fn get_intersection_volume_density_at(&self, position: &Point3<f64>) -> f64 {
-        unimplemented!()
-    }
-    fn get_contact_cell_pressure_at(&self, position: &Point3<f64>) -> f64 {
-        unimplemented!()
-    }
-    fn get_contact_cell_friction_norm_at(&self, position: &Point3<f64>) -> f64 {
-        unimplemented!()
     }
 }
 

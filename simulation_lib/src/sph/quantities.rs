@@ -5,7 +5,7 @@ use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use crate::iteration::{FeatureIterMut, zip_enumerate_mut};
 use crate::neighbor_search::NeighborList;
 use crate::sph::SystemParameters;
-use crate::sph::boundary_handling::{BoundaryHandling, ContactLcpResolvable, RequestMode};
+use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
 use crate::sph::kernel::KernelFn;
 use crate::utilities::vector;
 
@@ -436,51 +436,66 @@ pub fn get_boundary_volume_contribution<K: KernelFn>(
         });
 }
 
-/// Calculate and set rigid body intersection volume density
-/// for all positions at the current point in time
+/// Calculate and set the rigid-body intersection volume density for all
+/// positions at the current point in time. Without the contact-diagnostics
+/// capability the positions fill `f64::NAN` — invariant defense; the
+/// quantity is not offered by the UI.
 #[allow(clippy::too_many_arguments)]
 pub fn get_rigid_body_intersection_volume_density(
     intersec_vol_density: &mut [f64],
     position_eval: &[Point3<f64>],
-    boundary: &impl ContactLcpResolvable,
+    boundary: &impl BoundaryHandling,
 ) {
     intersec_vol_density
         .feature_iter_mut()
         .enumerate()
         .for_each(|(id, id_vd)| {
-            *id_vd = boundary.get_intersection_volume_density_at(&position_eval[id]);
+            *id_vd = boundary
+                .contact_inspection()
+                .map(|c| c.get_intersection_volume_density_at(&position_eval[id]))
+                .unwrap_or(f64::NAN);
         });
 }
 
-/// Calculate and set rigid body intersection volume density
-/// for all positions at the current point in time
+/// Calculate and set the contact-cell pressure for all positions at the
+/// current point in time. Without the contact-diagnostics capability the
+/// positions fill `f64::NAN` — invariant defense; the quantity is not
+/// offered by the UI.
 #[allow(clippy::too_many_arguments)]
 pub fn get_contact_cell_pressure(
     intersec_vol_density: &mut [f64],
     position_eval: &[Point3<f64>],
-    boundary: &impl ContactLcpResolvable,
+    boundary: &impl BoundaryHandling,
 ) {
     intersec_vol_density
         .feature_iter_mut()
         .enumerate()
         .for_each(|(id, id_vd)| {
-            *id_vd = boundary.get_contact_cell_pressure_at(&position_eval[id]);
+            *id_vd = boundary
+                .contact_inspection()
+                .map(|c| c.get_contact_cell_pressure_at(&position_eval[id]))
+                .unwrap_or(f64::NAN);
         });
 }
 
-/// Calculate and set rigid body intersection volume density
-/// for all positions at the current point in time
+/// Calculate and set the contact-cell friction magnitude for all positions
+/// at the current point in time. Without the contact-diagnostics
+/// capability the positions fill `f64::NAN` — invariant defense; the
+/// quantity is not offered by the UI.
 #[allow(clippy::too_many_arguments)]
 pub fn get_contact_cell_friction_norm(
     intersec_vol_density: &mut [f64],
     position_eval: &[Point3<f64>],
-    boundary: &impl ContactLcpResolvable,
+    boundary: &impl BoundaryHandling,
 ) {
     intersec_vol_density
         .feature_iter_mut()
         .enumerate()
         .for_each(|(id, id_vd)| {
-            *id_vd = boundary.get_contact_cell_friction_norm_at(&position_eval[id]);
+            *id_vd = boundary
+                .contact_inspection()
+                .map(|c| c.get_contact_cell_friction_norm_at(&position_eval[id]))
+                .unwrap_or(f64::NAN);
         });
 }
 

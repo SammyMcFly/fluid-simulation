@@ -74,6 +74,20 @@ pub enum SetupError {
     )]
     IncompatibleDynamicBoundary,
 
+    /// The selected boundary handling does not provide an optional
+    /// capability that the selected configuration requires — e.g. a
+    /// contact-solving acceleration scheme combined with a boundary
+    /// handling that has no rigid-rigid contact model.
+    #[error(
+        "the selected boundary handling {boundary_handling} does not support {feature:?}; \
+         choose a different boundary_handling or a configuration that does not \
+         require this feature"
+    )]
+    BoundaryFeatureUnsupported {
+        feature: BoundaryFeature,
+        boundary_handling: String,
+    },
+
     #[error("Construction was interrupted via the progress callback.")]
     Interrupted(#[from] BoundaryConstructionError),
 }
@@ -226,7 +240,16 @@ impl<
                     })
                     .clone();
 
-                boundary.add_dynamic_boundary(
+                // The probe doubles as the setup-time enforcement of the
+                // RigidBodyMotion capability: a handling without moving
+                // bodies cannot construct dynamic boundaries at all.
+                let Some(motion) = boundary.rigid_body_motion() else {
+                    return Err(SetupError::BoundaryFeatureUnsupported {
+                        feature: BoundaryFeature::RigidBodyMotion,
+                        boundary_handling: B::NAME.into(),
+                    });
+                };
+                motion.add_dynamic_boundary(
                     &mut mesh,
                     b,
                     params.rest_density_grid_spacing,
@@ -256,13 +279,43 @@ impl<
             return Err(SetupError::IncompatibleDynamicBoundary);
         }
 
+        // Reject boundary-handling/scheme combinations that could never
+        // run: every current acceleration scheme executes the rigid-rigid
+        // contact solve, which requires the boundary handling's rigid
+        // contact capability (previously, such pairings panicked in the
+        // first time step).
+        let needs_rigid_contact = match procs.acceleration_scheme {
+            AccelerationSchemeVariant::Sequential { .. } => true,
+            AccelerationSchemeVariant::MonolithicLCPSPH => true,
+        };
+        if needs_rigid_contact && !boundary.supports(BoundaryFeature::RigidContact) {
+            return Err(SetupError::BoundaryFeatureUnsupported {
+                feature: BoundaryFeature::RigidContact,
+                boundary_handling: B::NAME.into(),
+            });
+        }
+
         // If resuming from a saved state, overwrite the boundary's dynamic state
         // (pose/velocity) with the saved one. Done AFTER `initialize()` so that,
         // for `StaticSampleBoundary`, neighbor lists and pseudo volumes are already
         // computed relative to the scene's initial pose before being
         // overwritten.
         if let Some(checkpoint) = &saved_checkpoint {
-            boundary.restore_from_checkpoint(checkpoint.get_boundary());
+            // A handling without moving bodies has no dynamic state to
+            // restore; a checkpoint that does carry dynamic state is
+            // warned about rather than silently dropped.
+            match boundary.rigid_body_motion() {
+                Some(motion) => motion.restore_from_checkpoint(checkpoint.get_boundary()),
+                None => {
+                    let boundary_state = checkpoint.get_boundary();
+                    if !boundary_state.dynamic_states.iter().all(Option::is_none) {
+                        tracing::warn!(
+                            "Boundary checkpoint with dynamic boundary state ignored: \
+                             the boundary handling has no moving-body capability."
+                        );
+                    }
+                }
+            }
         }
 
         let initial_time_steps_propagated = saved_checkpoint
