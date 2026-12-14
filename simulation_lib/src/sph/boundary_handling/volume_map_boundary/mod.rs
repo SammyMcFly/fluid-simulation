@@ -25,6 +25,7 @@ use crate::sph::boundary_handling::{
     Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryHandling, ContactLcpMerit,
     ContactLcpResiduals, ContactLcpResolvable, ContactLcpVariables, DynamicBoundaryHandling,
     ForceOntoBoundary, RequestMode, RigidBodyMotion, RigidBodyMotionCheckpoint,
+    SignedDistanceQueryable,
 };
 use crate::sph::kernel::{CubicBSpline3D, KernelFn};
 use crate::sph::setup::input::{DynamicBoundaryDef, StaticBoundaryDef};
@@ -1210,11 +1211,17 @@ impl Boundary for BoundaryType {
         self.boundary_neighbor_list().contr_grads_of(id)
     }
 
-    fn get_signed_distance_at(&self, position: &Point3<f64>) -> Result<f64, EvaluationError> {
+    fn sdf_query(&self) -> Option<&dyn SignedDistanceQueryable> {
+        Some(self as &dyn SignedDistanceQueryable)
+    }
+}
+
+impl SignedDistanceQueryable for BoundaryType {
+    fn signed_distance_at(&self, position: &Point3<f64>) -> Result<f64, EvaluationError> {
         self.signed_distance(position)
     }
 
-    fn get_signed_distance_gradient_norm_at(
+    fn signed_distance_gradient_norm_at(
         &self,
         position: &Point3<f64>,
     ) -> Result<f64, EvaluationError> {

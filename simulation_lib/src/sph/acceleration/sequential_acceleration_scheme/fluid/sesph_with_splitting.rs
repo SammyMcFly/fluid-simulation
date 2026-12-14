@@ -350,18 +350,6 @@ mod tests {
         fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
             unimplemented!()
         }
-        fn get_signed_distance_at(
-            &self,
-            position: &Point3<f64>,
-        ) -> Result<f64, crate::utilities::discretization::EvaluationError> {
-            unimplemented!()
-        }
-        fn get_signed_distance_gradient_norm_at(
-            &self,
-            position: &Point3<f64>,
-        ) -> Result<f64, crate::utilities::discretization::EvaluationError> {
-            unimplemented!()
-        }
     }
 
     #[derive(Debug, Clone, Copy)]

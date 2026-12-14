@@ -21,7 +21,6 @@ use crate::sph::fluid::Len;
 use crate::sph::kernel::KernelFn;
 use crate::sph::setup::input::DynamicBoundaryDef;
 use crate::sph::setup::input::StaticBoundaryDef;
-use crate::utilities::discretization::EvaluationError;
 use crate::utilities::euler_deg_to_quaternion;
 use crate::utilities::sampling::sample_triangle_mesh_surface;
 use crate::utilities::triangle_mesh::RenderMesh;
@@ -585,16 +584,9 @@ impl Boundary for BoundaryType {
         &self.contribution_gradients()[id]
     }
 
-    fn get_signed_distance_at(&self, _position: &Point3<f64>) -> Result<f64, EvaluationError> {
-        unimplemented!()
-    }
-
-    fn get_signed_distance_gradient_norm_at(
-        &self,
-        _position: &Point3<f64>,
-    ) -> Result<f64, EvaluationError> {
-        unimplemented!()
-    }
+    // No `sdf_query` override: static sample boundaries have no implicit
+    // distance field — the default `None` applies and SDF-based sensor-plane
+    // quantities skip them.
 }
 
 impl BoundaryType {

@@ -1,4 +1,5 @@
 //! Boundary handling module
+mod capabilities;
 mod rigid_body_motion;
 mod static_sample_boundary;
 mod volume_map_boundary;
@@ -7,6 +8,7 @@ use bincode::{Decode, Encode};
 use nalgebra::{Matrix3, Point3, Vector3};
 #[cfg(feature = "parallel")]
 use rayon::iter::IndexedParallelIterator;
+pub use capabilities::SignedDistanceQueryable;
 pub use rigid_body_motion::{
     RigidBodyMotion, RigidBodyMotionCheckpoint, SerRigidBodyMotionCheckpoint,
 };
@@ -21,7 +23,7 @@ use crate::{
         kernel::KernelFn,
         setup::input::{DynamicBoundaryDef, StaticBoundaryDef},
     },
-    utilities::{discretization::EvaluationError, triangle_mesh::MeshContainer},
+    utilities::triangle_mesh::MeshContainer,
 };
 
 /// Errors that can occur while constructing a boundary
@@ -180,12 +182,13 @@ pub trait Boundary: Send + Sync {
     /// Gradienten G_f, ausgerichtet an `get_neighbors(id, RequestMode::Normal)`.
     fn neighbor_contribution_gradients(&self, id: usize) -> &[Vector3<f64>];
 
-    fn get_signed_distance_at(&self, position: &Point3<f64>) -> Result<f64, EvaluationError>;
-
-    fn get_signed_distance_gradient_norm_at(
-        &self,
-        position: &Point3<f64>,
-    ) -> Result<f64, EvaluationError>;
+    /// Signed-distance queries, if this boundary object disposes over an
+    /// implicit distance field. Absent (`None`, the default) means this
+    /// object has no SDF — SDF-based sensor-plane quantities then skip it
+    /// instead of panicking.
+    fn sdf_query(&self) -> Option<&dyn SignedDistanceQueryable> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]

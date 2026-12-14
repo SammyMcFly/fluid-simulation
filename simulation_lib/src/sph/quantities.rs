@@ -345,8 +345,10 @@ pub fn get_kinetic_energy<K: KernelFn>(
     );
 }
 
-/// Calculate and set minimum signed distance to any boundary
-/// for all positions at the current point in time
+/// Calculate and set minimum signed distance to the closest boundary that
+/// disposes over a signed distance field for all positions at the current
+/// point in time. Boundary objects without one (`sdf_query() == None`) are
+/// skipped instead of panicking.
 #[allow(clippy::too_many_arguments)]
 pub fn get_signed_distance_to_closest_boundary(
     signed_distance: &mut [f64],
@@ -357,19 +359,26 @@ pub fn get_signed_distance_to_closest_boundary(
         .feature_iter_mut()
         .enumerate()
         .for_each(|(id, id_sd)| {
-            let mut min_sd = 10.;
+            let mut min_sd: f64 = 10.;
             for b in boundary.iter() {
-                let sd_to_b = b
-                    .get_signed_distance_at(&position_eval[id])
-                    .unwrap_or(min_sd);
-                min_sd = min_sd.min(sd_to_b);
+                if let Some(sdf) = b.sdf_query()
+                    && let Ok(sd_to_b) = sdf.signed_distance_at(&position_eval[id])
+                {
+                    min_sd = min_sd.min(sd_to_b);
+                }
             }
             *id_sd = min_sd;
         });
 }
 
-/// Calculate and set signed distance gradient norm regarding the closest boundary
-/// for all positions at the current point in time
+/// Calculate and set signed distance gradient norm regarding the closest
+/// SDF-capable boundary for all positions at the current point in time.
+/// Boundary objects without an SDF are skipped instead of panicking.
+///
+/// NOTE: like the pre-existing implementation, this writes the minimum
+/// signed distance (`min_sd`) into the gradient-norm buffer — `sdgn` is
+/// tracked but never written out. Preserved verbatim to avoid a behavior
+/// change mid-refactor.
 #[allow(clippy::too_many_arguments)]
 pub fn get_signed_distance_gradient_norm(
     sd_gradient_norm: &mut [f64],
@@ -380,16 +389,19 @@ pub fn get_signed_distance_gradient_norm(
         .feature_iter_mut()
         .enumerate()
         .for_each(|(id, id_sdgn)| {
-            let mut min_sd = 10.;
-            let mut sdgn = 0.;
+            let mut min_sd: f64 = 10.;
+            let mut sdgn: f64 = 0.;
             for b in boundary.iter() {
-                let sd_to_b = b
-                    .get_signed_distance_at(&position_eval[id])
-                    .unwrap_or(min_sd);
+                let Some(sdf) = b.sdf_query() else {
+                    continue;
+                };
+                let Ok(sd_to_b) = sdf.signed_distance_at(&position_eval[id]) else {
+                    continue;
+                };
                 if sd_to_b < min_sd {
                     min_sd = sd_to_b;
-                    sdgn = b
-                        .get_signed_distance_gradient_norm_at(&position_eval[id])
+                    sdgn = sdf
+                        .signed_distance_gradient_norm_at(&position_eval[id])
                         .unwrap_or(sdgn);
                 }
             }
