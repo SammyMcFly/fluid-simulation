@@ -1114,4 +1114,54 @@ mod tests {
 
         assert_eq!(boundary.positions()[0], com);
     }
+
+    // ─── calculate_pred_velocities ─────────────────────────────────
+
+    #[test]
+    fn calculate_pred_velocities_predicts_momentum_and_angular_momentum() {
+        // Two bodies: a static one (id 0) and a dynamic one (id 1) at the
+        // origin with unit mass and identity inertia tensors.
+        let mut boundary = StaticSampleBoundary::new();
+        boundary
+            .boundaries
+            .push(make_static_boundary(vec![Point3::new(1., 0., 0.)]));
+        boundary
+            .boundaries
+            .push(make_dynamic_boundary(vec![Point3::origin()], Point3::origin()));
+
+        // Force onto the dynamic body, off-axis so it also spins it up.
+        let time_increment = 0.5;
+        {
+            let motion = boundary
+                .rigid_body_motion()
+                .expect("StaticSampleBoundary advertises rigid body motion");
+            motion.add_force(&ForceOntoBoundary {
+                id: 1,
+                force: Vector3::new(2., 0., 0.),
+                force_location: Point3::new(0., 1., 0.),
+            });
+            motion.calculate_pred_velocities(time_increment);
+        }
+
+        // pred_velocity = v0 + dt/mass * force = 0 + 0.5 * 2 * (1,0,0).
+        assert_eq!(
+            boundary.boundaries[1].predicted_velocity(),
+            Vector3::new(1., 0., 0.)
+        );
+        // pred_angular_velocity = I^-1 (L0 + dt*torque) with
+        // torque = r × F = (0,1,0) × (2,0,0) = (0,0,-2).
+        assert_eq!(
+            boundary.boundaries[1].predicted_angular_velocity(),
+            Vector3::new(0., 0., -1.)
+        );
+        // The static body is untouched by the prediction loop.
+        assert_eq!(
+            boundary.boundaries[0].predicted_velocity(),
+            Vector3::zeros()
+        );
+        assert_eq!(
+            boundary.boundaries[0].predicted_angular_velocity(),
+            Vector3::zeros()
+        );
+    }
 }

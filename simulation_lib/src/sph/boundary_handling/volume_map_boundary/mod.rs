@@ -508,10 +508,16 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
     // ─── Optional capabilities ────────────────────────────────────────
     // Volume maps carry moving bodies AND the frozen-quadrature-cell
     // rigid-rigid contact model, whose live problem also offers the
-    // read-only contact diagnostics; every boundary object exposes an
-    // SDF.
-    fn supports(&self, _feature: BoundaryFeature) -> bool {
-        true
+    // read-only contact diagnostics. The SDF feature follows the
+    // per-object probes: an empty handling holds no SDF yet, while every
+    // object it can hold (`BoundaryType`) carries a signed-distance field.
+    fn supports(&self, feature: BoundaryFeature) -> bool {
+        match feature {
+            BoundaryFeature::SignedDistanceQuery => {
+                self.iter().any(|b| b.sdf_query().is_some())
+            }
+            _ => true,
+        }
     }
 
     fn rigid_body_motion(&mut self) -> Option<&mut dyn RigidBodyMotionHandling> {

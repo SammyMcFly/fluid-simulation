@@ -345,3 +345,82 @@ impl From<SerBoundaryCheckpoint> for BoundaryCheckpoint {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Invariants every `BoundaryHandling` implementation must satisfy:
+    /// - the twin motion probes (`&mut`/`&self`) agree,
+    /// - `supports(feature)` ⇔ the corresponding probe returns `Some`,
+    /// - the SDF claim is the per-object probe consensus,
+    /// - the capability hierarchy (diagnostics ⇒ contact ⇒ motion) is
+    ///   reflected by the probes. The implementation side is
+    ///   compiler-enforced via supertraits; the *probes* must still agree.
+    fn assert_capability_coherence<B: BoundaryHandling>(boundary: &mut B) {
+        let motion = boundary.rigid_body_motion().is_some();
+        assert_eq!(
+            boundary.rigid_body_motion_ref().is_some(),
+            motion,
+            "`rigid_body_motion` and `rigid_body_motion_ref` probes disagree"
+        );
+
+        // `supports` ⇔ probe presence, per feature.
+        let contact = boundary.rigid_contact().is_some();
+        let inspection = boundary.contact_inspection().is_some();
+        assert_eq!(
+            boundary.supports(BoundaryFeature::RigidBodyMotion),
+            motion,
+            "`supports(RigidBodyMotion)` disagrees with the motion probe"
+        );
+        assert_eq!(
+            boundary.supports(BoundaryFeature::RigidContact),
+            contact,
+            "`supports(RigidContact)` disagrees with the contact probe"
+        );
+        assert_eq!(
+            boundary.supports(BoundaryFeature::ContactDiagnostics),
+            inspection,
+            "`supports(ContactDiagnostics)` disagrees with the inspection probe"
+        );
+        assert_eq!(
+            boundary.supports(BoundaryFeature::SignedDistanceQuery),
+            boundary.iter().any(|b| b.sdf_query().is_some()),
+            "`supports(SignedDistanceQuery)` disagrees with the per-object SDF probes"
+        );
+
+        // Hierarchy reflection through the probes.
+        assert!(
+            !inspection | contact,
+            "contact_inspection probe present without rigid_contact probe"
+        );
+        assert!(
+            !contact | motion,
+            "rigid_contact probe present without rigid_body_motion probe"
+        );
+    }
+
+    #[test]
+    fn static_sample_boundary_capability_probes_cohere() {
+        let mut boundary = StaticSampleBoundary::new();
+        assert_capability_coherence(&mut boundary);
+
+        assert!(boundary.supports(BoundaryFeature::RigidBodyMotion));
+        assert!(!boundary.supports(BoundaryFeature::RigidContact));
+        assert!(!boundary.supports(BoundaryFeature::ContactDiagnostics));
+        assert!(!boundary.supports(BoundaryFeature::SignedDistanceQuery));
+    }
+
+    #[test]
+    fn volume_map_boundary_capability_probes_cohere() {
+        let mut boundary: VolumeMapBoundary = VolumeMapBoundary::new();
+        assert_capability_coherence(&mut boundary);
+
+        assert!(boundary.supports(BoundaryFeature::RigidBodyMotion));
+        assert!(boundary.supports(BoundaryFeature::RigidContact));
+        assert!(boundary.supports(BoundaryFeature::ContactDiagnostics));
+        // Empty handling: no boundary objects yet ⇒ no SDF claim, even
+        // though every `BoundaryType` carries one once constructed.
+        assert!(!boundary.supports(BoundaryFeature::SignedDistanceQuery));
+    }
+}

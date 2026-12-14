@@ -552,10 +552,7 @@ mod tests {
     use crate::iteration::FeatureIterMut;
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
     use crate::sph::acceleration::helpers::gravity::GravityMode;
-    use crate::sph::boundary_handling::{
-        BoundaryConstructionError, ContactLcpMerit, ContactLcpResiduals, ContactLcpVariables,
-        VolumeMapBoundary,
-    };
+    use crate::sph::boundary_handling::{BoundaryConstructionError, VolumeMapBoundary};
     use crate::sph::kernel::CubicBSpline3D;
     use crate::utilities::vector;
 
@@ -854,8 +851,7 @@ mod tests {
     #[test]
     fn set_diagonal_element_matches_manual_formula_with_a_boundary_neighbor() {
         use crate::sph::boundary_handling::{
-            Boundary, BoundaryFeature, BoundaryHandling, ContactInspectable, RequestMode,
-            RigidBodyMotionHandling, RigidContactProtocol,
+            Boundary, BoundaryFeature, BoundaryHandling, RequestMode, RigidBodyMotionHandling,
         };
 
         let h = 1.0;
@@ -945,16 +941,12 @@ mod tests {
                 self.0.is_empty()
             }
             // ─── Optional capabilities ────────────────────────────────────
-            // The mock advertises every non-SDF capability so that tests
-            // exercise the same code paths as the real handlings; SDF
-            // support derives from the per-object probes (absent here).
+            // The mock advertises exactly what the coupling helpers probe:
+            // rigid-body motion. The contact-protocol and contact-diagnostics
+            // probes keep their `None` defaults; SDF support derives from the
+            // per-object probes (absent here).
             fn supports(&self, feature: BoundaryFeature) -> bool {
-                matches!(
-                    feature,
-                    BoundaryFeature::RigidBodyMotion
-                        | BoundaryFeature::RigidContact
-                        | BoundaryFeature::ContactDiagnostics
-                )
+                matches!(feature, BoundaryFeature::RigidBodyMotion)
             }
 
             fn rigid_body_motion(&mut self) -> Option<&mut dyn RigidBodyMotionHandling> {
@@ -962,14 +954,6 @@ mod tests {
             }
 
             fn rigid_body_motion_ref(&self) -> Option<&dyn RigidBodyMotionHandling> {
-                Some(self)
-            }
-
-            fn rigid_contact(&mut self) -> Option<&mut dyn RigidContactProtocol> {
-                Some(self)
-            }
-
-            fn contact_inspection(&self) -> Option<&dyn ContactInspectable> {
                 Some(self)
             }
 
@@ -1065,61 +1049,6 @@ mod tests {
             ) {
             }
         }
-
-        impl RigidContactProtocol for SingleBoundary {
-            fn prepare_contact_lcp(&mut self, _time_increment: f64) {
-                unimplemented!()
-            }
-            fn contact_count(&self) -> usize {
-                unimplemented!()
-            }
-            fn add_contact_forces(&mut self, _variables: &ContactLcpVariables) {
-                unimplemented!()
-            }
-            fn contact_residuals(&self, _output: &mut ContactLcpResiduals) {
-                unimplemented!()
-            }
-            fn contact_jacobi_step(
-                &self,
-                _variables: &ContactLcpVariables,
-                _residuals: &ContactLcpResiduals,
-                _friction_coefficient: f64,
-                _relaxation_factor: f64,
-            ) -> ContactLcpVariables {
-                unimplemented!()
-            }
-            fn accept_contact_friction(
-                &self,
-                _cell: usize,
-                _pressure: f64,
-                _candidate: Vector3<f64>,
-                _friction_coefficient: f64,
-            ) -> Option<Vector3<f64>> {
-                unimplemented!()
-            }
-            fn contact_merit(
-                &mut self,
-                _variables: &ContactLcpVariables,
-                _residuals: &ContactLcpResiduals,
-                _merits: &mut ContactLcpMerit,
-                _friction_coefficient: f64,
-            ) {
-                unimplemented!()
-            }
-        }
-
-        impl ContactInspectable for SingleBoundary {
-            fn get_intersection_volume_density_at(&self, _position: &Point3<f64>) -> f64 {
-                unimplemented!()
-            }
-            fn get_contact_cell_pressure_at(&self, _position: &Point3<f64>) -> f64 {
-                unimplemented!()
-            }
-            fn get_contact_cell_friction_norm_at(&self, _position: &Point3<f64>) -> f64 {
-                unimplemented!()
-            }
-        }
-
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let boundary_vol = 0.01;
         let boundary = SingleBoundary(vec![Entry {
