@@ -28,6 +28,25 @@ pub struct SimulationParameters {
     pub explicitly_sampled_boundary: bool,
 }
 
+/// Capability report of a simulation's boundary handling.
+///
+/// Sent live by the worker right after a simulation has been loaded or
+/// reloaded (never recorded into saved time-step data), so the UI can hide
+/// sensor-plane quantities the boundary handling cannot provide.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoundaryCapabilities {
+    /// Name of the boundary-handling implementation (`B::NAME`)
+    pub boundary_handling: String,
+    /// Two-way coupling with moving rigid bodies
+    pub rigid_body_motion: bool,
+    /// Rigid-rigid contact solve; implies `rigid_body_motion`
+    pub rigid_contact: bool,
+    /// Read-only contact diagnostics; implies `rigid_contact`
+    pub contact_diagnostics: bool,
+    /// Signed-distance queries against boundary objects
+    pub signed_distance_query: bool,
+}
+
 impl SimulationParameters {
     pub fn new(
         procedures: &Procedures,
@@ -368,6 +387,15 @@ mod tests {
         }
         fn get_boundary_checkpoint(&self) -> BoundaryCheckpoint {
             unimplemented!("not exercised by render_info tests")
+        }
+        fn boundary_capabilities(&self) -> BoundaryCapabilities {
+            BoundaryCapabilities {
+                boundary_handling: "MockSystem".to_string(),
+                rigid_body_motion: false,
+                rigid_contact: false,
+                contact_diagnostics: false,
+                signed_distance_query: false,
+            }
         }
         fn continue_from_checkpoint(&mut self, _checkpoint: Arc<SystemCheckpoint>) {
             unimplemented!("not exercised by render_info tests")

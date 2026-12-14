@@ -102,6 +102,9 @@ quantity =
     .contact-cell-pressure = Contact cell pressure
     .contact-cell-friction-norm = Contact cell friction
 
+# Toasts
+quantity-unavailable-toast = The selected sensor-plane quantity is not available for this boundary handling and was reset.
+
 # Boundary visualization options
 boundary-vis =
     .mesh-original = Triangle mesh (original)

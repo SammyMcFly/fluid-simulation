@@ -26,9 +26,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::measurement::Measurement;
 use crate::neighbor_search::{NeighborList, NeighborSearch};
-use crate::render_info::{BoundaryVisualization, ScalarFluidQuantity, ScalarSensorPlaneQuantity};
+use crate::render_info::{
+    BoundaryCapabilities, BoundaryVisualization, ScalarFluidQuantity, ScalarSensorPlaneQuantity,
+};
 use crate::sph::acceleration::helpers::gravity::GravityMode;
-use crate::sph::boundary_handling::{BoundaryCheckpoint, BoundaryHandling, SerBoundaryCheckpoint};
+use crate::sph::boundary_handling::{
+    BoundaryCheckpoint, BoundaryFeature, BoundaryHandling, SerBoundaryCheckpoint,
+};
 use crate::sph::quantities::{
     get_boundary_volume_contribution, get_contact_cell_friction_norm, get_contact_cell_pressure,
     get_density, get_density_error, get_kinetic_energy, get_pressure,
@@ -65,6 +69,9 @@ pub trait SPHSystem: DynClone + Send {
     fn get_boundary_visualization(&self, selector: &BoundaryVisualization)
     -> BoundaryVisualization;
     fn get_boundary_checkpoint(&self) -> BoundaryCheckpoint;
+
+    /// Capability report of the boundary handling this system runs with.
+    fn boundary_capabilities(&self) -> BoundaryCapabilities;
 
     fn continue_from_checkpoint(&mut self, checkpoint: Arc<SystemCheckpoint>);
 }
@@ -399,6 +406,20 @@ impl<
             .rigid_body_motion_ref()
             .map(|motion| motion.get_checkpoint())
             .unwrap_or_default()
+    }
+
+    fn boundary_capabilities(&self) -> BoundaryCapabilities {
+        // The three capability flags come from the composite's probes; the
+        // SDF flag is derived from the per-object `sdf_query()` probes —
+        // the same source the sensor helpers consume — so an empty
+        // handling reports no SDF.
+        BoundaryCapabilities {
+            boundary_handling: B::NAME.to_string(),
+            rigid_body_motion: self.boundary.supports(BoundaryFeature::RigidBodyMotion),
+            rigid_contact: self.boundary.supports(BoundaryFeature::RigidContact),
+            contact_diagnostics: self.boundary.supports(BoundaryFeature::ContactDiagnostics),
+            signed_distance_query: self.boundary.iter().any(|b| b.sdf_query().is_some()),
+        }
     }
 
     fn continue_from_checkpoint(&mut self, checkpoint: Arc<SystemCheckpoint>) {

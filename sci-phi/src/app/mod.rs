@@ -32,7 +32,7 @@ use simulation_lib::render_info::{
 
 use crate::app::inspector::ProgressProcess;
 use crate::app::pages::simulation::{
-    BoundaryVisOption, FluidQuantityOption, FluidVisOption, SensorField, SensorPlaneQuantityOption,
+    BoundaryVisOption, FluidQuantityOption, FluidVisOption, SensorField,
 };
 use crate::app::pages::{ContextPage, Page};
 use crate::app::playback::InsertionResult;
@@ -95,6 +95,9 @@ pub struct AppModel {
     rendering: Option<RenderingState>,
     /// Close program when finish time is reached
     exit_when_finished: bool,
+    /// Toast notifications (e.g. a selected sensor-plane quantity that the
+    /// boundary handling of a loaded simulation cannot provide)
+    toasts: widget::Toasts<Message>,
 }
 
 /// Messages emitted by the application and its widgets.
@@ -151,6 +154,8 @@ pub enum Message {
     DiscardNow,
     ToggleLoop,
     ToggleInvertTime,
+    // Toast notifications
+    ToastClosed(widget::ToastId),
 }
 
 // Enable conversion from ViewportEvent → Message
@@ -316,6 +321,7 @@ impl cosmic::Application for AppModel {
                 None
             },
             exit_when_finished: args.exit,
+            toasts: widget::Toasts::new(Message::ToastClosed),
         };
 
         // Hide navigation bar
@@ -418,14 +424,17 @@ impl cosmic::Application for AppModel {
             }
         };
 
-        widget::container(content)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .apply(widget::container)
-            .width(Length::Fill)
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center)
-            .into()
+        widget::toaster(
+            &self.toasts,
+            widget::container(content)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .apply(widget::container)
+                .width(Length::Fill)
+                .align_x(Horizontal::Center)
+                .align_y(Vertical::Center),
+        )
+        .into()
     }
 
     /// Register subscriptions for this application.
@@ -842,7 +851,7 @@ impl cosmic::Application for AppModel {
                 }
             }
             Message::SetSensorPlaneQuantity(idx) => {
-                if let Some(&q) = SensorPlaneQuantityOption::ALL.get(idx)
+                if let Some(&q) = self.sim_settings.sensor_plane_enabled_options.get(idx)
                     && self.sim_settings.sensor_plane_quantity != q
                 {
                     self.sim_settings.sensor_plane_quantity = q;
@@ -1028,6 +1037,9 @@ impl cosmic::Application for AppModel {
                     };
                 }
             }
+            Message::ToastClosed(id) => {
+                self.toasts.remove(id);
+            }
         }
         Task::none()
     }
@@ -1196,6 +1208,21 @@ impl AppModel {
                 let _ = self.to_worker.send(WorkerCommand::AddTimeStepsToCompute(
                     sim_info.buffer_length_limit,
                 ));
+                None
+            }
+            WorkerMessage::SystemCapabilities(capabilities) => {
+                let quantity_option = self
+                    .sim_settings
+                    .update_sensor_plane_quantity_option(&capabilities);
+                self.sim_settings.boundary_capabilities = Some(capabilities);
+                if self.sim_settings.sensor_plane_quantity != quantity_option {
+                    // The previously selected quantity is no longer supported
+                    // by the boundary handling of the loaded simulation: fall
+                    // back to the first supported one and tell the user why.
+                    self.sim_settings.sensor_plane_quantity = quantity_option;
+                    let toast = widget::Toast::new(fl!("quantity-unavailable-toast"));
+                    return Some(self.toasts.push(toast).map(cosmic::Action::App));
+                }
                 None
             }
             WorkerMessage::ContinuedFromCheckpoint => {

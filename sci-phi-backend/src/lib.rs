@@ -719,17 +719,18 @@ pub fn worker_loop(from_ui: Receiver<WorkerCommand>, to_ui: Sender<WorkerMessage
 
             match simulation_controller.apply_load_result(load_info, result) {
                 Ok(initial_state) => {
-                    let params = simulation_controller
-                        .simulation
-                        .as_ref()
-                        .unwrap()
-                        .parameters
-                        .clone();
+                    let sim = simulation_controller.simulation.as_ref().unwrap();
+                    let params = sim.parameters.clone();
+                    let boundary_capabilities = sim.system.boundary_capabilities();
                     let _ = to_ui.send(if is_reload {
                         WorkerMessage::FinishedReloading(params)
                     } else {
                         WorkerMessage::SimulationLoaded(params)
                     });
+                    // Report the boundary capabilities right after the
+                    // loaded/reloaded signal, before any time-step data, so
+                    // the UI's first filtered quantity list is correct.
+                    let _ = to_ui.send(WorkerMessage::SystemCapabilities(boundary_capabilities));
                     let _ = to_ui.send(WorkerMessage::TimeStepReady(Box::new(initial_state)));
                 }
                 Err(e) => {

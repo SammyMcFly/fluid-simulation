@@ -5,8 +5,8 @@ use cosmic::{Renderer, Theme, theme};
 use rendering_lib::colormap::Colormap;
 use rendering_lib::cut::{Cut, CutAxis};
 use simulation_lib::render_info::{
-    BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization, FluidMeshColoring,
-    FluidSampleColoring, FluidVisualization, RenderPose, ScalarFluidQuantity,
+    BoundaryCapabilities, BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization,
+    FluidMeshColoring, FluidSampleColoring, FluidVisualization, RenderPose, ScalarFluidQuantity,
     ScalarSensorPlaneQuantity, TimeStepInfo,
 };
 use simulation_lib::utilities::triangle_mesh::RenderMesh;
@@ -42,10 +42,12 @@ pub struct SimulationSettings {
     pub wait_for_timesteps: bool,
     pub play_looped: bool,
     pub invert_time: bool,
+    /// Capabilities of the boundary handling of the loaded simulation
+    /// (`None` until the worker reports them)
+    pub boundary_capabilities: Option<BoundaryCapabilities>,
     // Localized label caches
     pub fluid_vis_labels: Vec<String>,
     pub fluid_quantity_labels: Vec<String>,
-    pub sensor_plant_quantity_labels: Vec<String>,
     pub sensor_plane_enabled_options: Vec<SensorPlaneQuantityOption>,
     pub sensor_plane_enabled_labels: Vec<String>,
     pub boundary_vis_enabled_options: Vec<BoundaryVisOption>,
@@ -87,12 +89,9 @@ impl Default for SimulationSettings {
             wait_for_timesteps: true,
             play_looped: false,
             invert_time: false,
+            boundary_capabilities: None,
             fluid_vis_labels: FluidVisOption::ALL.iter().map(|o| o.label()).collect(),
             fluid_quantity_labels: FluidQuantityOption::ALL.iter().map(|o| o.label()).collect(),
-            sensor_plant_quantity_labels: SensorPlaneQuantityOption::ALL
-                .iter()
-                .map(|o| o.label())
-                .collect(),
             sensor_plane_enabled_options: sensor_plane_enabled_options.into(),
             sensor_plane_enabled_labels,
             boundary_vis_enabled_options: boundary_vis_enabled_options.into(),
@@ -117,47 +116,52 @@ impl SimulationSettings {
         self.particle_radius = radius;
     }
 
+    /// Refresh the sensor-plane quantity option list against the boundary
+    /// capabilities of the loaded simulation and return the quantity that
+    /// should stay selected: the current one if it is still supported,
+    /// otherwise the first supported one.
     pub fn update_sensor_plane_quantity_option(
         &mut self,
-        explicitly_sampled_boundary: bool,
+        boundary_capabilities: &BoundaryCapabilities,
     ) -> SensorPlaneQuantityOption {
         self.sensor_plane_enabled_options = SensorPlaneQuantityOption::ALL
             .into_iter()
-            .filter(|o| {
-                Self::sensor_plane_quantity_option_is_available(explicitly_sampled_boundary, *o)
-            })
+            .filter(|o| Self::sensor_plane_quantity_option_is_available(boundary_capabilities, *o))
             .collect();
         self.sensor_plane_enabled_labels = self
             .sensor_plane_enabled_options
             .iter()
             .map(|o| o.label())
             .collect();
-        if explicitly_sampled_boundary {
-            match self.sensor_plane_quantity {
-                SensorPlaneQuantityOption::SignedDistanceToClosestBoundary
-                | SensorPlaneQuantityOption::SignedDistanceGradientNorm
-                | SensorPlaneQuantityOption::RigidBodyIntersectionVolumeDensity
-                | SensorPlaneQuantityOption::ContactCellPressure
-                | SensorPlaneQuantityOption::ContactCellFrictionNorm => {
-                    SensorPlaneQuantityOption::Speed
-                }
-                _ => self.sensor_plane_quantity,
-            }
-        } else {
+        if self
+            .sensor_plane_enabled_options
+            .contains(&self.sensor_plane_quantity)
+        {
             self.sensor_plane_quantity
+        } else {
+            self.sensor_plane_enabled_options
+                .first()
+                .copied()
+                .unwrap_or_default()
         }
     }
 
+    /// Sensor-plane quantities that require a capability the boundary
+    /// handling does not have are never offered.
     pub fn sensor_plane_quantity_option_is_available(
-        explicitly_sampled_boundary: bool,
+        boundary_capabilities: &BoundaryCapabilities,
         sensor_plane_quantity_option: SensorPlaneQuantityOption,
     ) -> bool {
         match sensor_plane_quantity_option {
             SensorPlaneQuantityOption::SignedDistanceToClosestBoundary
-            | SensorPlaneQuantityOption::SignedDistanceGradientNorm
-            | SensorPlaneQuantityOption::RigidBodyIntersectionVolumeDensity
+            | SensorPlaneQuantityOption::SignedDistanceGradientNorm => {
+                boundary_capabilities.signed_distance_query
+            }
+            SensorPlaneQuantityOption::RigidBodyIntersectionVolumeDensity
             | SensorPlaneQuantityOption::ContactCellPressure
-            | SensorPlaneQuantityOption::ContactCellFrictionNorm => !explicitly_sampled_boundary,
+            | SensorPlaneQuantityOption::ContactCellFrictionNorm => {
+                boundary_capabilities.contact_diagnostics
+            }
             _ => true,
         }
     }
@@ -389,14 +393,17 @@ impl<'a> Into<Element<'a, Message, Theme, Renderer>> for &'a SimulationSettings 
         // Sensor plane quantity selector + its own colormap (only ever relevant together:
         // SamplesQuantity, SensorPlane).
         if self.fluid_vis.uses_sensor_plane_quantity() {
-            let quantity_selected = SensorPlaneQuantityOption::ALL
+            // Only offer the quantities the boundary handling of the loaded
+            // simulation supports.
+            let quantity_selected = self
+                .sensor_plane_enabled_options
                 .iter()
                 .position(|q| *q == self.sensor_plane_quantity);
             fluid_section = fluid_section
                 .add(
                     widget::settings::item::builder(fl!("settings", "quantity")).control(
                         widget::dropdown(
-                            &self.sensor_plant_quantity_labels,
+                            &self.sensor_plane_enabled_labels,
                             quantity_selected,
                             Message::SetSensorPlaneQuantity,
                         ),
