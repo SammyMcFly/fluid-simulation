@@ -119,8 +119,8 @@ pub trait ContactInspectable: RigidContactProtocol + Send + Sync {
 pub trait SignedDistanceQueryable: Send + Sync {
     fn signed_distance_at(&self, position: &Point3<f64>) -> Result<f64, EvaluationError>;
 
-    fn signed_distance_gradient_norm_at(
+    fn signed_distance_gradient_at(
         &self,
         position: &Point3<f64>,
-    ) -> Result<f64, EvaluationError>;
+    ) -> Result<Vector3<f64>, EvaluationError>;
 }

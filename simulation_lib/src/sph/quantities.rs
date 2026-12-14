@@ -374,11 +374,6 @@ pub fn get_signed_distance_to_closest_boundary(
 /// Calculate and set signed distance gradient norm regarding the closest
 /// SDF-capable boundary for all positions at the current point in time.
 /// Boundary objects without an SDF are skipped instead of panicking.
-///
-/// NOTE: like the pre-existing implementation, this writes the minimum
-/// signed distance (`min_sd`) into the gradient-norm buffer — `sdgn` is
-/// tracked but never written out. Preserved verbatim to avoid a behavior
-/// change mid-refactor.
 #[allow(clippy::too_many_arguments)]
 pub fn get_signed_distance_gradient_norm(
     sd_gradient_norm: &mut [f64],
@@ -401,11 +396,12 @@ pub fn get_signed_distance_gradient_norm(
                 if sd_to_b < min_sd {
                     min_sd = sd_to_b;
                     sdgn = sdf
-                        .signed_distance_gradient_norm_at(&position_eval[id])
+                        .signed_distance_gradient_at(&position_eval[id])
+                        .map(|s| s.norm())
                         .unwrap_or(sdgn);
                 }
             }
-            *id_sdgn = min_sd;
+            *id_sdgn = sdgn;
         });
 }
 

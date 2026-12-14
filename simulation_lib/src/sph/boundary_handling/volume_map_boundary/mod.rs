@@ -513,9 +513,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
     // object it can hold (`BoundaryType`) carries a signed-distance field.
     fn supports(&self, feature: BoundaryFeature) -> bool {
         match feature {
-            BoundaryFeature::SignedDistanceQuery => {
-                self.iter().any(|b| b.sdf_query().is_some())
-            }
+            BoundaryFeature::SignedDistanceQuery => self.iter().any(|b| b.sdf_query().is_some()),
             _ => true,
         }
     }
@@ -788,7 +786,6 @@ impl<B: BroadPhaseCD> RigidContactProtocol for VolumeMapBoundary<B> {
             friction_coefficient,
         )
     }
-
 }
 
 impl<B: BroadPhaseCD> ContactInspectable for VolumeMapBoundary<B> {
@@ -1259,12 +1256,11 @@ impl SignedDistanceQueryable for BoundaryType {
         self.signed_distance(position)
     }
 
-    fn signed_distance_gradient_norm_at(
+    fn signed_distance_gradient_at(
         &self,
         position: &Point3<f64>,
-    ) -> Result<f64, EvaluationError> {
+    ) -> Result<Vector3<f64>, EvaluationError> {
         self.signed_distance_gradient(position)
-            .map(|sdg| sdg.norm())
     }
 }
 
