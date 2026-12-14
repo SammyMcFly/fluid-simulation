@@ -280,7 +280,6 @@ mod tests {
     use super::*;
     use crate::iteration::{FeatureIter, FeatureIterMut};
     use crate::neighbor_search::NeighborSearch;
-    #[cfg(feature = "cfl_time_step")]
     use crate::sph::acceleration::helpers::gravity::GravityMode;
     use crate::sph::boundary_handling::{
         Boundary, BoundaryCheckpoint, BoundaryConstructionError, ContactLcpMerit,

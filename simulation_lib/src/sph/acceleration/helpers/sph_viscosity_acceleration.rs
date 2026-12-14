@@ -108,6 +108,7 @@ mod tests {
     use crate::iteration::FeatureIter;
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
     use crate::render_info::BoundaryVisualization;
+    use crate::sph::acceleration::helpers::gravity::GravityMode;
     use crate::sph::boundary_handling::{
         Boundary, BoundaryCheckpoint, BoundaryConstructionError, ContactLcpMerit,
         ContactLcpResiduals, ContactLcpResolvable, ContactLcpVariables, DynamicBoundaryHandling,
@@ -142,8 +143,6 @@ mod tests {
         }
         #[cfg(feature = "cfl_time_step")]
         {
-            use crate::sph::acceleration::helpers::gravity::GravityMode;
-
             SystemParameters::new(
                 0.01,
                 0.4,

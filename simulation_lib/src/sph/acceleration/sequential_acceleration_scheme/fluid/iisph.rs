@@ -547,6 +547,7 @@ mod tests {
     use super::*;
     use crate::iteration::FeatureIterMut;
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
+    use crate::sph::acceleration::helpers::gravity::GravityMode;
     use crate::sph::boundary_handling::{
         BoundaryConstructionError, ContactLcpMerit, ContactLcpResiduals, ContactLcpResolvable,
         ContactLcpVariables, DynamicBoundaryHandling, VolumeMapBoundary,
@@ -578,8 +579,6 @@ mod tests {
         }
         #[cfg(feature = "cfl_time_step")]
         {
-            use crate::sph::acceleration::helpers::gravity::GravityMode;
-
             let mut p = SystemParameters::new(
                 0.4,
                 0.4,
