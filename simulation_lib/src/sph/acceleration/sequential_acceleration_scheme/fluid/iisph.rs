@@ -928,6 +928,18 @@ mod tests {
             fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
                 unimplemented!()
             }
+            fn get_signed_distance_at(
+                &self,
+                position: &Point3<f64>,
+            ) -> Result<f64, crate::utilities::discretization::EvaluationError> {
+                unimplemented!()
+            }
+            fn get_signed_distance_gradient_norm_at(
+                &self,
+                position: &Point3<f64>,
+            ) -> Result<f64, crate::utilities::discretization::EvaluationError> {
+                unimplemented!()
+            }
         }
         #[derive(Clone, Default)]
         struct SingleBoundary(Vec<Entry>);
@@ -1072,6 +1084,15 @@ mod tests {
                 _merits: &mut ContactLcpMerit,
                 _friction_coefficient: f64,
             ) {
+                unimplemented!()
+            }
+            fn get_intersection_volume_density_at(&self, position: &Point3<f64>) -> f64 {
+                unimplemented!()
+            }
+            fn get_contact_cell_pressure_at(&self, position: &Point3<f64>) -> f64 {
+                unimplemented!()
+            }
+            fn get_contact_cell_friction_norm_at(&self, position: &Point3<f64>) -> f64 {
                 unimplemented!()
             }
         }

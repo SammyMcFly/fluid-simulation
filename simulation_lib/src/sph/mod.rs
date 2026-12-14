@@ -26,11 +26,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::measurement::Measurement;
 use crate::neighbor_search::{NeighborList, NeighborSearch};
-use crate::render_info::{BoundaryVisualization, ScalarQuantity};
+use crate::render_info::{BoundaryVisualization, ScalarFluidQuantity, ScalarSensorPlaneQuantity};
 use crate::sph::acceleration::helpers::gravity::GravityMode;
 use crate::sph::boundary_handling::{BoundaryCheckpoint, BoundaryHandling, SerBoundaryCheckpoint};
 use crate::sph::quantities::{
-    get_density, get_density_error, get_kinetic_energy, get_pressure, get_speed,
+    get_boundary_volume_contribution, get_contact_cell_friction_norm, get_contact_cell_pressure,
+    get_density, get_density_error, get_kinetic_energy, get_pressure,
+    get_rigid_body_intersection_volume_density, get_signed_distance_gradient_norm,
+    get_signed_distance_to_closest_boundary, get_speed,
 };
 use crate::utilities::triangle_mesh::RenderMesh;
 use crate::utilities::vector;
@@ -50,10 +53,10 @@ pub trait SPHSystem: DynClone + Send {
     fn get_fluid_ids(&self) -> Vec<u32>;
     fn get_fluid_pos(&self) -> Vec<[f32; 3]>;
     fn get_fluid_checkpoint(&self) -> FluidCheckpoint;
-    fn get_quantity_of_fluid_samples(&self, quantity: &ScalarQuantity) -> Vec<f32>;
+    fn get_quantity_of_fluid_samples(&self, quantity: &ScalarFluidQuantity) -> Vec<f32>;
     fn get_quantity_at_positions(
         &mut self,
-        quantity: &ScalarQuantity,
+        quantity: &ScalarSensorPlaneQuantity,
         positions: &[[f32; 3]],
     ) -> Vec<f32>;
 
@@ -195,23 +198,25 @@ impl<
         self.fluid.clone().into()
     }
 
-    fn get_quantity_of_fluid_samples(&self, quantity: &ScalarQuantity) -> Vec<f32> {
+    fn get_quantity_of_fluid_samples(&self, quantity: &ScalarFluidQuantity) -> Vec<f32> {
         match quantity {
-            ScalarQuantity::Speed => self
+            ScalarFluidQuantity::Speed => self
                 .fluid
                 .velocity
                 .iter()
                 .map(|vel| vel.norm() as f32)
                 .collect(),
-            ScalarQuantity::Volume => self.fluid.volume.iter().map(|vol| *vol as f32).collect(),
-            ScalarQuantity::Density => self
+            ScalarFluidQuantity::Volume => {
+                self.fluid.volume.iter().map(|vol| *vol as f32).collect()
+            }
+            ScalarFluidQuantity::Density => self
                 .fluid
                 .volume
                 .iter()
                 .zip(&self.fluid.mass)
                 .map(|(vol, mass)| (*mass / *vol) as f32)
                 .collect(),
-            ScalarQuantity::DensityError => self
+            ScalarFluidQuantity::DensityError => self
                 .fluid
                 .volume
                 .iter()
@@ -224,8 +229,10 @@ impl<
                     }
                 })
                 .collect(),
-            ScalarQuantity::Pressure => self.fluid.pressure.iter().map(|p| *p as f32).collect(),
-            ScalarQuantity::KineticEnergy => self
+            ScalarFluidQuantity::Pressure => {
+                self.fluid.pressure.iter().map(|p| *p as f32).collect()
+            }
+            ScalarFluidQuantity::KineticEnergy => self
                 .fluid
                 .velocity
                 .iter()
@@ -237,7 +244,7 @@ impl<
 
     fn get_quantity_at_positions(
         &mut self,
-        quantity: &ScalarQuantity,
+        quantity: &ScalarSensorPlaneQuantity,
         positions: &[[f32; 3]],
     ) -> Vec<f32> {
         let mut neighbor_list = NeighborList::new(positions.len());
@@ -259,7 +266,7 @@ impl<
         );
         let mut q = vec![0.; positions.len()];
         match quantity {
-            ScalarQuantity::Speed => {
+            ScalarSensorPlaneQuantity::Speed => {
                 get_speed::<K>(
                     &mut q,
                     positions,
@@ -272,7 +279,7 @@ impl<
                 );
                 q.iter().map(|speed| *speed as f32).collect()
             }
-            ScalarQuantity::Volume => {
+            ScalarSensorPlaneQuantity::Volume => {
                 get_volume::<K>(
                     &mut q,
                     positions,
@@ -284,7 +291,7 @@ impl<
                 );
                 q.iter().map(|vol| *vol as f32).collect()
             }
-            ScalarQuantity::Density => {
+            ScalarSensorPlaneQuantity::Density => {
                 get_density::<K>(
                     &mut q,
                     positions,
@@ -296,7 +303,7 @@ impl<
                 );
                 q.iter().map(|speed| *speed as f32).collect()
             }
-            ScalarQuantity::DensityError => {
+            ScalarSensorPlaneQuantity::DensityError => {
                 get_density_error::<K>(
                     &mut q,
                     positions,
@@ -308,7 +315,7 @@ impl<
                 );
                 q.iter().map(|speed| *speed as f32).collect()
             }
-            ScalarQuantity::Pressure => {
+            ScalarSensorPlaneQuantity::Pressure => {
                 get_pressure::<K>(
                     &mut q,
                     positions,
@@ -321,7 +328,7 @@ impl<
                 );
                 q.iter().map(|speed| *speed as f32).collect()
             }
-            ScalarQuantity::KineticEnergy => {
+            ScalarSensorPlaneQuantity::KineticEnergy => {
                 get_kinetic_energy::<K>(
                     &mut q,
                     positions,
@@ -333,6 +340,36 @@ impl<
                     // &self.boundary,
                     &self.parameters,
                 );
+                q.iter().map(|speed| *speed as f32).collect()
+            }
+            ScalarSensorPlaneQuantity::SignedDistanceToClosestBoundary => {
+                get_signed_distance_to_closest_boundary(&mut q, positions, &self.boundary);
+                q.iter().map(|speed| *speed as f32).collect()
+            }
+            ScalarSensorPlaneQuantity::SignedDistanceGradientNorm => {
+                get_signed_distance_gradient_norm(&mut q, positions, &self.boundary);
+                q.iter().map(|speed| *speed as f32).collect()
+            }
+            ScalarSensorPlaneQuantity::BoundaryVolumeContribution => {
+                get_boundary_volume_contribution::<K>(
+                    &mut q,
+                    positions,
+                    &self.fluid.rest_volume,
+                    &self.boundary,
+                    &self.parameters,
+                );
+                q.iter().map(|speed| *speed as f32).collect()
+            }
+            ScalarSensorPlaneQuantity::RigidBodyIntersectionVolumeDensity => {
+                get_rigid_body_intersection_volume_density(&mut q, positions, &self.boundary);
+                q.iter().map(|speed| *speed as f32).collect()
+            }
+            ScalarSensorPlaneQuantity::ContactCellPressure => {
+                get_contact_cell_pressure(&mut q, positions, &self.boundary);
+                q.iter().map(|speed| *speed as f32).collect()
+            }
+            ScalarSensorPlaneQuantity::ContactCellFrictionNorm => {
+                get_contact_cell_friction_norm(&mut q, positions, &self.boundary);
                 q.iter().map(|speed| *speed as f32).collect()
             }
         }

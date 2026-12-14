@@ -118,7 +118,7 @@ pub enum FluidVisualization {
         coloring: FluidSampleColoring,
     },
     SensorPlane {
-        quantity: ScalarQuantity,
+        quantity: ScalarSensorPlaneQuantity,
         planes: Vec<SensorPlaneData>,
     },
 }
@@ -171,7 +171,7 @@ pub enum FluidSampleColoring {
         max_id: u32,
     },
     QuantityGraded {
-        quantity: ScalarQuantity,
+        quantity: ScalarFluidQuantity,
         data: Vec<f32>,
     },
 }
@@ -202,13 +202,29 @@ pub struct SensorPlaneData {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
-pub enum ScalarQuantity {
+pub enum ScalarFluidQuantity {
     Speed,
     Volume,
     Density,
     DensityError,
     Pressure,
     KineticEnergy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
+pub enum ScalarSensorPlaneQuantity {
+    Speed,
+    Volume,
+    Density,
+    DensityError,
+    Pressure,
+    KineticEnergy,
+    SignedDistanceToClosestBoundary,
+    SignedDistanceGradientNorm,
+    BoundaryVolumeContribution,
+    RigidBodyIntersectionVolumeDensity,
+    ContactCellPressure,
+    ContactCellFrictionNorm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
@@ -331,12 +347,12 @@ mod tests {
         fn get_fluid_checkpoint(&self) -> FluidCheckpoint {
             unimplemented!("not exercised by render_info tests")
         }
-        fn get_quantity_of_fluid_samples(&self, _quantity: &ScalarQuantity) -> Vec<f32> {
+        fn get_quantity_of_fluid_samples(&self, _quantity: &ScalarFluidQuantity) -> Vec<f32> {
             self.quantity_of_samples.clone()
         }
         fn get_quantity_at_positions(
             &mut self,
-            _quantity: &ScalarQuantity,
+            _quantity: &ScalarSensorPlaneQuantity,
             _positions: &[[f32; 3]],
         ) -> Vec<f32> {
             self.quantity_at_positions.clone()
@@ -465,7 +481,7 @@ mod tests {
             cols: 1,
         };
         let selector = FluidVisualization::SensorPlane {
-            quantity: ScalarQuantity::Pressure,
+            quantity: ScalarSensorPlaneQuantity::Pressure,
             planes: vec![plane_a.clone(), plane_b.clone()],
         };
 
@@ -473,7 +489,7 @@ mod tests {
 
         match result {
             FluidVisualization::SensorPlane { quantity, planes } => {
-                assert_eq!(quantity, ScalarQuantity::Pressure);
+                assert_eq!(quantity, ScalarSensorPlaneQuantity::Pressure);
                 assert_eq!(planes.len(), 2);
                 for plane in &planes {
                     assert_eq!(plane.data, vec![10.0, 20.0]);
@@ -491,7 +507,7 @@ mod tests {
     fn fluid_visualization_sensor_plane_with_no_planes_yields_no_planes() {
         let mut mock = MockSystem::default();
         let selector = FluidVisualization::SensorPlane {
-            quantity: ScalarQuantity::Speed,
+            quantity: ScalarSensorPlaneQuantity::Speed,
             planes: vec![],
         };
 
@@ -558,7 +574,7 @@ mod tests {
             ..Default::default()
         };
         let selector = FluidSampleColoring::QuantityGraded {
-            quantity: ScalarQuantity::KineticEnergy,
+            quantity: ScalarFluidQuantity::KineticEnergy,
             data: vec![999.0], // stale, must be overwritten
         };
 
@@ -566,7 +582,7 @@ mod tests {
 
         match result {
             FluidSampleColoring::QuantityGraded { quantity, data } => {
-                assert_eq!(quantity, ScalarQuantity::KineticEnergy);
+                assert_eq!(quantity, ScalarFluidQuantity::KineticEnergy);
                 assert_eq!(data, vec![0.1, 0.2, 0.3]);
             }
             _ => panic!("expected QuantityGraded variant"),

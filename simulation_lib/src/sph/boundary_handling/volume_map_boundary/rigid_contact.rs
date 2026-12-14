@@ -11,12 +11,21 @@ use crate::collision_detection::BoundingVolume;
 use crate::collision_detection::WorldAABB;
 use crate::iteration::{FeatureIter, FeatureIterMut, flat_collect};
 use crate::sph::boundary_handling::Boundary;
+use crate::sph::boundary_handling::ContactLcpVariables;
 use crate::sph::boundary_handling::volume_map_boundary::{
     BoundaryType, cubic_extension_fn, cubic_extension_fn_derivative,
 };
 use crate::utilities::{Outer, mean_fischer_burmeister};
 
 const CONTACT_HANDLING_GAUSS_LEGENDRE_QUADRATURE_DEGREE: usize = 4;
+
+/// Scaling applied to the signed distances in the contact integrand:
+/// `s = γ*(CONTACT_SDF_SCALING · φ + kernel_support_radius)`. Shared between
+/// the contact-cell quadrature in `ContactCell::build` and the pointwise
+/// debug evaluation in
+/// `VolumeMapBoundary::get_intersection_volume_density_at`.
+pub(super) const CONTACT_SDF_SCALING: f64 = 2.0;
+
 /// Target contact-cell size, expressed as a multiple of
 /// `kernel_support_radius`.
 const CONTACT_CELL_SIZE_FACTOR: f64 = 0.5;
@@ -41,6 +50,12 @@ pub struct ContactProblem {
     pub(super) fb_pressure: Vec<f64>,
     pub(super) tangential_velocity_norm: Vec<f64>,
     pub(super) fb_friction: Vec<f64>, // preconditioned deviation from maximum dissipation
+
+    /// Last iterate applied via `add_contact_forces`. After a solve this is
+    /// the accepted solution of the most recent time step; dimensions always
+    /// match `cells` once set. Read by debug-visualization queries.
+    pub(super) pressure: Vec<f64>,
+    pub(super) friction: Vec<Vector3<f64>>,
 }
 
 impl ContactProblem {
@@ -127,19 +142,6 @@ impl ContactProblem {
         self.reset(self.cells.len());
     }
 
-    pub fn len(&self) -> usize {
-        self.cells.len()
-    }
-
-    pub fn reset(&mut self, len: usize) {
-        self.fb_pressure.clear();
-        self.fb_pressure.resize(len, 0.);
-        self.tangential_velocity_norm.clear();
-        self.tangential_velocity_norm.resize(len, 0.);
-        self.fb_friction.clear();
-        self.fb_friction.resize(len, 0.);
-    }
-
     /// Removes numerically degenerate contact cells (tiny `a_cc_pressure` or `|f_a|`).
     /// Requires `compute_diagonal` to have run. The reference maximum is taken per
     /// body pair, because `a_cc` scales with 1/mass and differs a lot between pairs.
@@ -171,6 +173,49 @@ impl ContactProblem {
                 "pruned degenerate cells"
             );
         }
+    }
+
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    pub fn reset(&mut self, len: usize) {
+        self.fb_pressure.clear();
+        self.fb_pressure.resize(len, 0.);
+        self.tangential_velocity_norm.clear();
+        self.tangential_velocity_norm.resize(len, 0.);
+        self.fb_friction.clear();
+        self.fb_friction.resize(len, 0.);
+        // Drop the cached iterate: it belonged to the previous time step's
+        // cells, which have just been regenerated.
+        self.pressure.clear();
+        self.friction.clear();
+    }
+
+    pub(super) fn set_applied_iterate(&mut self, variables: &ContactLcpVariables) {
+        self.pressure.clone_from(&variables.pressure);
+        self.friction.clone_from(&variables.friction);
+    }
+
+    /// Maximum cell pressure over all cells whose bounds contain `position`
+    /// (0 if the position lies in no cell).
+    pub fn max_pressure_at(&self, position: &Point3<f64>) -> f64 {
+        self.cells
+            .iter()
+            .zip(&self.pressure)
+            .filter(|(cell, _)| cell.bounds.contains(position))
+            .map(|(_, p)| *p)
+            .fold(0., f64::max)
+    }
+
+    /// Maximum friction norm ‖λ_c‖ over all cells containing `position`.
+    pub fn max_friction_norm_at(&self, position: &Point3<f64>) -> f64 {
+        self.cells
+            .iter()
+            .zip(&self.friction)
+            .filter(|(cell, _)| cell.bounds.contains(position))
+            .map(|(_, lambda)| lambda.norm())
+            .fold(0., f64::max)
     }
 
     /// Calculate projected relaxed Jacobi step (p_jacobi, lambda_jacobi)
@@ -343,6 +388,21 @@ pub struct SubCell {
     pub to: Point3<f64>,
 }
 
+impl SubCell {
+    /// Whether the given world-space point lies inside this sub-cell, treated
+    /// half-open per axis (`from` inclusive, `to` exclusive): the tiling
+    /// produced by `subdivide_overlap` is gapless and overlap-free, so every
+    /// point of the pair-overlap region belongs to exactly one cell.
+    pub fn contains(&self, p: &Point3<f64>) -> bool {
+        self.from.x <= p.x
+            && p.x < self.to.x
+            && self.from.y <= p.y
+            && p.y < self.to.y
+            && self.from.z <= p.z
+            && p.z < self.to.z
+    }
+}
+
 pub fn subdivide_overlap(overlap: &WorldAABB, target_cell_size: f64) -> Vec<SubCell> {
     let extent = overlap.max - overlap.min;
     let n = [
@@ -380,6 +440,10 @@ pub fn subdivide_overlap(overlap: &WorldAABB, target_cell_size: f64) -> Vec<SubC
 pub struct ContactCell {
     pub body_a: usize,
     pub body_b: usize,
+    /// World-space bounds of the sub-cell this contact was generated from.
+    /// Frozen for the entire solve of this time step (like `quad_points`);
+    /// used by the debug visualization queries of `ContactProblem`.
+    pub bounds: SubCell,
     /// Frozen for the entire solve of this time step.
     quad_points: Vec<QuadPointData>,
     /// `V_c(t)`, computed once at generation time.
@@ -421,11 +485,11 @@ impl ContactCell {
             };
 
             let s_a = cubic_extension_fn(
-                scaling * phi_a + kernel_support_radius,
+                CONTACT_SDF_SCALING * phi_a + kernel_support_radius,
                 kernel_support_radius,
             );
             let s_b = cubic_extension_fn(
-                scaling * phi_b + kernel_support_radius,
+                CONTACT_SDF_SCALING * phi_b + kernel_support_radius,
                 kernel_support_radius,
             );
             if s_a <= 0.0 || s_b <= 0.0 {
@@ -453,14 +517,14 @@ impl ContactCell {
                 grad_phi_b_world: grad_b,
                 s_a,
                 s_b,
-                s_prime_a: scaling
+                s_prime_a: CONTACT_SDF_SCALING
                     * cubic_extension_fn_derivative(
-                        scaling * phi_a + kernel_support_radius,
+                        CONTACT_SDF_SCALING * phi_a + kernel_support_radius,
                         kernel_support_radius,
                     ),
-                s_prime_b: scaling
+                s_prime_b: CONTACT_SDF_SCALING
                     * cubic_extension_fn_derivative(
-                        scaling * phi_b + kernel_support_radius,
+                        CONTACT_SDF_SCALING * phi_b + kernel_support_radius,
                         kernel_support_radius,
                     ),
             });
@@ -476,6 +540,7 @@ impl ContactCell {
         Some(Self {
             body_a,
             body_b,
+            bounds: sub.clone(),
             quad_points,
             volume: v_c,
             volume_center: Point3::origin(),

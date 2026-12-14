@@ -95,6 +95,12 @@ quantity =
     .density-error = Density error
     .pressure = Pressure
     .kinetic-energy = Kinetic energy
+    .signed-distance-to-closest-boundary = Signed distance to closest boundary
+    .signed-distance-gradient-norm = Signed distance gradient norm
+    .boundary-volume-contribution = Boundary volume contribution
+    .intersection-volume-density = Intersection volume density
+    .contact-cell-pressure = Contact cell pressure
+    .contact-cell-friction-norm = Contact cell friction
 
 # Boundary visualization options
 boundary-vis =

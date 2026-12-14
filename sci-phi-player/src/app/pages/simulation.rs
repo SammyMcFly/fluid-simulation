@@ -6,7 +6,8 @@ use rendering_lib::colormap::Colormap;
 use rendering_lib::cut::{Cut, CutAxis};
 use simulation_lib::render_info::{
     BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization, FluidMeshColoring,
-    FluidSampleColoring, FluidVisualization, ScalarQuantity, TimeStepInfo,
+    FluidSampleColoring, FluidVisualization, ScalarFluidQuantity, ScalarSensorPlaneQuantity,
+    TimeStepInfo,
 };
 
 use crate::app::Message;
@@ -17,7 +18,8 @@ pub struct SimulationSettings {
     // Fluid visualization option
     pub fluid_vis: FluidVisOption,
     pub fluid_id_colormap: Colormap,
-    pub fluid_quantity: QuantityOption,
+    pub fluid_quantity: FluidQuantityOption,
+    pub sensor_plane_quantity: SensorPlaneQuantityOption,
     pub quantity_colormap: Colormap,
     pub color_mapping_max: f32,
     pub color_mapping_max_input: String,
@@ -50,7 +52,8 @@ impl Default for SimulationSettings {
         Self {
             fluid_vis: FluidVisOption::NotLoaded,
             fluid_id_colormap: Colormap::default(),
-            fluid_quantity: QuantityOption::Speed,
+            fluid_quantity: FluidQuantityOption::default(),
+            sensor_plane_quantity: SensorPlaneQuantityOption::default(),
             quantity_colormap: Colormap::default(),
             color_mapping_max: 10.0,
             color_mapping_max_input: "10.0".to_string(),
@@ -70,7 +73,7 @@ impl Default for SimulationSettings {
             play_looped: false,
             invert_time: false,
             fluid_vis_labels: FluidVisOption::ALL.iter().map(|o| o.label()).collect(),
-            quantity_labels: QuantityOption::ALL.iter().map(|o| o.label()).collect(),
+            quantity_labels: FluidQuantityOption::ALL.iter().map(|o| o.label()).collect(),
             boundary_vis_labels: BoundaryVisOption::ALL.iter().map(|o| o.label()).collect(),
         }
     }
@@ -80,7 +83,7 @@ impl From<&TimeStepInfo> for SimulationSettings {
     fn from(info: &TimeStepInfo) -> Self {
         SimulationSettings {
             fluid_vis: FluidVisOption::from_template(&info.fluid),
-            fluid_quantity: QuantityOption::from_template(&info.fluid),
+            fluid_quantity: FluidQuantityOption::from_template(&info.fluid),
             boundary_vis: BoundaryVisOption::from_template(&info.boundary),
             ..Default::default()
         }
@@ -94,7 +97,7 @@ impl SimulationSettings {
 
     pub fn update(&mut self, info: &TimeStepInfo) {
         self.fluid_vis = FluidVisOption::from_template(&info.fluid);
-        self.fluid_quantity = QuantityOption::from_template(&info.fluid);
+        self.fluid_quantity = FluidQuantityOption::from_template(&info.fluid);
         self.boundary_vis = BoundaryVisOption::from_template(&info.boundary);
     }
 
@@ -222,7 +225,7 @@ impl<'a> Into<Element<'a, Message, Theme, Renderer>> for &'a SimulationSettings 
 
         // Quantity selector.
         if self.fluid_vis.uses_quantity() {
-            let quantity_selected = QuantityOption::ALL
+            let quantity_selected = FluidQuantityOption::ALL
                 .iter()
                 .position(|q| *q == self.fluid_quantity)
                 .expect("Failed to get position of selected quantity");
@@ -537,9 +540,9 @@ impl FluidVisOption {
     }
 }
 
-/// Scalar Quantity.
+/// Fluid Quantity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum QuantityOption {
+pub enum FluidQuantityOption {
     #[default]
     Speed,
     Volume,
@@ -549,8 +552,8 @@ pub enum QuantityOption {
     KineticEnergy,
 }
 
-impl QuantityOption {
-    pub const ALL: [QuantityOption; 6] = [
+impl FluidQuantityOption {
+    pub const ALL: [FluidQuantityOption; 6] = [
         Self::Speed,
         Self::Volume,
         Self::Density,
@@ -576,31 +579,138 @@ impl QuantityOption {
                 coloring: FluidSampleColoring::QuantityGraded { quantity, .. },
                 ..
             } => Self::from_quantity(quantity),
+            _ => Self::default(),
+        }
+    }
+
+    /// Template mit leerem Vec – `from_system` füllt die Werte beim Laden.
+    pub fn to_quantity(self) -> ScalarFluidQuantity {
+        match self {
+            Self::Speed => ScalarFluidQuantity::Speed,
+            Self::Volume => ScalarFluidQuantity::Volume,
+            Self::Density => ScalarFluidQuantity::Density,
+            Self::DensityError => ScalarFluidQuantity::DensityError,
+            Self::Pressure => ScalarFluidQuantity::Pressure,
+            Self::KineticEnergy => ScalarFluidQuantity::KineticEnergy,
+        }
+    }
+
+    pub fn from_quantity(q: &ScalarFluidQuantity) -> Self {
+        match q {
+            ScalarFluidQuantity::Speed => Self::Speed,
+            ScalarFluidQuantity::Volume => Self::Volume,
+            ScalarFluidQuantity::Density => Self::Density,
+            ScalarFluidQuantity::DensityError => Self::DensityError,
+            ScalarFluidQuantity::Pressure => Self::Pressure,
+            ScalarFluidQuantity::KineticEnergy => Self::KineticEnergy,
+        }
+    }
+}
+
+/// Sensor Plane Quantity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SensorPlaneQuantityOption {
+    #[default]
+    Speed,
+    Volume,
+    Density,
+    DensityError,
+    Pressure,
+    KineticEnergy,
+    SignedDistanceToClosestBoundary,
+    SignedDistanceGradientNorm,
+    BoundaryVolumeContribution,
+    RigidBodyIntersectionVolumeDensity,
+    ContactCellPressure,
+    ContactCellFrictionNorm,
+}
+
+impl SensorPlaneQuantityOption {
+    pub const ALL: [SensorPlaneQuantityOption; 6] = [
+        Self::Speed,
+        Self::Volume,
+        Self::Density,
+        Self::DensityError,
+        Self::Pressure,
+        Self::KineticEnergy,
+    ];
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Speed => fl!("quantity", "speed"),
+            Self::Volume => fl!("quantity", "volume"),
+            Self::Density => fl!("quantity", "density"),
+            Self::DensityError => fl!("quantity", "density-error"),
+            Self::Pressure => fl!("quantity", "pressure"),
+            Self::KineticEnergy => fl!("quantity", "kinetic-energy"),
+            Self::SignedDistanceToClosestBoundary => {
+                fl!("quantity", "signed-distance-to-closest-boundary")
+            }
+            Self::SignedDistanceGradientNorm => fl!("quantity", "signed-distance-gradient-norm"),
+            Self::BoundaryVolumeContribution => fl!("quantity", "boundary-volume-contribution"),
+            Self::RigidBodyIntersectionVolumeDensity => {
+                fl!("quantity", "intersection-volume-density")
+            }
+            Self::ContactCellPressure => fl!("quantity", "contact-cell-pressure"),
+            Self::ContactCellFrictionNorm => fl!("quantity", "contact-cell-friction-norm"),
+        }
+    }
+
+    pub fn from_template(t: &FluidVisualization) -> Self {
+        match t {
             FluidVisualization::SensorPlane { quantity, .. } => Self::from_quantity(quantity),
             _ => Self::default(),
         }
     }
 
     /// Template mit leerem Vec – `from_system` füllt die Werte beim Laden.
-    pub fn to_quantity(self) -> ScalarQuantity {
+    pub fn to_quantity(self) -> ScalarSensorPlaneQuantity {
         match self {
-            Self::Speed => ScalarQuantity::Speed,
-            Self::Volume => ScalarQuantity::Volume,
-            Self::Density => ScalarQuantity::Density,
-            Self::DensityError => ScalarQuantity::DensityError,
-            Self::Pressure => ScalarQuantity::Pressure,
-            Self::KineticEnergy => ScalarQuantity::KineticEnergy,
+            Self::Speed => ScalarSensorPlaneQuantity::Speed,
+            Self::Volume => ScalarSensorPlaneQuantity::Volume,
+            Self::Density => ScalarSensorPlaneQuantity::Density,
+            Self::DensityError => ScalarSensorPlaneQuantity::DensityError,
+            Self::Pressure => ScalarSensorPlaneQuantity::Pressure,
+            Self::KineticEnergy => ScalarSensorPlaneQuantity::KineticEnergy,
+            Self::SignedDistanceToClosestBoundary => {
+                ScalarSensorPlaneQuantity::SignedDistanceToClosestBoundary
+            }
+            Self::SignedDistanceGradientNorm => {
+                ScalarSensorPlaneQuantity::SignedDistanceGradientNorm
+            }
+            Self::BoundaryVolumeContribution => {
+                ScalarSensorPlaneQuantity::BoundaryVolumeContribution
+            }
+            Self::RigidBodyIntersectionVolumeDensity => {
+                ScalarSensorPlaneQuantity::RigidBodyIntersectionVolumeDensity
+            }
+            Self::ContactCellPressure => ScalarSensorPlaneQuantity::ContactCellPressure,
+            Self::ContactCellFrictionNorm => ScalarSensorPlaneQuantity::ContactCellFrictionNorm,
         }
     }
 
-    pub fn from_quantity(q: &ScalarQuantity) -> Self {
+    pub fn from_quantity(q: &ScalarSensorPlaneQuantity) -> Self {
         match q {
-            ScalarQuantity::Speed => Self::Speed,
-            ScalarQuantity::Volume => Self::Volume,
-            ScalarQuantity::Density => Self::Density,
-            ScalarQuantity::DensityError => Self::DensityError,
-            ScalarQuantity::Pressure => Self::Pressure,
-            ScalarQuantity::KineticEnergy => Self::KineticEnergy,
+            ScalarSensorPlaneQuantity::Speed => Self::Speed,
+            ScalarSensorPlaneQuantity::Volume => Self::Volume,
+            ScalarSensorPlaneQuantity::Density => Self::Density,
+            ScalarSensorPlaneQuantity::DensityError => Self::DensityError,
+            ScalarSensorPlaneQuantity::Pressure => Self::Pressure,
+            ScalarSensorPlaneQuantity::KineticEnergy => Self::KineticEnergy,
+            ScalarSensorPlaneQuantity::SignedDistanceToClosestBoundary => {
+                Self::SignedDistanceToClosestBoundary
+            }
+            ScalarSensorPlaneQuantity::SignedDistanceGradientNorm => {
+                Self::SignedDistanceGradientNorm
+            }
+            ScalarSensorPlaneQuantity::BoundaryVolumeContribution => {
+                Self::BoundaryVolumeContribution
+            }
+            ScalarSensorPlaneQuantity::RigidBodyIntersectionVolumeDensity => {
+                Self::RigidBodyIntersectionVolumeDensity
+            }
+            ScalarSensorPlaneQuantity::ContactCellPressure => Self::ContactCellPressure,
+            ScalarSensorPlaneQuantity::ContactCellFrictionNorm => Self::ContactCellFrictionNorm,
         }
     }
 }

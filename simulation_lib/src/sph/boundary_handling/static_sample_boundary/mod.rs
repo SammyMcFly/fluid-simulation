@@ -21,6 +21,7 @@ use crate::sph::fluid::Len;
 use crate::sph::kernel::KernelFn;
 use crate::sph::setup::input::DynamicBoundaryDef;
 use crate::sph::setup::input::StaticBoundaryDef;
+use crate::utilities::discretization::EvaluationError;
 use crate::utilities::euler_deg_to_quaternion;
 use crate::utilities::sampling::sample_triangle_mesh_surface;
 use crate::utilities::triangle_mesh::MeshContainer;
@@ -398,6 +399,16 @@ impl ContactLcpResolvable for StaticSampleBoundary {
     ) {
         unimplemented!()
     }
+
+    fn get_intersection_volume_density_at(&self, position: &Point3<f64>) -> f64 {
+        unimplemented!()
+    }
+    fn get_contact_cell_pressure_at(&self, position: &Point3<f64>) -> f64 {
+        unimplemented!()
+    }
+    fn get_contact_cell_friction_norm_at(&self, position: &Point3<f64>) -> f64 {
+        unimplemented!()
+    }
 }
 
 // // ─── Boundaries ───────────────────────────────────────────────
@@ -543,6 +554,17 @@ impl Boundary for BoundaryType {
 
     fn neighbor_contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
         &self.contribution_gradients()[id]
+    }
+
+    fn get_signed_distance_at(&self, _position: &Point3<f64>) -> Result<f64, EvaluationError> {
+        unimplemented!()
+    }
+
+    fn get_signed_distance_gradient_norm_at(
+        &self,
+        _position: &Point3<f64>,
+    ) -> Result<f64, EvaluationError> {
+        unimplemented!()
     }
 }
 

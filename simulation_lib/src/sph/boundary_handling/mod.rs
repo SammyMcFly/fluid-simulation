@@ -17,9 +17,11 @@ pub use volume_map_boundary::VolumeMapBoundary;
 use crate::{
     neighbor_search::NeighborSearch,
     render_info::BoundaryVisualization,
-    sph::kernel::KernelFn,
-    sph::setup::input::{DynamicBoundaryDef, StaticBoundaryDef},
-    utilities::triangle_mesh::MeshContainer,
+    sph::{
+        kernel::KernelFn,
+        setup::input::{DynamicBoundaryDef, StaticBoundaryDef},
+    },
+    utilities::{discretization::EvaluationError, triangle_mesh::MeshContainer},
 };
 
 /// Errors that can occur while constructing a boundary
@@ -164,6 +166,13 @@ pub trait Boundary: Send + Sync {
 
     /// Gradienten G_f, ausgerichtet an `get_neighbors(id, RequestMode::Normal)`.
     fn neighbor_contribution_gradients(&self, id: usize) -> &[Vector3<f64>];
+
+    fn get_signed_distance_at(&self, position: &Point3<f64>) -> Result<f64, EvaluationError>;
+
+    fn get_signed_distance_gradient_norm_at(
+        &self,
+        position: &Point3<f64>,
+    ) -> Result<f64, EvaluationError>;
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -242,6 +251,10 @@ pub trait ContactLcpResolvable: Send + Sync {
         merits: &mut ContactLcpMerit,
         friction_coefficient: f64,
     );
+
+    fn get_intersection_volume_density_at(&self, position: &Point3<f64>) -> f64;
+    fn get_contact_cell_pressure_at(&self, position: &Point3<f64>) -> f64;
+    fn get_contact_cell_friction_norm_at(&self, position: &Point3<f64>) -> f64;
 }
 
 /// Snapshot of the dynamic state of all boundaries in a [`BoundaryHandling`]

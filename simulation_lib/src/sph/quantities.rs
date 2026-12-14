@@ -1,10 +1,11 @@
 //! Volume calculation module
 use nalgebra::{Point3, Vector3};
+use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
-use crate::iteration::zip_enumerate_mut;
+use crate::iteration::{FeatureIterMut, zip_enumerate_mut};
 use crate::neighbor_search::NeighborList;
 use crate::sph::SystemParameters;
-use crate::sph::boundary_handling::{BoundaryHandling, RequestMode};
+use crate::sph::boundary_handling::{BoundaryHandling, ContactLcpResolvable, RequestMode};
 use crate::sph::kernel::KernelFn;
 use crate::utilities::vector;
 
@@ -342,6 +343,133 @@ pub fn get_kinetic_energy<K: KernelFn>(
             *id_kinetic_energy = accu;
         }
     );
+}
+
+/// Calculate and set minimum signed distance to any boundary
+/// for all positions at the current point in time
+#[allow(clippy::too_many_arguments)]
+pub fn get_signed_distance_to_closest_boundary(
+    signed_distance: &mut [f64],
+    position_eval: &[Point3<f64>],
+    boundary: &impl BoundaryHandling,
+) {
+    signed_distance
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, id_sd)| {
+            let mut min_sd = 10.;
+            for b in boundary.iter() {
+                let sd_to_b = b
+                    .get_signed_distance_at(&position_eval[id])
+                    .unwrap_or(min_sd);
+                min_sd = min_sd.min(sd_to_b);
+            }
+            *id_sd = min_sd;
+        });
+}
+
+/// Calculate and set signed distance gradient norm regarding the closest boundary
+/// for all positions at the current point in time
+#[allow(clippy::too_many_arguments)]
+pub fn get_signed_distance_gradient_norm(
+    sd_gradient_norm: &mut [f64],
+    position_eval: &[Point3<f64>],
+    boundary: &impl BoundaryHandling,
+) {
+    sd_gradient_norm
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, id_sdgn)| {
+            let mut min_sd = 10.;
+            let mut sdgn = 0.;
+            for b in boundary.iter() {
+                let sd_to_b = b
+                    .get_signed_distance_at(&position_eval[id])
+                    .unwrap_or(min_sd);
+                if sd_to_b < min_sd {
+                    min_sd = sd_to_b;
+                    sdgn = b
+                        .get_signed_distance_gradient_norm_at(&position_eval[id])
+                        .unwrap_or(sdgn);
+                }
+            }
+            *id_sdgn = min_sd;
+        });
+}
+
+/// Calculate and set boundary volume contribution
+/// for all positions at the current point in time
+#[allow(clippy::too_many_arguments)]
+pub fn get_boundary_volume_contribution<K: KernelFn>(
+    volume_contribution: &mut [f64],
+    position_eval: &[Point3<f64>],
+    rest_volume: &[f64],
+    boundary: &impl BoundaryHandling,
+    params: &SystemParameters,
+) {
+    volume_contribution
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, id_vc)| {
+            let mut accu = 0.;
+            // add volume contribution from boundary
+            for b in boundary.iter() {
+                for &b_neighbor in b.get_neighbors(id, RequestMode::Normal) {
+                    let r_vec = vector(b.neighbor_position(b_neighbor), &position_eval[id]);
+                    accu += b.neighbor_volume(b_neighbor)
+                        * K::kernel_function(&r_vec, params.kernel_support_radius);
+                }
+            }
+            *id_vc = rest_volume[0] / accu; // TODO: support inhomogeneous rest volumes
+        });
+}
+
+/// Calculate and set rigid body intersection volume density
+/// for all positions at the current point in time
+#[allow(clippy::too_many_arguments)]
+pub fn get_rigid_body_intersection_volume_density(
+    intersec_vol_density: &mut [f64],
+    position_eval: &[Point3<f64>],
+    boundary: &impl ContactLcpResolvable,
+) {
+    intersec_vol_density
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, id_vd)| {
+            *id_vd = boundary.get_intersection_volume_density_at(&position_eval[id]);
+        });
+}
+
+/// Calculate and set rigid body intersection volume density
+/// for all positions at the current point in time
+#[allow(clippy::too_many_arguments)]
+pub fn get_contact_cell_pressure(
+    intersec_vol_density: &mut [f64],
+    position_eval: &[Point3<f64>],
+    boundary: &impl ContactLcpResolvable,
+) {
+    intersec_vol_density
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, id_vd)| {
+            *id_vd = boundary.get_contact_cell_pressure_at(&position_eval[id]);
+        });
+}
+
+/// Calculate and set rigid body intersection volume density
+/// for all positions at the current point in time
+#[allow(clippy::too_many_arguments)]
+pub fn get_contact_cell_friction_norm(
+    intersec_vol_density: &mut [f64],
+    position_eval: &[Point3<f64>],
+    boundary: &impl ContactLcpResolvable,
+) {
+    intersec_vol_density
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, id_vd)| {
+            *id_vd = boundary.get_contact_cell_friction_norm_at(&position_eval[id]);
+        });
 }
 
 #[cfg(test)]

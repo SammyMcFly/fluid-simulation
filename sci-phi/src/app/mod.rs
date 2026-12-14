@@ -27,12 +27,12 @@ use sci_phi_backend::messages::WorkerMessage;
 use sci_phi_backend::worker_loop;
 use simulation_lib::measurement::{MeasurementSeries, RecordingStatus};
 use simulation_lib::render_info::{
-    FluidSampleColoring, FluidVisualization, ScalarQuantity, TimeStepInfo,
+    FluidSampleColoring, FluidVisualization, ScalarFluidQuantity, TimeStepInfo,
 };
 
 use crate::app::inspector::ProgressProcess;
 use crate::app::pages::simulation::{
-    BoundaryVisOption, FluidVisOption, QuantityOption, SensorField,
+    BoundaryVisOption, FluidQuantityOption, FluidVisOption, SensorField, SensorPlaneQuantityOption,
 };
 use crate::app::pages::{ContextPage, Page};
 use crate::app::playback::InsertionResult;
@@ -129,6 +129,7 @@ pub enum Message {
     CameraTick,
     SetFluidVisualization(usize),
     SetFluidQuantity(usize),
+    SetSensorPlaneQuantity(usize),
     SensorPlaneInput(SensorField, String),
     SensorPlaneStep(SensorField, bool), // true = +, false = −
     ApplySensorPlaneConfig,
@@ -246,7 +247,7 @@ impl cosmic::Application for AppModel {
                 positions: vec![],
                 coloring: FluidSampleColoring::QuantityGraded {
                     data: vec![],
-                    quantity: ScalarQuantity::Speed,
+                    quantity: ScalarFluidQuantity::Speed,
                 },
             },
             boundary: pages::simulation::BoundaryVisOption::MeshOriginal.to_template(),
@@ -833,10 +834,18 @@ impl cosmic::Application for AppModel {
                 }
             }
             Message::SetFluidQuantity(idx) => {
-                if let Some(&q) = QuantityOption::ALL.get(idx)
+                if let Some(&q) = FluidQuantityOption::ALL.get(idx)
                     && self.sim_settings.fluid_quantity != q
                 {
                     self.sim_settings.fluid_quantity = q;
+                    return self.request_action(PendingAction::ReloadWithCurrentVisualization);
+                }
+            }
+            Message::SetSensorPlaneQuantity(idx) => {
+                if let Some(&q) = SensorPlaneQuantityOption::ALL.get(idx)
+                    && self.sim_settings.sensor_plane_quantity != q
+                {
+                    self.sim_settings.sensor_plane_quantity = q;
                     return self.request_action(PendingAction::ReloadWithCurrentVisualization);
                 }
             }

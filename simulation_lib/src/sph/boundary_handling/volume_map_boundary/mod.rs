@@ -18,7 +18,8 @@ use crate::render_info::{
     BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization, RenderPose,
 };
 use crate::sph::boundary_handling::volume_map_boundary::rigid_contact::{
-    accumulate_extra_forces, predicted_tangential_velocity, predicted_volume_error,
+    CONTACT_SDF_SCALING, accumulate_extra_forces, predicted_tangential_velocity,
+    predicted_volume_error,
 };
 use crate::sph::boundary_handling::{
     Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryHandling, ContactLcpMerit,
@@ -654,7 +655,7 @@ impl<B: BroadPhaseCD> ContactLcpResolvable for VolumeMapBoundary<B> {
     fn add_contact_forces(&mut self, variables: &ContactLcpVariables) {
         assert_eq!(variables.pressure.len(), self.contact_problem.len());
         assert_eq!(variables.friction.len(), self.contact_problem.len());
-
+        self.contact_problem.set_applied_iterate(variables);
         accumulate_extra_forces(
             &self.contact_problem.cells,
             &self.contact_problem.body_cell_index,
@@ -736,6 +737,62 @@ impl<B: BroadPhaseCD> ContactLcpResolvable for VolumeMapBoundary<B> {
             &residuals.tangential_velocity,
             friction_coefficient,
         )
+    }
+
+    /// Pointwise evaluation of the contact integrand of `ContactCell::build`
+    /// (`s_a · s_b`, with `s = γ*(2·φ + kernel_support_radius)`), summed over
+    /// all overlapping body pairs. Non-zero only inside the smooth transition
+    /// band or interior common to both bodies of a pair.
+    ///
+    /// Static-static pairs never generate contact cells (the broad phase skips
+    /// them), so they do not contribute here either; failed SDF evaluations
+    /// (position outside the discretized band) contribute nothing, exactly
+    /// like quadrature points in `ContactCell::build`. Unlike the contact-cell
+    /// queries below, this is evaluated fresh from the SDFs at the current
+    /// body poses, not from frozen cells of the last solve.
+    fn get_intersection_volume_density_at(&self, position: &Point3<f64>) -> f64 {
+        let kernel_support_radius = self.kernel_support_radius;
+        let mut accu = 0.;
+
+        for body_a in 0..self.boundaries.len() {
+            for body_b in (body_a + 1)..self.boundaries.len() {
+                if !self.boundaries[body_a].is_dynamic() && !self.boundaries[body_b].is_dynamic() {
+                    continue;
+                }
+
+                let Ok(phi_a) = self.boundaries[body_a].signed_distance(position) else {
+                    continue;
+                };
+                let Ok(phi_b) = self.boundaries[body_b].signed_distance(position) else {
+                    continue;
+                };
+
+                let s_a = cubic_extension_fn(
+                    CONTACT_SDF_SCALING * phi_a + kernel_support_radius,
+                    kernel_support_radius,
+                );
+                let s_b = cubic_extension_fn(
+                    CONTACT_SDF_SCALING * phi_b + kernel_support_radius,
+                    kernel_support_radius,
+                );
+                accu += s_a.max(0.) * s_b.max(0.);
+            }
+        }
+        accu
+    }
+
+    /// Maximum contact-cell pressure over all cells whose bounds contain the
+    /// position (bounds frozen from the most recent solve; `0.` outside every
+    /// cell).
+    fn get_contact_cell_pressure_at(&self, position: &Point3<f64>) -> f64 {
+        self.contact_problem.max_pressure_at(position)
+    }
+
+    /// Maximum contact-cell friction magnitude ‖λ_c‖ over all cells whose bounds
+    /// contain the position (bounds frozen from the most recent solve; `0.`
+    /// outside every cell).
+    fn get_contact_cell_friction_norm_at(&self, position: &Point3<f64>) -> f64 {
+        self.contact_problem.max_friction_norm_at(position)
     }
 }
 
@@ -1143,6 +1200,18 @@ impl Boundary for BoundaryType {
 
     fn neighbor_contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
         self.boundary_neighbor_list().contr_grads_of(id)
+    }
+
+    fn get_signed_distance_at(&self, position: &Point3<f64>) -> Result<f64, EvaluationError> {
+        self.signed_distance(position)
+    }
+
+    fn get_signed_distance_gradient_norm_at(
+        &self,
+        position: &Point3<f64>,
+    ) -> Result<f64, EvaluationError> {
+        self.signed_distance_gradient(position)
+            .map(|sdg| sdg.norm())
     }
 }
 
