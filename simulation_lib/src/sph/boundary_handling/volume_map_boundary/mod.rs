@@ -54,7 +54,6 @@ pub struct VolumeMapBoundary<B: BroadPhaseCD = BvhBroadPhase> {
     rest_density_grid_spacing: f64,
     kernel_support_radius: f64,
     contact_problem: ContactProblem,
-    // contact_iterate: ContactIterate,
 }
 
 impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
@@ -129,9 +128,6 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
             self.kernel_support_radius,
             time_increment,
         );
-
-        // self.contact_iterate.reset(self.contact_problem.len());
-        // self.reset_extra_forces();
     }
 }
 
@@ -453,24 +449,24 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                 })
                 .collect();
 
-            #[cfg(feature = "logging")]
-            {
-                let (mut gmin, mut gmax, mut n) = (f64::INFINITY, 0.0_f64, 0usize);
-                for (r, pos) in results.iter().zip(positions) {
-                    if let Some((sd, g)) = r.grad_norm
-                        && sd < search_range
-                    {
-                        // Wandnähe = im Kernel-Support
-                        gmin = gmin.min(g);
-                        gmax = gmax.max(g);
-                        n += 1;
-                        if !(0.5..2.0).contains(&g) {
-                            tracing::warn!(sd, grad_norm = g, ?pos, "eikonal deviation");
-                        }
-                    }
-                }
-                tracing::debug!(n, gmin, gmax, "grad norm near wall");
-            }
+            // #[cfg(feature = "logging")]
+            // {
+            //     let (mut gmin, mut gmax, mut n) = (f64::INFINITY, 0.0_f64, 0usize);
+            //     for (r, pos) in results.iter().zip(positions) {
+            //         if let Some((sd, g)) = r.grad_norm
+            //             && sd < search_range
+            //         {
+            //             // Wandnähe = im Kernel-Support
+            //             gmin = gmin.min(g);
+            //             gmax = gmax.max(g);
+            //             n += 1;
+            //             if !(0.5..2.0).contains(&g) {
+            //                 tracing::warn!(sd, grad_norm = g, ?pos, "eikonal deviation");
+            //             }
+            //         }
+            //     }
+            //     tracing::debug!(n, gmin, gmax, "grad norm near wall");
+            // }
 
             // Sequential write-back
             b.boundary_neighbor_list_mut()

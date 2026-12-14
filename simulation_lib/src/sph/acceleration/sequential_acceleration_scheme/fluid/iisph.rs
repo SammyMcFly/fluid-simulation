@@ -332,9 +332,7 @@ impl IISPH {
                     || self.a_ff[id] < -self.min_diagonal_element
                 {
                     let p_next_iter = self.relaxation_factor * self.s_f[id] / self.a_ff[id];
-                    // particle.set_pressure(0.); // TODO remove
                     if clamp_pressure {
-                        // TODO uncomment
                         *id_pressure = p_next_iter.max(0.);
                     } else {
                         *id_pressure = p_next_iter;

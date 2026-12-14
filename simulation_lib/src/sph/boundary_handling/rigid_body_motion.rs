@@ -54,7 +54,8 @@ impl RigidBodyMotion {
     ) -> Self {
         assert_ne!(mass, 0., "Rigid body mass cannot be zero.");
         let r = orientation.to_rotation_matrix();
-        let inertia_tensor_world = r.matrix() * inertia_tensor_body * r.matrix().transpose();
+        let rm = r.matrix();
+        let inertia_tensor_world = rm * inertia_tensor_body * rm.transpose();
         let mut motion = Self {
             mass,
             inertia_tensor_inv_body,
@@ -82,8 +83,8 @@ impl RigidBodyMotion {
     /// `new`, `step_forward_in_time` and `restore_from_checkpoint`.
     fn update_derived_variables(&mut self) {
         let r = self.orientation.to_rotation_matrix();
-        self.inertia_tensor_inv_world =
-            r.matrix() * self.inertia_tensor_inv_body * r.matrix().transpose();
+        let rm = r.matrix();
+        self.inertia_tensor_inv_world = rm * self.inertia_tensor_inv_body * rm.transpose();
         self.angular_velocity = self.inertia_tensor_inv_world * self.angular_momentum;
     }
 

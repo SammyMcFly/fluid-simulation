@@ -376,7 +376,7 @@ impl<
     }
 
     fn get_fluid_surface(&self) -> Vec<(u32, RenderMesh)> {
-        // TODO handle inhomogeneous rest volumes
+        // TODO: support inhomogeneous rest volumes
         self.fluid.reconstruct_surfaces(
             self.parameters.rest_density_grid_spacing,
             self.fluid.rest_volume[0],

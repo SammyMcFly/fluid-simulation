@@ -9,8 +9,14 @@ use num_traits::Zero;
 use crate::iteration::fold_reduce;
 
 /// Create a vector from location 'from' towards location 'towards'
+#[inline]
 pub fn vector(from: &Point3<f64>, towards: &Point3<f64>) -> Vector3<f64> {
     towards - from
+}
+
+#[inline]
+pub fn ball_volume(radius: f64) -> f64 {
+    4.0 / 3.0 * std::f64::consts::PI * radius.powi(3)
 }
 
 pub fn euler_deg_to_quaternion(euler_deg: [f64; 3]) -> UnitQuaternion<f64> {

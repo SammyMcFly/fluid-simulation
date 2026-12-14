@@ -160,9 +160,7 @@ impl LCPSPH {
         boundary.reset_extra_forces();
         fluid_it.reset_force::<K>(fluid);
         fluid_it.init_velocity::<K>(fluid, params);
-        boundary.feature_iter_mut().for_each(|id_b| {
-            id_b.calculate_predicted_velocities(params.time_increment);
-        });
+        boundary.calculate_pred_velocities(params.time_increment);
         fluid_it.init_residual::<K>(fluid, boundary, params);
 
         assert!(
