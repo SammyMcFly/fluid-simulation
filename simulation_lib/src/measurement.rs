@@ -69,7 +69,7 @@ pub struct Measurement {
     pub rest_density_grid_spacing: f64,
     /// Kernel support radius
     pub kernel_support_radius: f64,
-    pub time_step_size: f64,
+    pub time_increment: f64, // TODO
     pub target_density_error: f64,
     pub solver_iterations: u32,
     pub relaxation_factor: f64,

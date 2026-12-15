@@ -30,7 +30,7 @@ fn sample_measurement(time: f64) -> Measurement {
         fluid_depth: 3.0,
         rest_density_grid_spacing: 0.025,
         kernel_support_radius: 0.05,
-        time_step_size: 0.001,
+        time_increment: 0.001,
         target_density_error: 0.1,
         solver_iterations: 7,
         relaxation_factor: 0.5,
@@ -52,7 +52,7 @@ fn assert_measurement_eq(actual: &Measurement, expected: &Measurement) {
     assert!((actual.fluid_depth - expected.fluid_depth).abs() < 1e-12);
     assert!((actual.rest_density_grid_spacing - expected.rest_density_grid_spacing).abs() < 1e-12);
     assert!((actual.kernel_support_radius - expected.kernel_support_radius).abs() < 1e-12);
-    assert!((actual.time_step_size - expected.time_step_size).abs() < 1e-12);
+    assert!((actual.time_increment - expected.time_increment).abs() < 1e-12);
     assert!((actual.target_density_error - expected.target_density_error).abs() < 1e-12);
     assert_eq!(actual.solver_iterations, expected.solver_iterations);
     assert!((actual.relaxation_factor - expected.relaxation_factor).abs() < 1e-12);
@@ -131,7 +131,7 @@ fn measurement_default_has_all_zero_fields() {
     assert_eq!(m.fluid_depth, 0.0);
     assert_eq!(m.rest_density_grid_spacing, 0.0);
     assert_eq!(m.kernel_support_radius, 0.0);
-    assert_eq!(m.time_step_size, 0.0);
+    assert_eq!(m.time_increment, 0.0);
     assert_eq!(m.target_density_error, 0.0);
     assert_eq!(m.solver_iterations, 0);
     assert_eq!(m.relaxation_factor, 0.0);

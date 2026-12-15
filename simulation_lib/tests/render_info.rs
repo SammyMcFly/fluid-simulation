@@ -73,7 +73,7 @@ fn sample_measurement() -> Measurement {
         fluid_depth: 3.0,
         rest_density_grid_spacing: 0.05,
         kernel_support_radius: 0.1,
-        time_step_size: 0.001,
+        time_increment: 0.001,
         target_density_error: 0.01,
         solver_iterations: 5,
         relaxation_factor: 0.5,

@@ -330,7 +330,7 @@ impl<
         let mut boundary = {
             let mut boundary = B::new();
             boundary.configure(&VmParameters {
-                discretization_cell_size: params.discretization_cell_size,
+                discretization_cell_size: params.cubic_serendipity_cell_size,
                 volume_map_quadrature_degree: params.gauss_legendre_quadrature_degree,
                 contact_quadrature_degree: params.contact_handling_gauss_legendre_quadrature_degree,
                 contact_cell_size_factor: params.contact_cell_size_factor,
@@ -514,7 +514,7 @@ impl<
             cfl_number_rigid: params.cfl_number_rigid,
             rest_density_grid_spacing: params.rest_density_grid_spacing,
             kernel_support_radius: params.kernel_support_radius,
-            discretizaton_cell_size: params.discretization_cell_size,
+            discretizaton_cell_size: params.cubic_serendipity_cell_size,
             fluid_viscosity: params.fluid_viscosity,
             boundary_viscosity: params.boundary_viscosity,
             boundary_pressure_acceleration_weighting: params
@@ -704,7 +704,7 @@ mod tests {
             fluid: vec![],
             rest_density_grid_spacing: 0.3,
             kernel_support_radius: 1.0,
-            discretization_cell_size: 4.,
+            cubic_serendipity_cell_size: 4.,
             disable_particles_below: -1e9,
             fluid_viscosity: 0.0,
             boundary_viscosity: 0.0,
@@ -740,7 +740,7 @@ mod tests {
             params.cfl_number_rigid,
             params.rest_density_grid_spacing,
             params.kernel_support_radius,
-            params.discretization_cell_size,
+            params.cubic_serendipity_cell_size,
             params.disable_particles_below,
             params.fluid_viscosity,
             params.boundary_viscosity,
@@ -1035,7 +1035,7 @@ mod tests {
     fn dynamic_scene_still_constructs_with_a_contact_capable_handling() {
         let mut params = make_solver_params();
         params.rest_density_grid_spacing = 2.0;
-        params.discretization_cell_size = 4.0;
+        params.cubic_serendipity_cell_size = 4.0;
         params.kernel_support_radius = 1.0;
         let scene = scene_with_contact_pair("setup_gate_pair_volume_map.obj");
 

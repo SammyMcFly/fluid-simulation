@@ -240,7 +240,7 @@ impl InstanceStore {
         if self.active {
             self.info_buffer[self.current_index]
                 .measurement
-                .time_step_size as f32
+                .time_increment as f32
         } else {
             0.0
         }
@@ -373,7 +373,7 @@ impl InstanceStore {
                 let mut remaining = interval
                     - self.info_buffer[self.current_index]
                         .measurement
-                        .time_step_size as f32;
+                        .time_increment as f32;
                 while remaining >= 0.0 {
                     if self.next_index(forward, looped_playback) {
                         if taken > 0 {
@@ -385,7 +385,7 @@ impl InstanceStore {
                     taken += 1;
                     remaining -= self.info_buffer[self.current_index]
                         .measurement
-                        .time_step_size as f32;
+                        .time_increment as f32;
                 }
                 if taken > 0 {
                     let discarded = self.activate(discard_past);

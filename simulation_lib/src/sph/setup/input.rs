@@ -210,7 +210,7 @@ pub struct Parameters {
 
     /// Volume Map cubic serendipity discretization cell size in
     /// units of rest_density_grid_spacing.
-    pub discretization_cell_size: f64,
+    pub cubic_serendipity_cell_size: f64,
 
     /// Height threshold below which particles are deactivated.
     ///

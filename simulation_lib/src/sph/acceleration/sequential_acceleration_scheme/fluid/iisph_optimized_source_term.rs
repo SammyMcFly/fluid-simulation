@@ -313,7 +313,7 @@ mod tests {
             fluid: vec![],
             rest_density_grid_spacing: 0.3,
             kernel_support_radius: 1.0,
-            discretization_cell_size: 1.0,
+            cubic_serendipity_cell_size: 1.0,
             disable_particles_below: -1e9,
             fluid_viscosity: 0.0,
             boundary_viscosity: 0.0,

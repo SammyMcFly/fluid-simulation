@@ -243,7 +243,7 @@ fn take_measurement_time_step_size_matches_the_fixed_time_increment() {
     let system = build_system(&scene, &params);
 
     assert_eq!(
-        system.take_measurement().time_step_size,
+        system.take_measurement().time_increment,
         params.time_increment
     );
 

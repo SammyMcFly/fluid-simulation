@@ -181,7 +181,7 @@ impl<
             fluid_depth: self.properties.fluid_depth,
             rest_density_grid_spacing: self.parameters.rest_density_grid_spacing,
             kernel_support_radius: self.parameters.kernel_support_radius,
-            time_step_size: self.parameters.time_increment,
+            time_increment: self.parameters.time_increment,
             target_density_error: solver_info.target_density_error,
             solver_iterations: solver_info.solver_iterations,
             relaxation_factor: solver_info.relaxation_factor,
