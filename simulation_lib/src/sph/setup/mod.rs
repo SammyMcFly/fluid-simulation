@@ -5,11 +5,12 @@ pub mod input;
 
 use std::collections::HashMap;
 
-use input::{Parameters, Procedures, Scene};
+use input::{FluidDepthDef, Parameters, Procedures, Scene, StaticBoundaryDef};
 
 use crate::neighbor_search::NeighborSearch;
 use crate::neighbor_search::*;
 use crate::sph::acceleration::AccelerationScheme;
+use crate::sph::acceleration::helpers::gravity::GravityMode;
 use crate::sph::acceleration::sequential_acceleration_scheme::boundary_contact::*;
 use crate::sph::acceleration::sequential_acceleration_scheme::fluid::*;
 use crate::sph::acceleration::sequential_acceleration_scheme::*;
@@ -101,8 +102,100 @@ pub enum SetupError {
     )]
     RigidContactUnsupportedByScheme,
 
+    /// The scene declares `fluid_depth` on more than one boundary; at
+    /// most one boundary — the one enclosing the fluid — may define it.
+    #[error(
+        "fluid_depth is defined by boundaries {boundaries:?}; at most one boundary may \
+         define it — the one enclosing the fluid"
+    )]
+    AmbiguousFluidDepth { boundaries: Vec<u32> },
+
+    /// The scene declares `fluid_depth` on a `[[boundary.dynamic]]` entry.
+    ///
+    /// A volume→depth relation is not pose-invariant under rigid motion:
+    /// tipping the container changes the world-frame depth without
+    /// changing the fluid volume, so the definition must live on a static
+    /// boundary.
+    #[error(
+        "fluid_depth is not supported on dynamic boundary {boundary_id} (not pose-invariant); \
+         declare it on a static boundary instead"
+    )]
+    FluidDepthOnDynamicBoundary { boundary_id: u32 },
+
+    /// The scene declares `fluid_depth` under a non-uniform gravity mode,
+    /// where a scalar rest depth along world `-z` is meaningless.
+    #[error(
+        "fluid_depth is only meaningful with uniform (=-z) gravity, not the configured \
+         gravity_mode"
+    )]
+    FluidDepthUnsupportedGravity,
+
+    /// The `fluid_depth` definition on `boundary_id` could not be resolved:
+    /// a parameter outside its domain, or an unfillable cavity mesh for
+    /// `fill_curve`. The message mirrors
+    /// [`FluidDepthError`](crate::sph::boundary_handling::FluidDepthError).
+    #[error("invalid fluid_depth definition on boundary {boundary_id}: {message}")]
+    InvalidFluidDepth { boundary_id: u32, message: String },
+
     #[error("Construction was interrupted via the progress callback.")]
     Interrupted(#[from] BoundaryConstructionError),
+}
+
+/// Validates the scene's `fluid_depth` declaration and hands back the
+/// unique defining static boundary, without touching any mesh:
+///
+/// - a definition on a dynamic boundary is rejected (a volume→depth
+///   relation is not pose-invariant under rigid motion),
+/// - a definition is only meaningful under uniform (`-z`) gravity,
+/// - at most one boundary may define it — in practice, the one enclosing
+///   the whole fluid.
+///
+/// Returns `Ok(None)` when no boundary declares it ⇒ fluid depth `0.`
+/// (unknown). Pure (scene-only) so the full validation matrix can be
+/// tested without assembling meshes or a system.
+fn fluid_depth_definer(
+    scene: &Scene,
+) -> Result<Option<(&StaticBoundaryDef, &FluidDepthDef)>, SetupError> {
+    if let Some(def) = scene
+        .boundary
+        .dynamic
+        .iter()
+        .find(|b| b.fluid_depth.is_some())
+    {
+        return Err(SetupError::FluidDepthOnDynamicBoundary {
+            boundary_id: def.boundary_id,
+        });
+    }
+
+    let mut definers = scene
+        .boundary
+        .statics
+        .iter()
+        .filter(|b| b.fluid_depth.is_some());
+    let definer = match (definers.next(), definers.next()) {
+        (None, _) => return Ok(None),
+        (Some(definer), None) => definer,
+        (Some(_), Some(_)) => {
+            return Err(SetupError::AmbiguousFluidDepth {
+                boundaries: scene
+                    .boundary
+                    .statics
+                    .iter()
+                    .filter(|b| b.fluid_depth.is_some())
+                    .map(|b| b.boundary_id)
+                    .collect(),
+            });
+        }
+    };
+    if !matches!(scene.gravity_mode, GravityMode::Uniform) {
+        return Err(SetupError::FluidDepthUnsupportedGravity);
+    }
+
+    let def = definer
+        .fluid_depth
+        .as_ref()
+        .expect("the definers filter guarantees a present definition");
+    Ok(Some((definer, def)))
 }
 
 /// Reborrows an `Option<&mut dyn FnMut(f64)>` for a single call, without
@@ -218,6 +311,21 @@ impl<
             fluid
         };
 
+        // Validate the scene's fluid-depth declaration before any boundary
+        // mesh work: dynamic-boundary, gravity and uniqueness violations
+        // must fail fast, not after sampled/discretized meshes were built.
+        // The returned definer is not consumed here — the statics loop
+        // below re-identifies the (unique) definer by the `fluid_depth`
+        // key so it can resolve the model from the already transformed
+        // mesh clone it hands to the handling.
+        fluid_depth_definer(scene)?;
+
+        // Resolved fluid-depth model of the scene's unique `fluid_depth`
+        // definer; full once its boundary's mesh has been transformed by
+        // `add_static_boundary` below, stored on the handling after the
+        // setup validations.
+        let mut fluid_depth_model: Option<FluidDepthModel> = None;
+
         // load boundary
         let mut boundary = {
             let mut boundary = B::new();
@@ -241,6 +349,27 @@ impl<
                     params.discretization_cell_size,
                     reborrow_progress(&mut progress_cb),
                 )?;
+
+                // Resolve the scene's `fluid_depth` definition (validated
+                // unique above) against the boundary's *now transformed*
+                // mesh — the same clone the handling just consumed.
+                if let Some(def) = b.fluid_depth.as_ref() {
+                    let model = FluidDepthModel::build(def, &mut mesh).map_err(|e| {
+                        SetupError::InvalidFluidDepth {
+                            boundary_id: b.boundary_id,
+                            message: e.to_string(),
+                        }
+                    })?;
+                    // Uniqueness was validated by `fluid_depth_definer`;
+                    // a second definition would be a bug there, not a
+                    // reason to fail the setup here.
+                    if fluid_depth_model.replace(model).is_some() {
+                        tracing::warn!(
+                            "fluid_depth model built twice; the scene-level \
+                             uniqueness validation should have rejected this"
+                        );
+                    }
+                }
             }
             // The probe doubles as the setup-time enforcement of the
             // RigidBodyMotion capability — but only when the scene
@@ -319,6 +448,14 @@ impl<
         }
         if needs_rigid_contact && !A::solves_rigid_contact() {
             return Err(SetupError::RigidContactUnsupportedByScheme);
+        }
+
+        // Store the scene-level fluid-depth model on the handling, grouped
+        // with the other validations. No handler state coupling — the model
+        // is a pure lookup table — and checkpoint resume needs no extra
+        // work: boundaries are rebuilt from the scene, the model with them.
+        if let Some(model) = fluid_depth_model {
+            boundary.set_fluid_depth_model(model);
         }
 
         // If resuming from a saved state, overwrite the boundary's dynamic state
@@ -752,6 +889,7 @@ mod tests {
             angular_velocity: [0., 0., 0.],
             scale: [1., 1., 1.],
             render_vertex_normals: VertexNormalRenderOption::default(),
+            fluid_depth: None,
         });
         scene
     }
@@ -768,6 +906,7 @@ mod tests {
             rotation_euler_deg: [0., 0., 0.],
             scale: [1., 1., 1.],
             render_vertex_normals: VertexNormalRenderOption::default(),
+            fluid_depth: None,
         });
         scene
     }
@@ -930,5 +1069,234 @@ mod tests {
             "a lone dynamic body with a contactless handling must construct: {:?}",
             result.err()
         );
+    }
+
+    // ─── fluid_depth_definer: scene-level validation ───────────────────
+
+    fn static_def_with_fluid_depth(
+        boundary_id: u32,
+        fluid_depth: FluidDepthDef,
+    ) -> StaticBoundaryDef {
+        StaticBoundaryDef {
+            mesh: "unused".into(),
+            boundary_id,
+            translation: [0., 0., 0.],
+            rotation_euler_deg: [0., 0., 0.],
+            scale: [1., 1., 1.],
+            render_vertex_normals: VertexNormalRenderOption::default(),
+            fluid_depth: Some(fluid_depth),
+        }
+    }
+
+    #[test]
+    fn fluid_depth_definer_returns_none_without_a_declaration() {
+        assert!(matches!(fluid_depth_definer(&empty_scene()), Ok(None)));
+    }
+
+    #[test]
+    fn fluid_depth_definer_ignores_gravity_without_a_declaration() {
+        // The gravity check only matters once a boundary declares
+        // fluid_depth — radial scene-level gravity alone must not fail.
+        let mut scene = empty_scene();
+        scene.gravity_mode = GravityMode::Radial {
+            center: [0., 0., 0.],
+        };
+        assert!(matches!(fluid_depth_definer(&scene), Ok(None)));
+    }
+
+    #[test]
+    fn fluid_depth_on_a_dynamic_boundary_is_rejected_first() {
+        // A dynamic definition wins over the gravity check and even over
+        // a simultaneously declared static definer: the dynamic rejection
+        // is checked first.
+        let mut scene = empty_scene();
+        scene.boundary.dynamic.push(DynamicBoundaryDef {
+            mesh: "unused".into(),
+            boundary_id: 7,
+            density: 1000.,
+            translation: [0., 0., 0.],
+            rotation_euler_deg: [0., 0., 0.],
+            velocity: [0., 0., 0.],
+            angular_velocity: [0., 0., 0.],
+            scale: [1., 1., 1.],
+            render_vertex_normals: VertexNormalRenderOption::default(),
+            fluid_depth: Some(FluidDepthDef::Constant { depth: 1. }),
+        });
+        scene.boundary.statics.push(static_def_with_fluid_depth(
+            0,
+            FluidDepthDef::Constant { depth: 1. },
+        ));
+        scene.gravity_mode = GravityMode::Radial {
+            center: [0., 0., 0.],
+        };
+
+        assert!(matches!(
+            fluid_depth_definer(&scene),
+            Err(SetupError::FluidDepthOnDynamicBoundary { boundary_id: 7 })
+        ));
+    }
+
+    #[test]
+    fn fluid_depth_with_two_static_definers_is_ambiguous() {
+        // Ambiguity is reported before the gravity check.
+        let mut scene = empty_scene();
+        scene.boundary.statics.push(static_def_with_fluid_depth(
+            3,
+            FluidDepthDef::Constant { depth: 1. },
+        ));
+        scene
+            .boundary
+            .statics
+            .push(static_def_with_fluid_depth(5, FluidDepthDef::FillCurve));
+        scene.gravity_mode = GravityMode::Radial {
+            center: [0., 0., 0.],
+        };
+
+        let Err(SetupError::AmbiguousFluidDepth { boundaries }) = fluid_depth_definer(&scene)
+        else {
+            panic!("two static definers must be rejected as ambiguous");
+        };
+        assert_eq!(boundaries, vec![3, 5]);
+    }
+
+    #[test]
+    fn fluid_depth_under_radial_gravity_is_unsupported() {
+        let mut scene = empty_scene();
+        scene
+            .boundary
+            .statics
+            .push(static_def_with_fluid_depth(0, FluidDepthDef::FillCurve));
+        scene.gravity_mode = GravityMode::Radial {
+            center: [1., 2., 3.],
+        };
+
+        assert!(matches!(
+            fluid_depth_definer(&scene),
+            Err(SetupError::FluidDepthUnsupportedGravity)
+        ));
+    }
+
+    #[test]
+    fn unique_static_definer_is_returned_with_its_definition() {
+        // A second static boundary *without* a definition must not make
+        // the declaration ambiguous — only definers count.
+        let mut scene = empty_scene();
+        scene.boundary.statics.push(static_def_with_fluid_depth(
+            4,
+            FluidDepthDef::Constant { depth: 2.5 },
+        ));
+        scene.boundary.statics.push(StaticBoundaryDef {
+            mesh: "unused".into(),
+            boundary_id: 9,
+            translation: [0., 0., 0.],
+            rotation_euler_deg: [0., 0., 0.],
+            scale: [1., 1., 1.],
+            render_vertex_normals: VertexNormalRenderOption::default(),
+            fluid_depth: None,
+        });
+
+        let (definer, def) = fluid_depth_definer(&scene)
+            .expect("a unique static definer under uniform gravity must be accepted")
+            .expect("the unique-definer branch returns Some");
+        assert_eq!(definer.boundary_id, 4);
+        assert!(matches!(def, FluidDepthDef::Constant { depth: 2.5 }));
+    }
+
+    // ─── fluid_depth: construction wiring (model store + measurement) ──
+
+    /// Standard constructor setup of an all-static scene whose sole
+    /// boundary declares `fluid_depth`: cube mesh + the given definition.
+    fn fluid_depth_scene(file_name: &str, fluid_depth: FluidDepthDef) -> Scene {
+        let mut scene = empty_scene();
+        scene
+            .meshes
+            .insert("cube".into(), write_cube_obj(file_name));
+        let mut def = static_def_with_fluid_depth(0, fluid_depth);
+        def.mesh = "cube".into();
+        scene.boundary.statics.push(def);
+        scene
+    }
+
+    #[test]
+    fn fluid_depth_constant_flows_into_measurements() {
+        // Full chain: scene definition → definer validation → model build
+        // → store on the handling → per-step probe in `update()` →
+        // `Measurement::fluid_depth`. The constant variant ignores the
+        // (here: empty) rest volumes, so the asserted 3.0 can only come
+        // from the stored model.
+        let params = make_solver_params();
+        let scene = fluid_depth_scene(
+            "setup_fluid_depth_e2e.obj",
+            FluidDepthDef::Constant { depth: 3.0 },
+        );
+        let procs = sequential_procs(BoundaryHandlingVariant::StaticSampleBoundary);
+
+        let constructor = SystemConstructor::<
+            CubicBSpline3D,
+            ExplicitEuler,
+            SequentialLcp,
+            SpatialHashing,
+            StaticSampleBoundary,
+        >::new(&procs, &params, &scene, None, None)
+        .expect("a scene with a valid fluid_depth definition must construct");
+
+        let mut system = System::<
+            CubicBSpline3D,
+            ExplicitEuler,
+            SequentialLcp,
+            SpatialHashing,
+            StaticSampleBoundary,
+        >::new_boxed(constructor);
+        system.step_forward_in_time();
+        assert_eq!(system.take_measurement().fluid_depth, 3.0);
+    }
+
+    #[test]
+    fn fluid_depth_fill_curve_model_is_stored_on_the_handling() {
+        // Probes the constructor's store path with the mesh-bound
+        // variant: the model must have been built from the boundary's
+        // (untransformed) cube mesh and be retrievable through the
+        // handling. The side-2 cube has cross-section 4, so V = 4 must
+        // invert to depth 1 exactly.
+        let params = make_solver_params();
+        let scene = fluid_depth_scene("setup_fluid_depth_store.obj", FluidDepthDef::FillCurve);
+        let procs = sequential_procs(BoundaryHandlingVariant::StaticSampleBoundary);
+
+        let constructor = SystemConstructor::<
+            CubicBSpline3D,
+            ExplicitEuler,
+            SequentialLcp,
+            SpatialHashing,
+            StaticSampleBoundary,
+        >::new(&procs, &params, &scene, None, None)
+        .expect("fill_curve against a closed cube must construct");
+
+        let volumes = std::collections::BTreeMap::from([(0u32, 4.0)]);
+        assert_eq!(constructor.boundary.get_fluid_depth(&volumes), 1.0);
+    }
+
+    #[test]
+    fn invalid_fluid_depth_parameter_fails_construction() {
+        // Parameter-domain errors surface as `InvalidFluidDepth` naming
+        // the defining boundary, not as a panic mid-construction.
+        let params = make_solver_params();
+        let scene = fluid_depth_scene(
+            "setup_fluid_depth_invalid.obj",
+            FluidDepthDef::Constant { depth: -1.0 },
+        );
+        let procs = sequential_procs(BoundaryHandlingVariant::StaticSampleBoundary);
+
+        let result = SystemConstructor::<
+            CubicBSpline3D,
+            ExplicitEuler,
+            SequentialLcp,
+            SpatialHashing,
+            StaticSampleBoundary,
+        >::new(&procs, &params, &scene, None, None);
+
+        assert!(matches!(
+            result,
+            Err(SetupError::InvalidFluidDepth { boundary_id: 0, .. })
+        ));
     }
 }

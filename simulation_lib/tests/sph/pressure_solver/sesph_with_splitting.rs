@@ -267,9 +267,6 @@ impl BoundaryHandling for MockBoundary {
         });
     }
     fn step_forward_in_time(&mut self, _dt: f64) {}
-    fn get_fluid_depth(&self, _v: f64) -> f64 {
-        0.0
-    }
     fn get_visualization(&self, _s: &BoundaryVisualization) -> BoundaryVisualization {
         unimplemented!("not exercised by SESPHwSplitting tests")
     }

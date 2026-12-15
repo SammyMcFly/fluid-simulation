@@ -113,6 +113,26 @@ does). Scenes without pair potential pair with any handling: their contact
 side degenerates to an empty one (an early-out in the sequential contact
 stage, `EmptyRigidContact` in the monolithic solve).
 
+### Fluid depth
+
+A scene may declare how the rest depth of the fluid column follows from
+the fluid's rest volume, on at most one `[[boundary.static]]` entry — in
+practice the boundary enclosing the fluid:
+
+```toml
+[[boundary.static]]
+mesh = "container"
+fluid_depth = "fill_curve"                               # volume→depth from this boundary's own mesh
+# alternatives:
+# fluid_depth = { constant = { depth = 3.0 } }           # pinned nominal depth
+# fluid_depth = { linear = { cross_section = 100.0 } }   # depth = V_total / A
+```
+
+Definitions on dynamic boundaries, definitions under non-uniform gravity,
+and a second declaring boundary are rejected at construction. The resolved
+depth is evaluated once per time step and exposed via
+`Measurement::fluid_depth` (`0` = undefined).
+
 ### Assembly from configuration
 
 `setup::new_boxed_system3d` selects concrete implementations from the

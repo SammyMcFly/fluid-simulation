@@ -1,6 +1,7 @@
 //! Implicit frictional boundary handling via volume maps
 mod rigid_contact;
 
+use std::collections::BTreeMap;
 use std::slice::SliceIndex;
 
 use nalgebra::{Isometry3, Matrix3, Point3, Vector3};
@@ -23,7 +24,7 @@ use crate::sph::boundary_handling::volume_map_boundary::rigid_contact::{
 };
 use crate::sph::boundary_handling::{
     Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryFeature, BoundaryHandling,
-    ContactInspectable, ContactLcpMerit, ContactLcpResiduals, ContactLcpVariables,
+    ContactInspectable, ContactLcpMerit, ContactLcpResiduals, ContactLcpVariables, FluidDepthModel,
     ForceOntoBoundary, RequestMode, RigidBodyContactProtocol, RigidBodyMotion,
     RigidBodyMotionCheckpoint, RigidBodyMotionHandling, SignedDistanceQueryable,
 };
@@ -50,6 +51,10 @@ pub struct VolumeMapBoundary<B: BroadPhaseCD = BvhBroadPhase> {
     rest_density_grid_spacing: f64,
     kernel_support_radius: f64,
     contact_problem: ContactProblem,
+    /// Resolved scene-level fluid-depth model (the `fluid_depth` TOML key,
+    /// `None` when no boundary declares it). See
+    /// [`BoundaryHandling::get_fluid_depth`].
+    fluid_depth: Option<FluidDepthModel>,
 }
 
 impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
@@ -136,6 +141,24 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
 
     fn is_empty(&self) -> bool {
         self.boundaries.is_empty()
+    }
+
+    fn get_fluid_depth(&self, fluid_volumes: &BTreeMap<u32, f64>) -> f64 {
+        self.fluid_depth
+            .as_ref()
+            .map_or(0., |model| model.depth(fluid_volumes))
+    }
+
+    fn set_fluid_depth_model(&mut self, model: FluidDepthModel) {
+        // A second store contradicts the scene-level uniqueness validation
+        // in `SystemConstructor::new`; never a reason to fail a simulation
+        // that far in, so warn and let the latest declaration win.
+        if self.fluid_depth.replace(model).is_some() {
+            tracing::warn!(
+                "fluid_depth model stored twice on VolumeMapBoundary; \
+                           the scene-level uniqueness check should have rejected this"
+            );
+        }
     }
 
     fn add_static_boundary(
@@ -2443,6 +2466,7 @@ mod tests {
             rest_density_grid_spacing: 0.0,
             kernel_support_radius: 0.2,
             contact_problem: ContactProblem::default(),
+            fluid_depth: None,
         };
 
         let within_range = 0.5;
@@ -2568,6 +2592,7 @@ mod tests {
             rest_density_grid_spacing: 0.0,
             kernel_support_radius: 0.0,
             contact_problem: ContactProblem::default(),
+            fluid_depth: None,
         };
 
         let within_range = 0.5;

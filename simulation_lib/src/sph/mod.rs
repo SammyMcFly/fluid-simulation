@@ -779,6 +779,17 @@ impl<
         );
         // update properties
         self.properties.update(self.calc_average_mass_density());
+        // Rest depth of the fluid column, from the scene-level
+        // `fluid_depth` definition on the boundary enclosing the fluid.
+        // Evaluated per step (a cheap table lookup or a division): the
+        // fluid's rest volume is constant during a run, but per-step
+        // evaluation stays correct when samples are dropped or a scene is
+        // reloaded, and keeps `Measurement::fluid_depth` fresh without any
+        // staleness bookkeeping.
+        self.properties.set_fluid_depth(
+            self.boundary
+                .get_fluid_depth(&self.fluid.rest_volume_by_id()),
+        );
         // // take and store additional measurements
         // if self.time() >= 2.0 && self.time() < 2.1 {
         //     let _ = self.save_pressure_profile();
@@ -791,6 +802,12 @@ impl<
 #[derive(Debug, Clone, Default)]
 pub struct CurrentSystemProperties {
     average_density: f64,
+    /// Rest depth of the fluid column (vertical distance between the
+    /// fluid's free surface at rest and the lowest interior point of the
+    /// defining boundary's cavity). Refreshed per step in [`Self::set_fluid_depth`]
+    /// from the boundary handling's scene-level `fluid_depth` model;
+    /// `0.` = unknown/undefined. Feeds
+    /// [`Measurement::fluid_depth`](crate::measurement::Measurement::fluid_depth).
     fluid_depth: f64,
     /// wall clock time passed calculating current time step
     time_step_wall_clock_time: f64,

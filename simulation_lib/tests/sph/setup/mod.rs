@@ -307,6 +307,7 @@ fn system_constructor_rejects_iisphwost_with_a_dynamic_boundary() {
             angular_velocity: [0.0, 0.0, 0.0],
             scale: [1.0, 1.0, 1.0],
             render_vertex_normals: VertexNormalRenderOption::FaceNormals,
+            fluid_depth: None,
         }],
     };
     let params = make_parameters(vec![]);
@@ -486,6 +487,7 @@ fn new_boxed_system3d_builds_with_an_actual_static_boundary_mesh() {
             rotation_euler_deg: [0.0, 0.0, 0.0],
             scale: [1.0, 1.0, 1.0],
             render_vertex_normals: VertexNormalRenderOption::FaceNormals,
+            fluid_depth: None,
         }],
         dynamic: vec![],
     };

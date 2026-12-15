@@ -1,4 +1,6 @@
 //! Implicit frictional boundary handling via volume maps
+use std::collections::BTreeMap;
+
 use nalgebra::{Isometry3, Matrix3, Point3, Vector3};
 use parry3d_f64::mass_properties::MassProperties;
 use parry3d_f64::shape::Shape;
@@ -12,7 +14,7 @@ use crate::render_info::RenderPose;
 use crate::render_info::{BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization};
 use crate::sph::boundary_handling::{
     Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryFeature, BoundaryHandling,
-    ForceOntoBoundary, RequestMode, RigidBodyMotion, RigidBodyMotionCheckpoint,
+    FluidDepthModel, ForceOntoBoundary, RequestMode, RigidBodyMotion, RigidBodyMotionCheckpoint,
     RigidBodyMotionHandling,
 };
 use crate::sph::fluid::Len;
@@ -30,6 +32,10 @@ use crate::utilities::vector;
 pub struct StaticSampleBoundary {
     /// Boundary samples
     boundaries: Vec<BoundaryType>,
+    /// Resolved scene-level fluid-depth model (the `fluid_depth` TOML key,
+    /// `None` when no boundary declares it). See
+    /// [`BoundaryHandling::get_fluid_depth`].
+    fluid_depth: Option<FluidDepthModel>,
     // List of boundary neighbors
     // boundary_neighbor_list: NeighborList,
     // /// Boundary parameters
@@ -44,6 +50,24 @@ impl BoundaryHandling for StaticSampleBoundary {
 
     fn is_empty(&self) -> bool {
         self.boundaries.is_empty()
+    }
+
+    fn get_fluid_depth(&self, fluid_volumes: &BTreeMap<u32, f64>) -> f64 {
+        self.fluid_depth
+            .as_ref()
+            .map_or(0., |model| model.depth(fluid_volumes))
+    }
+
+    fn set_fluid_depth_model(&mut self, model: FluidDepthModel) {
+        // A second store contradicts the scene-level uniqueness validation
+        // in `SystemConstructor::new`; never a reason to fail a simulation
+        // that far in, so warn and let the latest declaration win.
+        if self.fluid_depth.replace(model).is_some() {
+            tracing::warn!(
+                "fluid_depth model stored twice on StaticSampleBoundary; \
+                           the scene-level uniqueness check should have rejected this"
+            );
+        }
     }
 
     // ─── Optional capabilities ────────────────────────────────────────

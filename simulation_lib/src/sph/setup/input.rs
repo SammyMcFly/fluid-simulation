@@ -485,6 +485,14 @@ pub struct StaticBoundaryDef {
     /// Defaults to [`VertexNormalRenderOption::FaceNormals`].
     #[serde(default)]
     pub render_vertex_normals: VertexNormalRenderOption,
+
+    /// How the rest depth of the fluid column follows from the fluid's rest
+    /// volume, if **this** boundary is responsible for the fluid depth.
+    ///
+    /// Optional; at most one boundary in the scene may define it (enforced
+    /// at construction). See [`FluidDepthDef`] for semantics and variants.
+    #[serde(default)]
+    pub fluid_depth: Option<FluidDepthDef>,
 }
 
 /// Dynamic boundary that acts as a rigid body, given as a `[[boundary.dynamic]]` entry.
@@ -536,6 +544,17 @@ pub struct DynamicBoundaryDef {
     /// Defaults to [`VertexNormalRenderOption::FaceNormals`].
     #[serde(default)]
     pub render_vertex_normals: VertexNormalRenderOption,
+
+    /// How the rest depth of the fluid column follows from the fluid's rest
+    /// volume, if **this** boundary is responsible for the fluid depth.
+    ///
+    /// Parses symmetrically to [`StaticBoundaryDef::fluid_depth`] so the
+    /// error is a clear setup-time rejection rather than a checkout-time
+    /// `deny_unknown_fields` surprise — but dynamic definitions are
+    /// **rejected at construction**: a volume→depth relation is not
+    /// pose-invariant under rigid motion. Declare it on a static boundary.
+    #[serde(default)]
+    pub fluid_depth: Option<FluidDepthDef>,
 }
 
 /// Method used to derive vertex normals of a boundary mesh for shading.
@@ -552,6 +571,55 @@ pub enum VertexNormalRenderOption {
     ///
     /// Suitable for curved geometry such as spheres and cylinders.
     AngleWeightedPseudoNormals,
+}
+
+/// How the rest depth of the fluid column follows from the fluid's rest
+/// volume, declared in the scene on the boundary that encloses the fluid —
+/// the user decides which boundary is responsible; in practice that is the
+/// boundary enclosing the whole fluid.
+///
+/// A scene-level property consumed by
+/// [`BoundaryHandling::get_fluid_depth`](crate::sph::boundary_handling::BoundaryHandling::get_fluid_depth):
+/// the depth of free-surface rise in the defining boundary's cavity given
+/// the active samples' total rest volume. **At most one boundary per scene
+/// may define it** (enforced at system construction, along with the rules
+/// below). Absent everywhere ⇒ depth `0.` = unknown.
+///
+/// ```toml
+/// [[boundary.static]]
+/// mesh = "container"
+/// fluid_depth = "fill_curve"                                # from this boundary's own mesh
+/// # alternatives:
+/// fluid_depth = { constant = { depth = 3.0 } }              # nominal/pinned depth
+/// fluid_depth = { linear = { cross_section = 100.0 } }      # depth = V_total / A
+/// ```
+///
+/// Only meaningful with uniform (`-z`) gravity: a definition on a dynamic
+/// boundary is rejected at construction (a volume→depth relation is not
+/// pose-invariant under rigid motion), and so is a definition combined
+/// with `GravityMode::Radial`.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum FluidDepthDef {
+    /// Precompute a monotone height→cumulative-volume table from this
+    /// boundary's transformed mesh — i.e. its closed cavity — and derive
+    /// the depth by table inversion. No user math required; exact within
+    /// the table's sampling resolution.
+    FillCurve,
+    /// A fixed depth, e.g. the nominal depth of a fluid block in a scene
+    /// without a closed container, or an exact analytic reference value
+    /// against which a `fill_curve` can be cross-checked.
+    Constant {
+        /// Rest depth of the fluid column. Must be `>= 0`.
+        depth: f64,
+    },
+    /// `depth = V_total / cross_section` — a vertical-walled tank. Also the
+    /// only option for a container composed of several boundary meshes
+    /// (no single closed cavity exists to `fill_curve` against).
+    Linear {
+        /// Horizontal cross-section area of the container. Must be `> 0`.
+        cross_section: f64,
+    },
 }
 
 /// Keys of `[parameters]` that belong to the *other* `cfl_time_step` configuration,
@@ -781,6 +849,109 @@ mod tests {
         // this function doesn't actually implement.
         let w: ScaleWrapper = toml::from_str("scale = [1.0, 2.0, 3.0, 4.0]").unwrap();
         assert_eq!(w.scale, [1.0, 2.0, 3.0]);
+    }
+
+    // ─── FluidDepthDef deserialization (wire format) ───────────────────
+    //
+    // Pinned to the snake_case variant tags agreed in the scene-format
+    // plan (`fill_curve` / `constant` / `linear`), *not* to the PascalCase
+    // Rust variant names — unlike e.g. `render_vertex_normals` values,
+    // this key is new in the same revision that defines it, so no
+    // backwards compatibility keeps any other spelling alive.
+
+    /// Minimal full TOML text of a `[[boundary.static]]` entry carrying
+    /// the given `fluid_depth` line(s).
+    fn static_boundary_toml(fluid_depth: &str) -> String {
+        format!("mesh = \"cube\"\nboundary_id = 0\n{fluid_depth}")
+    }
+
+    #[test]
+    fn fluid_depth_fill_curve_parses_from_a_bare_string() {
+        let def: StaticBoundaryDef =
+            toml::from_str(&static_boundary_toml("fluid_depth = \"fill_curve\"")).unwrap();
+        assert!(matches!(def.fluid_depth, Some(FluidDepthDef::FillCurve)));
+    }
+
+    #[test]
+    fn fluid_depth_constant_and_linear_parse_from_tables() {
+        let def: StaticBoundaryDef = toml::from_str(&static_boundary_toml(
+            "fluid_depth = { constant = { depth = 3.0 } }",
+        ))
+        .unwrap();
+        assert!(matches!(
+            def.fluid_depth,
+            Some(FluidDepthDef::Constant { depth: 3.0 })
+        ));
+
+        let def: StaticBoundaryDef = toml::from_str(&static_boundary_toml(
+            "fluid_depth = { linear = { cross_section = 12.5 } }",
+        ))
+        .unwrap();
+        assert!(matches!(
+            def.fluid_depth,
+            Some(FluidDepthDef::Linear {
+                cross_section: 12.5
+            })
+        ));
+    }
+
+    #[test]
+    fn fluid_depth_is_absent_by_default() {
+        let def: StaticBoundaryDef = toml::from_str(&static_boundary_toml("")).unwrap();
+        assert!(def.fluid_depth.is_none());
+    }
+
+    #[test]
+    fn fluid_depth_rejects_unknown_and_pascal_cased_variants() {
+        // `formula` was the dropped fourth variant — must be a hard
+        // error, never a silent ignore.
+        let err =
+            toml::from_str::<StaticBoundaryDef>(&static_boundary_toml("fluid_depth = \"formula\""))
+                .unwrap_err();
+        assert!(err.to_string().contains("unknown variant"), "{err}");
+
+        // The wire format is snake_case; the Rust variant name must not
+        // parse (and thereby cannot keep working by accident).
+        let err = toml::from_str::<StaticBoundaryDef>(&static_boundary_toml(
+            "fluid_depth = \"FillCurve\"",
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown variant"), "{err}");
+    }
+
+    #[test]
+    fn fluid_depth_rejects_unknown_and_missing_fields() {
+        // deny_unknown_fields: a typo'd `depth` key must not be silently
+        // swallowed.
+        let err = toml::from_str::<StaticBoundaryDef>(&static_boundary_toml(
+            "fluid_depth = { constant = { deph = 3.0 } }",
+        ))
+        .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("unexpected keys"), "{message}");
+        assert!(message.contains("deph"), "{message}");
+
+        // the mandatory `depth` cannot be defaulted away — the message
+        // must name the missing key
+        let err = toml::from_str::<StaticBoundaryDef>(&static_boundary_toml(
+            "fluid_depth = { constant = {} }",
+        ))
+        .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("depth"), "{message}");
+    }
+
+    #[test]
+    fn fluid_depth_parses_symmetrically_on_dynamic_boundaries() {
+        // The key must parse on `[[boundary.dynamic]]` too — it is
+        // *rejected later, at construction* (not pose-invariant), rather
+        // than tripping `deny_unknown_fields` here with a confusing
+        // "unknown field" message.
+        let def: DynamicBoundaryDef = toml::from_str(
+            "mesh = \"cube\"\nboundary_id = 0\ndensity = 1000.0\nfluid_depth = \"fill_curve\"",
+        )
+        .unwrap();
+        assert!(matches!(def.fluid_depth, Some(FluidDepthDef::FillCurve)));
     }
 
     // ─── check_time_step_keys: additional coverage ─────────────────────

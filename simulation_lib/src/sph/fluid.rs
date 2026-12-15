@@ -177,6 +177,32 @@ impl Fluid {
         self.position.len()
     }
 
+    /// Total rest volume of all samples (each sample's is
+    /// `rest_density_grid_spacing³`, assigned once in [Self::add_samples]).
+    ///
+    /// Sums over the full backing storage: samples parked inactive by
+    /// [Self::disable] are included until [Self::drop_inactive] truncates
+    /// them. After the setup-time removal in [Self::drop_samples_below]
+    /// this equals the active samples' volume.
+    pub fn total_rest_volume(&self) -> f64 {
+        self.rest_volume.iter().sum()
+    }
+
+    /// Per-phase rest volume of the **active** samples, keyed by fluid_id.
+    ///
+    /// This is the input the boundary handling's fluid-depth probe consumes
+    /// (`BoundaryHandling::get_fluid_depth`). Distinct from
+    /// [Self::total_rest_volume], which is a single sum over the full
+    /// storage: this iterates `0..[Self::len]` (num_active) only, so
+    /// inactive samples parked at the tail are never counted.
+    pub fn rest_volume_by_id(&self) -> BTreeMap<u32, f64> {
+        let mut volumes: BTreeMap<u32, f64> = BTreeMap::new();
+        for i in 0..self.len() {
+            *volumes.entry(self.fluid_id[i]).or_insert(0.) += self.rest_volume[i];
+        }
+        volumes
+    }
+
     fn disable(&mut self, id: usize) {
         assert!(id < self.num_active);
         self.num_active -= 1;
@@ -675,5 +701,60 @@ mod tests {
         assert_eq!(fluid.len(), 3);
         assert_eq!(fluid.total_len(), 3);
         assert_eq!(fluid.position[2], pos(99., 0., 0.));
+    }
+
+    #[test]
+    fn rest_volume_by_id_aggregates_per_phase() {
+        let mut fluid = raw_fluid(
+            3,
+            vec![pos(1., 0., 0.), pos(2., 0., 0.), pos(3., 0., 0.)],
+            vec![1., 2., 3.],
+        );
+        fluid.fluid_id = vec![2, 0, 0];
+        fluid.rest_volume = vec![10.0, 7.0, 3.0];
+
+        assert_eq!(
+            fluid.rest_volume_by_id(),
+            BTreeMap::from([(0, 10.0), (2, 10.0)])
+        );
+    }
+
+    #[test]
+    fn rest_volume_by_id_counts_every_phase_into_one_entry() {
+        let mut fluid = raw_fluid(
+            3,
+            vec![pos(1., 0., 0.), pos(2., 0., 0.), pos(3., 0., 0.)],
+            vec![1., 1., 1.],
+        );
+        // fluid_id defaults to 0 everywhere in `raw_fluid`: all rest
+        // volumes must merge into a single shared entry.
+        fluid.rest_volume = vec![1.0, 2.0, 3.0];
+        assert_eq!(
+            fluid.rest_volume_by_id(),
+            BTreeMap::from([(0, 6.0)]) // 1 + 2 + 3
+        );
+    }
+
+    #[test]
+    fn rest_volume_by_id_skips_parked_inactive_samples() {
+        // `disable` swaps the removed sample behind `num_active` but leaves
+        // it in the backing storage until `drop_inactive` truncates. The
+        // per-phase aggregate must count active samples only.
+        let mut fluid = raw_fluid(
+            3,
+            vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0), pos(3.0, 0.0, 0.0)],
+            vec![1.0, 1.0, 1.0],
+        );
+        fluid.rest_volume = vec![7.0, 7.0, 2.5];
+
+        fluid.disable(2); // parks the 2.0-volume sample behind num_active
+
+        assert_eq!(fluid.rest_volume_by_id(), BTreeMap::from([(0, 14.0)]));
+    }
+
+    #[test]
+    fn rest_volume_by_id_is_empty_for_empty_fluid() {
+        let fluid = Fluid::new();
+        assert!(fluid.rest_volume_by_id().is_empty());
     }
 }

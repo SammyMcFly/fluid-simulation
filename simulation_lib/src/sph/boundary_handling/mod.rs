@@ -1,14 +1,18 @@
 //! Boundary handling module
 mod capabilities;
+mod fluid_depth;
 mod rigid_body_motion;
 mod static_sample_boundary;
 mod volume_map_boundary;
+
+use std::collections::BTreeMap;
 
 use bincode::{Decode, Encode};
 pub use capabilities::{
     BoundaryFeature, ContactInspectable, EmptyRigidContact, RigidBodyContactProtocol,
     SignedDistanceQueryable,
 };
+pub use fluid_depth::{FluidDepthError, FluidDepthModel};
 use nalgebra::{Matrix3, Point3, Vector3};
 #[cfg(feature = "parallel")]
 use rayon::iter::IndexedParallelIterator;
@@ -119,11 +123,29 @@ pub trait BoundaryHandling: Send + Sync + Clone {
         Self::NAME
     }
 
-    /// Depth of the fluid body (e.g. hydrostatic depth) — a scene-level
-    /// property, independent of boundary dynamics. Default: unknown (`0.`).
-    fn get_fluid_depth(&self, _fluid_volume: f64) -> f64 {
+    /// Rest depth of the fluid column given the per-phase (`fluid_id` →
+    /// rest volume) volumes of the active fluid samples: the vertical
+    /// distance (world frame, along `-z`) between the fluid's free surface
+    /// at rest and the lowest interior point of the defining boundary's
+    /// cavity.
+    ///
+    /// A scene-level property, independent of boundary dynamics: it is
+    /// declared in the scene via `fluid_depth` on the (at most one)
+    /// boundary that encloses the fluid — see
+    /// [`FluidDepthDef`](crate::sph::setup::input::FluidDepthDef) — and
+    /// resolved into the [`FluidDepthModel`] stored via
+    /// [`Self::set_fluid_depth_model`]. Default: unknown (`0.`).
+    fn get_fluid_depth(&self, _fluid_volumes: &BTreeMap<u32, f64>) -> f64 {
         0.
     }
+
+    /// Stores the resolved scene-level [`FluidDepthModel`] on this
+    /// handling — the setup-time sink for the boundary handling's fluid
+    /// depth. Called by `SystemConstructor::new` after the scene-level
+    /// rules (uniqueness, static-only, uniform gravity) have been
+    /// validated. Default no-op: a handling that does not override this
+    /// reports fluid depth `0.` instead of storing a definition.
+    fn set_fluid_depth_model(&mut self, _model: FluidDepthModel) {}
 
     // ─── Optional capabilities ──────────────────────────────────────────
     //

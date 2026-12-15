@@ -38,3 +38,6 @@ boundary_id = 0
 translation = [0.0, 0.0, 0.0]
 scale = 20.0
 render_vertex_normals = "AngleWeightedPseudoNormals"
+# Declare this boundary (the container enclosing the fluid) as responsible
+# for the fluid depth: computed from the cavity of its own mesh.
+fluid_depth = "fill_curve"

@@ -61,7 +61,9 @@ pub struct Measurement {
     pub stiffness: f64,
     pub fluid_viscosity: f64,
     pub boundary_viscosity: f64,
-    /// Fluid depth measured in number of particles
+    /// Rest depth of the fluid column, from the scene-level `fluid_depth`
+    /// definition on the boundary enclosing the fluid; `0` = unknown
+    /// (no definition). Measured in length units, **not** in particles.
     pub fluid_depth: f64,
     /// Grid spacing when particles are ordered in a cubic grid at rest density
     pub rest_density_grid_spacing: f64,

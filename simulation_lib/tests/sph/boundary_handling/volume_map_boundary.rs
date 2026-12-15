@@ -5,11 +5,13 @@ use simulation_lib::render_info::{
 };
 use simulation_lib::sph::boundary_handling::RequestMode;
 use simulation_lib::sph::boundary_handling::{
-    BoundaryCheckpoint, BoundaryHandling, ForceOntoBoundary, VolumeMapBoundary,
+    BoundaryCheckpoint, BoundaryHandling, FluidDepthModel, ForceOntoBoundary, VolumeMapBoundary,
 };
 use simulation_lib::sph::kernel::CubicBSpline3D;
 use simulation_lib::sph::setup::input::{StaticBoundaryDef, VertexNormalRenderOption};
 use simulation_lib::utilities::triangle_mesh::{LoadedMesh, MeshContainer};
+
+use std::collections::BTreeMap;
 
 // All tests here deliberately never call `add_static_boundary`/
 // `add_dynamic_boundary` — doing so triggers the (currently unverified,
@@ -26,11 +28,22 @@ fn new_volume_maps_is_empty() {
 }
 
 #[test]
-fn get_fluid_depth_is_always_zero() {
+fn get_fluid_depth_is_zero_without_a_stored_model() {
     let vm = VolumeMapBoundary::new();
-    assert_eq!(vm.get_fluid_depth(0.0), 0.0);
-    assert_eq!(vm.get_fluid_depth(999.0), 0.0);
+    assert_eq!(vm.get_fluid_depth(&BTreeMap::new()), 0.0);
+    assert_eq!(vm.get_fluid_depth(&BTreeMap::from([(0u32, 999.0)])), 0.0);
 }
+
+#[test]
+fn stored_fluid_depth_model_feeds_the_probe() {
+    let mut vm = VolumeMapBoundary::new();
+    vm.set_fluid_depth_model(FluidDepthModel::Linear { cross_section: 2.0 });
+
+    // linear sums the per-phase map before dividing: (1 + 3) / 2 = 2.
+    let volumes = BTreeMap::from([(0u32, 1.0), (7u32, 3.0)]);
+    assert_eq!(vm.get_fluid_depth(&volumes), 2.0);
+}
+
 
 #[test]
 fn initialize_is_a_noop() {
@@ -182,6 +195,7 @@ fn add_static_boundary_builds_usable_signed_distance_and_volume_fields() {
         rotation_euler_deg: [0., 0., 0.],
         scale: [1., 1., 1.],
         render_vertex_normals: VertexNormalRenderOption::AngleWeightedPseudoNormals,
+        fluid_depth: None,
     };
 
     boundary.add_static_boundary(

@@ -5,7 +5,8 @@ use simulation_lib::render_info::{
     BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization,
 };
 use simulation_lib::sph::boundary_handling::{
-    BoundaryCheckpoint, BoundaryHandling, ForceOntoBoundary, RequestMode, StaticSampleBoundary,
+    BoundaryCheckpoint, BoundaryHandling, FluidDepthModel, ForceOntoBoundary, RequestMode,
+    StaticSampleBoundary,
 };
 use simulation_lib::sph::kernel::CubicBSpline3D;
 use simulation_lib::sph::setup::input::{
@@ -13,6 +14,8 @@ use simulation_lib::sph::setup::input::{
 };
 use simulation_lib::utilities::sampling::sample_triangle_mesh_surface;
 use simulation_lib::utilities::triangle_mesh::{LoadedMesh, MeshContainer};
+
+use std::collections::BTreeMap;
 
 const SPACING: f64 = 0.5;
 const KERNEL_SUPPORT_RADIUS: f64 = 1.2;
@@ -61,6 +64,7 @@ fn static_def(boundary_id: u32) -> StaticBoundaryDef {
         rotation_euler_deg: [0., 0., 0.],
         scale: [1., 1., 1.],
         render_vertex_normals: VertexNormalRenderOption::AngleWeightedPseudoNormals,
+        fluid_depth: None,
     }
 }
 
@@ -75,6 +79,7 @@ fn dynamic_def(boundary_id: u32, translation: [f64; 3]) -> DynamicBoundaryDef {
         angular_velocity: [0., 0., 0.],
         scale: [1., 1., 1.],
         render_vertex_normals: VertexNormalRenderOption::AngleWeightedPseudoNormals,
+        fluid_depth: None,
     }
 }
 
@@ -97,6 +102,7 @@ fn dynamic_def_moving(
         angular_velocity,
         scale: [1., 1., 1.],
         render_vertex_normals: VertexNormalRenderOption::AngleWeightedPseudoNormals,
+        fluid_depth: None,
     }
 }
 
@@ -903,7 +909,38 @@ fn restore_from_checkpoint_with_mismatched_boundary_count_is_noop() {
 // ─── get_fluid_depth ─────────────────────────────────────────────────
 
 #[test]
-fn get_fluid_depth_is_always_zero() {
+fn get_fluid_depth_is_zero_without_a_stored_model() {
     let boundary = StaticSampleBoundary::new();
-    assert_eq!(boundary.get_fluid_depth(123.0), 0.0);
+    assert_eq!(
+        boundary.get_fluid_depth(&BTreeMap::from([(0u32, 123.0)])),
+        0.0
+    );
+    assert_eq!(boundary.get_fluid_depth(&BTreeMap::new()), 0.0);
+}
+
+#[test]
+fn stored_fluid_depth_model_feeds_the_probe() {
+    let mut boundary = StaticSampleBoundary::new();
+    boundary.set_fluid_depth_model(FluidDepthModel::Constant { depth: 3.5 });
+
+    // The constant variant ignores the per-phase volumes entirely.
+    assert_eq!(
+        boundary.get_fluid_depth(&BTreeMap::from([(0u32, 8.0)])),
+        3.5
+    );
+    assert_eq!(boundary.get_fluid_depth(&BTreeMap::new()), 3.5);
+}
+
+#[test]
+fn storing_a_second_fluid_depth_model_overwrites_with_a_warning() {
+    // The scene-level uniqueness check in `SystemConstructor::new` should
+    // make this unreachable; the handling degrades to "latest wins"
+    // rather than failing a simulation this far in.
+    let mut boundary = StaticSampleBoundary::new();
+    boundary.set_fluid_depth_model(FluidDepthModel::Constant { depth: 1.0 });
+    boundary.set_fluid_depth_model(FluidDepthModel::Linear { cross_section: 4.0 });
+
+    let volumes = BTreeMap::from([(0u32, 8.0), (1u32, 8.0)]);
+    // linear: (8 + 8) / 4 = 4 — and the multiphase map must be summed
+    assert_eq!(boundary.get_fluid_depth(&volumes), 4.0);
 }
