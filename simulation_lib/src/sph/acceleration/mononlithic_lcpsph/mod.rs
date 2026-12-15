@@ -16,7 +16,7 @@ use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
 use crate::sph::acceleration::helpers::reset_acceleration;
 use crate::sph::acceleration::helpers::sph_viscosity_acceleration::add_viscosity_acceleration;
 use crate::sph::acceleration::{AccelerationScheme, SolverMeasurementInfo};
-use crate::sph::boundary_handling::BoundaryHandling;
+use crate::sph::boundary_handling::{BoundaryHandling, RigidBodyContactProtocol};
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
 use crate::sph::setup::input::Parameters;
@@ -147,6 +147,22 @@ impl AccelerationScheme for MonolithicLCPSPH {
 }
 
 impl MonolithicLCPSPH {
+    /// Re-acquire the rigid-contact protocol for one chained call inside
+    /// [`Self::solve_lcp`]: the interleaved fluid helpers also borrow
+    /// `boundary`, so a probe cannot span them and must be re-taken at
+    /// each contiguous protocol region. Past the entry probe the
+    /// capability is a validated invariant (probe answers are constant
+    /// per handling type, guarded by the capability-coherence unit
+    /// tests); absence would mean an incoherent implementation, so
+    /// require it instead of silently half-solving.
+    fn require_rigid_contact(
+        boundary: &mut impl BoundaryHandling,
+    ) -> &mut dyn RigidBodyContactProtocol {
+        boundary
+            .rigid_contact()
+            .expect("rigid contact capability validated at solve_lcp entry")
+    }
+
     pub fn solve_lcp<K: KernelFn>(
         &mut self,
         fluid: &mut Fluid,
@@ -206,12 +222,7 @@ impl MonolithicLCPSPH {
         }
 
         let p1 = fluid_pr.jacobi_step(&fluid.pressure, fluid_it, self.relaxation_factor);
-        // Re-probe — the borrow cannot span `init_residual` (see the note
-        // at the top of this method).
-        let Some(contact) = boundary.rigid_contact() else {
-            return;
-        };
-        let contact_vars_start = contact.contact_jacobi_step(
+        let contact_vars_start = Self::require_rigid_contact(boundary).contact_jacobi_step(
             &bound_it.contact_variables,
             &bound_it.contact_residuals,
             self.boundary_friction_coefficient,
@@ -278,10 +289,7 @@ impl MonolithicLCPSPH {
         {
             let fluid_pressure_jacobi =
                 fluid_pr.jacobi_step(&fluid.pressure, fluid_it, self.relaxation_factor);
-            let Some(contact) = boundary.rigid_contact() else {
-                return;
-            };
-            let contact_vars_jacobi = contact.contact_jacobi_step(
+            let contact_vars_jacobi = Self::require_rigid_contact(boundary).contact_jacobi_step(
                 &bound_it.contact_variables,
                 &bound_it.contact_residuals,
                 self.boundary_friction_coefficient,
