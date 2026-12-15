@@ -294,3 +294,62 @@ impl<const N: usize> JointNncg<N> {
         // }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The monolithic solver runs its contact blocks over zero-length
+    /// unknowns whenever the contact side is empty (a scene that cannot
+    /// produce contact pairs; see `EmptyRigidContact`); the sequential
+    /// contact stage takes an early exit instead. All block/joint
+    /// machinery must tolerate the empty run: no panics, zero gradient
+    /// norms, a degenerate `beta` of 0.
+    #[test]
+    fn nncg_machinery_tolerates_empty_blocks() {
+        let x: Vec<f64> = vec![];
+        let x_jacobi: Vec<f64> = vec![];
+
+        let (grad, norm_sq) = NncgBlock::<f64>::gradient(&x, &x_jacobi);
+        assert!(grad.is_empty());
+        assert_eq!(norm_sq, 0.);
+
+        let mut block = NncgBlock::<f64>::default();
+        block.reset(0);
+        let norm_sq = block.start(&mut Vec::<f64>::new(), &x_jacobi);
+        assert_eq!(norm_sq, 0.);
+
+        let mut joint = JointNncg::<3>::default();
+        joint.start([0., 0., 0.]);
+        assert_eq!(joint.advance([0., 0., 0.]), 0.);
+
+        // A full solver round on empty unknowns must not panic, for
+        // every variant the solvers can select.
+        for variant in [
+            LcpSolverVariant::ProjectedJacobi,
+            LcpSolverVariant::NncgClamp,
+            LcpSolverVariant::NncgReset,
+        ] {
+            let mut solver = AnyLcpSolver::<f64>::new(variant);
+            solver.reset(0);
+            let mut x: Vec<f64> = vec![];
+            assert_eq!(solver.start(&mut x, &[]), 0.);
+            solver.step(&mut x, &[], &[], 0., false, |_, candidate| Some(candidate));
+            assert!(x.is_empty());
+        }
+
+        // An empty block is trivially converged, but only after the
+        // mandatory warm-up iterations built into `converged` — this is
+        // why empty-contact solves report >= 3 iterations.
+        assert!(!converged(
+            0.,
+            &TerminationCondition::WithFBTolerance(1e-3),
+            0
+        ));
+        assert!(converged(
+            0.,
+            &TerminationCondition::WithFBTolerance(1e-3),
+            3
+        ));
+    }
+}

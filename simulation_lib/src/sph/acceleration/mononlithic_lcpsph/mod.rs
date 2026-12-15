@@ -16,7 +16,9 @@ use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
 use crate::sph::acceleration::helpers::reset_acceleration;
 use crate::sph::acceleration::helpers::sph_viscosity_acceleration::add_viscosity_acceleration;
 use crate::sph::acceleration::{AccelerationScheme, SolverMeasurementInfo};
-use crate::sph::boundary_handling::{BoundaryHandling, RigidBodyContactProtocol};
+use crate::sph::boundary_handling::{
+    BoundaryHandling, EmptyRigidContact, RigidBodyContactProtocol,
+};
 use crate::sph::fluid::{Fluid, Len};
 use crate::sph::kernel::KernelFn;
 use crate::sph::setup::input::Parameters;
@@ -71,6 +73,15 @@ impl AccelerationScheme for MonolithicLCPSPH {
 
     fn acceleration_slots() -> usize {
         Self::ACCELERATION_SLOTS
+    }
+
+    /// This scheme structurally solves rigid-rigid contact inside its
+    /// coupled LCP: the fluid pressure, contact pressure and contact
+    /// friction unknowns are accelerated as one system. The setup gate
+    /// derives the pairing requirement from this (see
+    /// [`AccelerationScheme::SOLVES_RIGID_CONTACT`]).
+    fn solves_rigid_contact() -> bool {
+        true
     }
 
     fn set_lcp_solver(&mut self, variant: LcpSolverVariant) {
@@ -147,20 +158,36 @@ impl AccelerationScheme for MonolithicLCPSPH {
 }
 
 impl MonolithicLCPSPH {
-    /// Re-acquire the rigid-contact protocol for one chained call inside
-    /// [`Self::solve_lcp`]: the interleaved fluid helpers also borrow
-    /// `boundary`, so a probe cannot span them and must be re-taken at
-    /// each contiguous protocol region. Past the entry probe the
-    /// capability is a validated invariant (probe answers are constant
-    /// per handling type, guarded by the capability-coherence unit
-    /// tests); absence would mean an incoherent implementation, so
-    /// require it instead of silently half-solving.
-    fn require_rigid_contact(
-        boundary: &mut impl BoundaryHandling,
-    ) -> &mut dyn RigidBodyContactProtocol {
-        boundary
-            .rigid_contact()
-            .expect("rigid contact capability validated at solve_lcp entry")
+    /// The rigid-contact side of the coupled solve: the boundary
+    /// handling's real capability, or [`EmptyRigidContact`] in its
+    /// absence — an *empty* contact problem (zero unknowns), which
+    /// makes the coupled solve degenerate to the pure fluid LCP instead
+    /// of being dropped.
+    ///
+    /// Legality of the absence is not decided here but at setup
+    /// (`SystemConstructor::new` demands both halves — the scheme's
+    /// `AccelerationScheme::solves_rigid_contact` machinery and the
+    /// handling's protocol — exactly when the scene can produce
+    /// contact pairs, i.e. at least two boundary bodies with at
+    /// least one dynamic): scenes without pair potential have no
+    /// rigid-rigid contact to solve (the broad phase skips
+    /// static-static pairs and a lone body has no partner), so the
+    /// stand-in is exact there, while an absent probe on a scene
+    /// *with* pair potential means setup was bypassed — `solve_lcp`
+    /// warns once and stays on the stand-in.
+    ///
+    /// Probed at each call site and chained into the single use, so
+    /// every protocol reference expires with its own statement — the
+    /// interleaved fluid helpers borrow `boundary` too, so a single
+    /// reference could not span them anyway. Probe answers are
+    /// constant per handling type (guarded by the capability-coherence
+    /// unit tests), so the repeated probes always resolve to the same
+    /// side.
+    fn contact_side<'a>(
+        boundary: &'a mut impl BoundaryHandling,
+        empty: &'a mut EmptyRigidContact,
+    ) -> &'a mut dyn RigidBodyContactProtocol {
+        boundary.rigid_contact().unwrap_or(empty)
     }
 
     pub fn solve_lcp<K: KernelFn>(
@@ -173,23 +200,21 @@ impl MonolithicLCPSPH {
         termination_condition_contact_friction: TerminationCondition,
     ) {
         // Fluid and rigid-contact LCPs are solved as one coupled system;
-        // its boundary side is carried by the rigid contact protocol.
-        // Setup rejects this scheme for handlings without the capability,
-        // so an absent probe means a bypassed setup: warn and skip the
-        // solve instead of leaving it half-solved. The probe is re-taken
-        // below at each contiguous protocol region — the interleaved fluid
-        // helpers borrow `boundary`, so a single probe cannot span them.
-        let Some(contact) = boundary.rigid_contact() else {
+        // its boundary side is the handling's rigid contact capability —
+        // or `EmptyRigidContact` (via `contact_side`) in its absence.
+        if boundary.rigid_contact().is_none() {
             #[cfg(feature = "logging")]
             tracing::warn!(
                 handling = boundary.name(),
-                "monolithic LCP-SPH selected, but the boundary handling has no \
-                 rigid contact capability; skipping the coupled solve"
+                "monolithic LCP-SPH running against a boundary handling without \
+                 rigid contact capability; the contact side of the coupled solve \
+                 is empty"
             );
-            return;
-        };
-        contact.prepare_contact_lcp(params.time_increment);
-        let n_b = contact.contact_count();
+        }
+        let mut empty = EmptyRigidContact;
+
+        Self::contact_side(boundary, &mut empty).prepare_contact_lcp(params.time_increment);
+        let n_b = Self::contact_side(boundary, &mut empty).contact_count();
         let n_f = fluid.len();
         if n_f == 0 && n_b == 0 {
             return;
@@ -211,18 +236,14 @@ impl MonolithicLCPSPH {
         fluid_it.reset_force::<K>(fluid);
         fluid_it.init_velocity::<K>(fluid, params);
 
-        if let Some(contact) = boundary.rigid_contact() {
-            contact.reset_extra_forces();
-            // add_contact_forces with the initial (zero) iterate is a no-op.
-            contact.calculate_pred_velocities(params.time_increment);
-        }
+        Self::contact_side(boundary, &mut empty).reset_extra_forces();
+        // add_contact_forces with the initial (zero) iterate is a no-op.
+        Self::contact_side(boundary, &mut empty).calculate_pred_velocities(params.time_increment);
         fluid_it.init_residual::<K>(fluid, boundary, params);
-        if let Some(contact) = boundary.rigid_contact() {
-            contact.contact_residuals(&mut bound_it.contact_residuals);
-        }
+        Self::contact_side(boundary, &mut empty).contact_residuals(&mut bound_it.contact_residuals);
 
         let p1 = fluid_pr.jacobi_step(&fluid.pressure, fluid_it, self.relaxation_factor);
-        let contact_vars_start = Self::require_rigid_contact(boundary).contact_jacobi_step(
+        let contact_vars_start = Self::contact_side(boundary, &mut empty).contact_jacobi_step(
             &bound_it.contact_variables,
             &bound_it.contact_residuals,
             self.boundary_friction_coefficient,
@@ -245,30 +266,22 @@ impl MonolithicLCPSPH {
             grad_norm_sq_b_fric,
         ]);
 
-        if let Some(contact) = boundary.rigid_contact() {
-            contact.reset_extra_forces();
-        }
+        Self::contact_side(boundary, &mut empty).reset_extra_forces();
         fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
-        if let Some(contact) = boundary.rigid_contact() {
-            contact.add_contact_forces(&bound_it.contact_variables);
-            contact.calculate_pred_velocities(params.time_increment);
-        }
+        Self::contact_side(boundary, &mut empty).add_contact_forces(&bound_it.contact_variables);
+        Self::contact_side(boundary, &mut empty).calculate_pred_velocities(params.time_increment);
         fluid_it.update_volume_error::<K>(fluid, boundary, params);
-        if let Some(contact) = boundary.rigid_contact() {
-            contact.contact_residuals(&mut bound_it.contact_residuals);
-        }
+        Self::contact_side(boundary, &mut empty).contact_residuals(&mut bound_it.contact_residuals);
 
         // ── LcpSolver loop ──
         let contact_volume_scale = 1.0 / params.rest_density_grid_spacing.powi(3);
         let mut solver_iteration = 0;
-        if let Some(contact) = boundary.rigid_contact() {
-            contact.contact_merit(
-                &bound_it.contact_variables,
-                &bound_it.contact_residuals,
-                &mut bound_it.contact_merits,
-                self.boundary_friction_coefficient,
-            );
-        }
+        Self::contact_side(boundary, &mut empty).contact_merit(
+            &bound_it.contact_variables,
+            &bound_it.contact_residuals,
+            &mut bound_it.contact_merits,
+            self.boundary_friction_coefficient,
+        );
         let mut fluid_pressure_converged = converged(
             fluid_it.fb_pressure(fluid_pr, &fluid.pressure),
             &termination_condition_fluid_pressure,
@@ -289,7 +302,7 @@ impl MonolithicLCPSPH {
         {
             let fluid_pressure_jacobi =
                 fluid_pr.jacobi_step(&fluid.pressure, fluid_it, self.relaxation_factor);
-            let contact_vars_jacobi = Self::require_rigid_contact(boundary).contact_jacobi_step(
+            let contact_vars_jacobi = Self::contact_side(boundary, &mut empty).contact_jacobi_step(
                 &bound_it.contact_variables,
                 &bound_it.contact_residuals,
                 self.boundary_friction_coefficient,
@@ -322,8 +335,9 @@ impl MonolithicLCPSPH {
                 grad_norm_sq_b_fric,
             ]);
 
-            // friction first: its cone uses the old p
-            if let Some(contact) = boundary.rigid_contact() {
+            {
+                // scope for mut ref of contact
+                let contact = Self::contact_side(boundary, &mut empty);
                 let p_old = &bound_it.contact_variables.pressure;
                 bound_it.block_friction.step(
                     &mut bound_it.contact_variables.friction,
@@ -358,27 +372,22 @@ impl MonolithicLCPSPH {
                 |_, candidate| accept_contact_pressure(candidate),
             );
 
-            if let Some(contact) = boundary.rigid_contact() {
-                contact.reset_extra_forces();
-            }
+            Self::contact_side(boundary, &mut empty).reset_extra_forces();
             fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);
-            if let Some(contact) = boundary.rigid_contact() {
-                contact.add_contact_forces(&bound_it.contact_variables);
-                contact.calculate_pred_velocities(params.time_increment);
-            }
+            Self::contact_side(boundary, &mut empty)
+                .add_contact_forces(&bound_it.contact_variables);
+            Self::contact_side(boundary, &mut empty)
+                .calculate_pred_velocities(params.time_increment);
             fluid_it.update_volume_error::<K>(fluid, boundary, params);
-            if let Some(contact) = boundary.rigid_contact() {
-                contact.contact_residuals(&mut bound_it.contact_residuals);
-            }
+            Self::contact_side(boundary, &mut empty)
+                .contact_residuals(&mut bound_it.contact_residuals);
 
-            if let Some(contact) = boundary.rigid_contact() {
-                contact.contact_merit(
-                    &bound_it.contact_variables,
-                    &bound_it.contact_residuals,
-                    &mut bound_it.contact_merits,
-                    self.boundary_friction_coefficient,
-                );
-            }
+            Self::contact_side(boundary, &mut empty).contact_merit(
+                &bound_it.contact_variables,
+                &bound_it.contact_residuals,
+                &mut bound_it.contact_merits,
+                self.boundary_friction_coefficient,
+            );
 
             fluid_pressure_converged = converged(
                 fluid_it.fb_pressure(fluid_pr, &fluid.pressure),
@@ -398,5 +407,404 @@ impl MonolithicLCPSPH {
 
         self.last_solver_iterations = solver_iteration;
         self.predicted_density_error = fluid_it.fb_pressure(fluid_pr, &fluid.pressure);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nalgebra::{Point3, Vector3};
+    use parry3d_f64::math::Vec3;
+    use parry3d_f64::shape::TriMesh;
+    #[cfg(feature = "parallel")]
+    use rayon::iter::{IndexedParallelIterator, ParallelIterator};
+
+    use super::*;
+    use crate::iteration::{FeatureIter, FeatureIterMut};
+    use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
+    use crate::sph::GravityMode;
+    use crate::sph::boundary_handling::{
+        Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryFeature,
+        ForceOntoBoundary, RigidBodyMotionHandling,
+    };
+    use crate::sph::kernel::CubicBSpline3D;
+    use crate::sph::setup::input::{DynamicBoundaryDef, Parameters, StaticBoundaryDef};
+    use crate::utilities::triangle_mesh::MeshContainer;
+
+    // ─── Fixtures / helpers ─────────────────────────────────────────────
+
+    fn cube_trimesh(side: f64) -> TriMesh {
+        let h = side / 2.0;
+        let positions = vec![
+            Vec3::new(h, h, h),
+            Vec3::new(h, h, -h),
+            Vec3::new(h, -h, h),
+            Vec3::new(h, -h, -h),
+            Vec3::new(-h, h, h),
+            Vec3::new(-h, h, -h),
+            Vec3::new(-h, -h, h),
+            Vec3::new(-h, -h, -h),
+        ];
+        let indices: Vec<[u32; 3]> = vec![
+            [4, 2, 0],
+            [2, 7, 3],
+            [6, 5, 7],
+            [1, 7, 5],
+            [0, 3, 1],
+            [4, 1, 5],
+            [4, 6, 2],
+            [2, 6, 7],
+            [6, 4, 5],
+            [1, 3, 7],
+            [0, 2, 3],
+            [4, 0, 1],
+        ];
+        TriMesh::new(positions, indices).expect("valid cube mesh")
+    }
+
+    /// Matches the setup-test fixture: kernel support radius 1.0, fixed
+    /// time increment 0.001 (feature-gated like `SystemParameters`).
+    fn make_solver_params() -> Parameters {
+        Parameters {
+            buffer_length_limit: 10,
+            #[cfg(not(feature = "cfl_time_step"))]
+            time_increment: 0.001,
+            #[cfg(feature = "cfl_time_step")]
+            max_time_increment: 0.001,
+            #[cfg(feature = "cfl_time_step")]
+            cfl_number: 0.4,
+            #[cfg(feature = "cfl_time_step")]
+            cfl_number_rigid: 0.4,
+            fluid: vec![],
+            rest_density_grid_spacing: 0.5,
+            kernel_support_radius: 1.0,
+            discretization_cell_size: 4.,
+            disable_particles_below: -1e9,
+            fluid_viscosity: 0.0,
+            boundary_viscosity: 0.0,
+            boundary_friction_coefficient: 1.5,
+            boundary_pressure_acceleration_weighting: 0.0,
+            boundary_rest_volume_weighting: 0.0,
+            stiffness: 0.0,
+            target_fluid_volume_error: 0.01,
+            target_contact_volume_error: 0.001,
+            target_contact_friction_error: 1e-3,
+            relaxation_factor: 0.5,
+            min_diagonal_element: 1e-9,
+        }
+    }
+
+    fn make_system_params(dt: f64) -> SystemParameters {
+        #[cfg(not(feature = "cfl_time_step"))]
+        let mut params = SystemParameters::new(
+            dt,
+            0.5,
+            1.0,
+            4.0,
+            -1e9,
+            0.0,
+            0.0,
+            0.0,
+            GravityMode::default(),
+        );
+        #[cfg(feature = "cfl_time_step")]
+        let mut params = SystemParameters::new(
+            0.4,
+            0.4,
+            0.4,
+            0.5,
+            1.0,
+            4.0,
+            -1e9,
+            0.0,
+            0.0,
+            0.0,
+            GravityMode::default(),
+        );
+        // The `cfl_time_step` configuration leaves `time_increment` at 0
+        // until the first step; this test solves directly, so pin it.
+        params.time_increment = dt;
+        params
+    }
+
+    /// A cube-sampled fluid with rest volumes established and the
+    /// `MonolithicLCPSPH` slot counts sized, as `System::new_boxed`
+    /// would have done before the solver runs.
+    fn fluid_cube_with_solver_slots() -> Fluid {
+        let mesh = cube_trimesh(2.0);
+        let mut fluid = Fluid::new();
+        fluid.add_samples(&mesh, 0, 1000.0, 0.5);
+        // `add_samples` leaves `volume` at 0 (live values are established
+        // from kernel sums by the system each step); give every sample
+        // its rest volume so `1 - rest/volume` starts at exactly 0.
+        for (volume, rest_volume) in fluid.volume.iter_mut().zip(&fluid.rest_volume) {
+            *volume = *rest_volume;
+        }
+        fluid.resize_slots(0, 0, 0, 1, 1);
+        fluid
+    }
+
+    fn reload_neighbors(fluid: &mut Fluid) {
+        let mut ns = SpatialHashing::new(1.0);
+        let mut nl = NeighborList::new(fluid.len());
+        ns.rebuild_neighbor_list(1.0, &fluid.position, &fluid.position, &mut nl);
+        fluid.neighbor_list = nl;
+    }
+
+    // ─── Mock boundary: motion-capable, contact-incapable ───────────────
+    //
+    // The shape of `StaticSampleBoundary` that the empty-contact
+    // fallback must serve: it advertises `RigidBodyMotionHandling` (so
+    // the fluid–boundary force probes resolve) but has no rigid contact
+    // protocol (empty entries ⇒ the neighbor/coupling loops never run).
+
+    #[derive(Clone)]
+    struct NoopBoundaryObject;
+
+    impl Boundary for NoopBoundaryObject {
+        fn center_of_mass(&self) -> Option<Point3<f64>> {
+            None
+        }
+        fn mass(&self) -> Option<f64> {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+        fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+        fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+        fn calculate_predicted_velocities(&mut self, _time_increment: f64) {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+        fn predicted_velocity(&self) -> Vector3<f64> {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+        fn predicted_angular_velocity(&self) -> Vector3<f64> {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+        fn add_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn reset_extra_force(&mut self) {}
+        fn max_surface_speed(&self) -> f64 {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+        fn get_neighbors(
+            &self,
+            _id: usize,
+            _mode: crate::sph::boundary_handling::RequestMode,
+        ) -> &[usize] {
+            &[]
+        }
+        fn neighbor_position(&self, _id: usize) -> &Point3<f64> {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+        fn neighbor_velocity(&self, _id: usize) -> &Vector3<f64> {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+        fn neighbor_volume(&self, _id: usize) -> f64 {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+        fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct MotionOnlyBoundary {
+        entries: Vec<NoopBoundaryObject>,
+    }
+
+    impl BoundaryHandling for MotionOnlyBoundary {
+        const NAME: &'static str = "MotionOnlyBoundary";
+
+        fn new() -> Self {
+            Self::default()
+        }
+
+        fn is_empty(&self) -> bool {
+            self.entries.is_empty()
+        }
+
+        // ─── Optional capabilities: motion only; the contact-protocol
+        // and diagnostics probes keep their `None` defaults.
+
+        fn supports(&self, feature: BoundaryFeature) -> bool {
+            matches!(feature, BoundaryFeature::RigidBodyMotion)
+        }
+
+        fn rigid_body_motion(&mut self) -> Option<&mut dyn RigidBodyMotionHandling> {
+            Some(self)
+        }
+
+        fn rigid_body_motion_ref(&self) -> Option<&dyn RigidBodyMotionHandling> {
+            Some(self)
+        }
+
+        fn add_static_boundary(
+            &mut self,
+            _mesh: &mut MeshContainer,
+            _boundary: &StaticBoundaryDef,
+            _rest_density_grid_spacing: f64,
+            _kernel_support_radius: f64,
+            _discretizaton_cell_size: f64,
+            _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+        ) -> Result<(), BoundaryConstructionError> {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+
+        fn initialize<K: KernelFn>(
+            &mut self,
+            _neighbor_search: &mut impl NeighborSearch,
+            _kernel_support_radius: f64,
+            _boundary_rest_volume_weighting: f64,
+        ) {
+        }
+
+        fn rebuild_neighbor_list<K: KernelFn>(
+            &mut self,
+            _neighbor_search: &mut impl NeighborSearch,
+            _search_range: f64,
+            _positions: &[Point3<f64>],
+            _kernel_support_radius: f64,
+        ) {
+        }
+
+        fn iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
+            self.entries.iter().map(|b| b as &dyn Boundary)
+        }
+
+        fn iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
+            self.entries.iter_mut().map(|b| b as &mut dyn Boundary)
+        }
+
+        #[cfg(feature = "parallel")]
+        fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+            self.entries.feature_iter().map(|b| b as &dyn Boundary)
+        }
+
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
+            self.entries.feature_iter().map(|b| b as &dyn Boundary)
+        }
+
+        #[cfg(feature = "parallel")]
+        fn feature_iter_mut(
+            &mut self,
+        ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+            self.entries
+                .feature_iter_mut()
+                .map(|b| b as &mut dyn Boundary)
+        }
+
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
+            self.entries
+                .feature_iter_mut()
+                .map(|b| b as &mut dyn Boundary)
+        }
+
+        fn get_visualization(
+            &self,
+            _selector: &crate::render_info::BoundaryVisualization,
+        ) -> crate::render_info::BoundaryVisualization {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+    }
+
+    impl RigidBodyMotionHandling for MotionOnlyBoundary {
+        fn add_dynamic_boundary(
+            &mut self,
+            _mesh: &mut MeshContainer,
+            _boundary: &DynamicBoundaryDef,
+            _rest_density_grid_spacing: f64,
+            _kernel_support_radius: f64,
+            _discretizaton_cell_size: f64,
+            _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+        ) -> Result<(), BoundaryConstructionError> {
+            unimplemented!("not exercised by MonolithicLCPSPH tests")
+        }
+
+        fn calculate_pred_velocities(&mut self, _time_increment: f64) {}
+
+        fn add_force(&mut self, _force: &ForceOntoBoundary) {}
+
+        fn reset_extra_forces(&mut self) {}
+
+        fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {}
+
+        fn commit_extra_force_and_torque_and_reset(&mut self) {}
+
+        fn step_forward_in_time(&mut self, _time_increment: f64) {}
+
+        fn get_checkpoint(&self) -> BoundaryCheckpoint {
+            BoundaryCheckpoint::default()
+        }
+
+        fn restore_from_checkpoint(&mut self, _state: &BoundaryCheckpoint) {}
+    }
+
+    // ─── The regression: an absent contact capability must not kill the
+    // fluid half of the coupled solve ───────────────────────────────────
+
+    /// Regression test: `solve_lcp` used to bail entirely when the
+    /// boundary handling has no rigid contact capability — dropping the
+    /// *fluid* pressure half of the coupled solve (zero iterations,
+    /// pressures left at their initial values), where an empty contact
+    /// side must instead degenerate the coupled solve to the pure fluid
+    /// LCP.
+    #[test]
+    fn solve_lcp_degenerates_to_the_fluid_lcp_without_the_contact_capability() {
+        let params = make_solver_params();
+        let mut solver = MonolithicLCPSPH::new(&params);
+        let system_params = make_system_params(0.001);
+
+        // An isolated approaching pair on top of the cube-sampled cloud:
+        // far away from everything else (their kernels see only each
+        // other), with head-on velocities so the predicted configuration
+        // is compressed — negative volume error, and hence positive
+        /// pressure after the first Jacobi candidate.
+        let mut fluid = fluid_cube_with_solver_slots();
+        fluid.position[0] = Point3::new(8., 8., 8.);
+        fluid.position[1] = Point3::new(8.5, 8., 8.);
+        fluid.velocity[0] = Vector3::new(0.1, 0., 0.);
+        fluid.velocity[1] = Vector3::new(-0.1, 0., 0.);
+        reload_neighbors(&mut fluid);
+
+        let mut boundary = MotionOnlyBoundary::default();
+        let mut properties = CurrentSystemProperties::default();
+
+        solver.set_acceleration::<CubicBSpline3D>(
+            &mut fluid,
+            &mut boundary,
+            &system_params,
+            &mut properties,
+        );
+
+        // The coupled loop ran (the early bail-out used to leave the
+        // iteration count at 0); three iterations is the mandatory
+        // warm-up built into `converged`.
+        assert!(
+            solver.last_solver_iterations >= 3,
+            "coupled solve did not run; iterations = {}",
+            solver.last_solver_iterations
+        );
+
+        // The pressure LCP produced actual pressure for the compressed
+        // pair (the early bail-out used to leave pressures at 0).
+        assert!(
+            fluid.pressure.iter().any(|&p| p > 0.),
+            "no positive pressure after the coupled solve"
+        );
+
+        // And nothing went non-finite on the empty contact side.
+        assert!(fluid.pressure.iter().all(|p| p.is_finite()));
+        assert!(
+            fluid
+                .solver_acceleration_slots
+                .iter()
+                .flat_map(|slot| slot.iter())
+                .all(|a| a.norm().is_finite())
+        );
+        assert!(solver.predicted_density_error.is_finite());
     }
 }

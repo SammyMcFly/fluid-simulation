@@ -20,6 +20,17 @@ pub enum BoundaryContactSolverVariant {
 pub trait BoundaryContactSolver: Send + Sync + Clone {
     fn new(params: &Parameters) -> Self;
 
+    /// Whether this stage structurally solves rigid-rigid contact —
+    /// the declaration sequential schemes pass on as
+    /// [`AccelerationScheme::solves_rigid_contact`](crate::sph::acceleration::AccelerationScheme::solves_rigid_contact),
+    /// from which `SystemConstructor::new` derives the scene-dependent
+    /// pairing requirement at setup time. Defaults to `false`.
+    const SOLVES_RIGID_CONTACT: bool = false;
+
+    fn solves_rigid_contact() -> bool {
+        Self::SOLVES_RIGID_CONTACT
+    }
+
     // Selects the LCP solver variant. Solvers without an LCP solve ignore it.
     fn set_lcp_solver(&mut self, _variant: LcpSolverVariant) {}
 

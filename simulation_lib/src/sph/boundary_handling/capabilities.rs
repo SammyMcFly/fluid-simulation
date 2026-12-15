@@ -4,24 +4,35 @@
 //!
 //! Absent capabilities are *not* errors: consumers skip them (e.g. the
 //! sensor-plane quantities are not offered), and impossible configurations
-//! are rejected at setup. This is the "capability model" laid out in
-//! `boundary-handling-capability-model.md`.
+//! are rejected at setup.
 //!
 //! Capability hierarchy, compiler-enforced via supertraits: rigid-rigid
 //! contact presupposes moving bodies, and contact diagnostics presuppose a
 //! solvable contact problem —
 //!
-//! [`RigidBodyMotionHandling`] ← [`RigidContactProtocol`] ←
+//! [`RigidBodyMotionHandling`] ← [`RigidBodyContactProtocol`] ←
 //! [`ContactInspectable`] — while [`SignedDistanceQueryable`] is
 //! deliberately orthogonal to that chain (an implicit distance field
 //! neither presupposes nor implies moving bodies).
+//!
+//! Absence becomes *exact* (not merely tolerable) for the rigid-contact
+//! chain through [`EmptyRigidContact`], the null object over an empty
+//! contact problem: the setup gate guarantees scenes that cannot produce
+//! contact pairs (fewer than two boundary bodies, or none dynamic) have
+//! no rigid-rigid contact to solve. The monolithic scheme runs its
+//! coupled solve against the stand-in there without any physics loss;
+//! the sequential contact stage has no fluid half to keep alive and
+//! simply skips itself.
 
 use nalgebra::{Point3, Vector3};
 
 use crate::sph::boundary_handling::{
-    ContactLcpMerit, ContactLcpResiduals, ContactLcpVariables, RigidBodyMotionHandling,
+    BoundaryCheckpoint, BoundaryConstructionError, ContactLcpMerit, ContactLcpResiduals,
+    ContactLcpVariables, ForceOntoBoundary, RigidBodyMotionHandling,
 };
+use crate::sph::setup::input::DynamicBoundaryDef;
 use crate::utilities::discretization::EvaluationError;
+use crate::utilities::triangle_mesh::MeshContainer;
 
 /// Features a boundary handling may provide. Single vocabulary used by
 /// setup validation and the runtime capability report.
@@ -95,7 +106,7 @@ pub trait RigidBodyContactProtocol: RigidBodyMotionHandling + Send + Sync {
 
 /// Read-only contact queries for the sensor plane (debug tooling), a read
 /// view on the live, *solvable* contact problem — hence the supertrait
-/// bound on [`RigidContactProtocol`].
+/// bound on [`RigidBodyContactProtocol`].
 pub trait ContactInspectable: RigidBodyContactProtocol + Send + Sync {
     /// Pointwise evaluation of the contact integrand of `ContactCell::build`
     /// (`s_a * s_b` with `s = CONTACT_SDF_SCALING * phi + h`), summed over
@@ -123,4 +134,124 @@ pub trait SignedDistanceQueryable: Send + Sync {
         &self,
         position: &Point3<f64>,
     ) -> Result<Vector3<f64>, EvaluationError>;
+}
+
+/// Null object of the rigid-body capability chain: a
+/// [`RigidBodyContactProtocol`] over an *empty* contact problem.
+///
+/// Contact-solving acceleration schemes acquire it as the stand-in when
+/// a boundary handling has no `RigidBodyContactProtocol` probe: with
+/// zero contact unknowns, the coupled solve degenerates to its fluid
+/// half (`MonolithicLCPSPH`) or the contact stage skips itself
+/// (`BoundaryContactLcpSolver`). That is exact rather than degraded in
+/// every configuration the setup gate lets through: the rigid-contact
+/// capability is only a *pairing requirement* for scenes that actually
+/// define dynamic boundaries (contact pairs always involve at least one
+/// dynamic body — the broad phase skips static-static pairs), so on
+/// static-only scenes the stand-in represents precisely the contact
+/// problem those scenes have: none. An absent probe on a scene *with*
+/// dynamic bodies means `SystemConstructor::new` was bypassed; solvers
+/// warn and stay on the stand-in rather than dropping the solve.
+///
+/// Deliberately not a
+/// [`BoundaryHandling`](super::BoundaryHandling): it implements only the
+/// capability traits, so it can never take the place of a real handling
+/// and carries no obligations under the `supports`/probe coherence
+/// model.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct EmptyRigidContact;
+
+impl RigidBodyMotionHandling for EmptyRigidContact {
+    /// Only reachable by bypassing `SystemConstructor::new`: boundary
+    /// construction goes through the real handling, never through this
+    /// solver-internal stand-in.
+    fn add_dynamic_boundary(
+        &mut self,
+        _mesh: &mut MeshContainer,
+        _boundary: &DynamicBoundaryDef,
+        _rest_density_grid_spacing: f64,
+        _kernel_support_radius: f64,
+        _discretizaton_cell_size: f64,
+        _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+    ) -> Result<(), BoundaryConstructionError> {
+        unimplemented!("EmptyRigidContact only represents already-constructed scenes")
+    }
+
+    fn add_force(&mut self, _force: &ForceOntoBoundary) {}
+
+    fn reset_extra_forces(&mut self) {}
+
+    fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {}
+
+    fn commit_extra_force_and_torque_and_reset(&mut self) {}
+
+    fn calculate_pred_velocities(&mut self, _time_increment: f64) {}
+
+    fn step_forward_in_time(&mut self, _time_increment: f64) {}
+
+    fn get_checkpoint(&self) -> BoundaryCheckpoint {
+        // No moving bodies represented: every boundary handled by an
+        // empty stand-in is static, and static boundaries contribute
+        // `None` states.
+        BoundaryCheckpoint::default()
+    }
+
+    fn restore_from_checkpoint(&mut self, state: &BoundaryCheckpoint) {
+        debug_assert!(
+            state.dynamic_states.iter().all(Option::is_none),
+            "EmptyRigidContact asked to restore dynamic state it cannot represent"
+        );
+    }
+}
+
+impl RigidBodyContactProtocol for EmptyRigidContact {
+    fn prepare_contact_lcp(&mut self, _time_increment: f64) {}
+
+    fn contact_count(&self) -> usize {
+        0
+    }
+
+    fn add_contact_forces(&mut self, _variables: &ContactLcpVariables) {}
+
+    fn contact_residuals(&self, output: &mut ContactLcpResiduals) {
+        // Honor the size invariant the real implementation asserts on:
+        // zero cells => zero-length residual outputs, never stale data.
+        output.volume_error.clear();
+        output.tangential_velocity.clear();
+    }
+
+    fn contact_jacobi_step(
+        &self,
+        _variables: &ContactLcpVariables,
+        _residuals: &ContactLcpResiduals,
+        _friction_coefficient: f64,
+        _relaxation_factor: f64,
+    ) -> ContactLcpVariables {
+        ContactLcpVariables::default()
+    }
+
+    fn accept_contact_friction(
+        &self,
+        _cell: usize,
+        _pressure: f64,
+        _candidate: Vector3<f64>,
+        _friction_coefficient: f64,
+    ) -> Option<Vector3<f64>> {
+        // Only ever invoked per candidate contact cell (from inside
+        // `NncgBlock::extrapolate` over the friction iterate), and there
+        // are no cells here; a defensive reject for stray callers.
+        None
+    }
+
+    fn contact_merit(
+        &mut self,
+        _variables: &ContactLcpVariables,
+        _residuals: &ContactLcpResiduals,
+        merits: &mut ContactLcpMerit,
+        _friction_coefficient: f64,
+    ) {
+        // Zero, not stale: `converged()` evaluates these every round,
+        // and a zero contact merit means "trivially satisfied".
+        *merits = ContactLcpMerit::default();
+    }
 }

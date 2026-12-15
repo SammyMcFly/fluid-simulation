@@ -39,6 +39,20 @@ const MANAGES_OWN_INTEGRATION: bool = false;
 /// least one dynamic boundary.
 const SUPPORTS_DYNAMIC_BOUNDARIES: bool = true;
 
+/// Whether this scheme structurally solves rigid-rigid contact.
+///
+/// Not in itself a boundary requirement: contact pairs always involve
+/// at least one dynamic boundary (the broad phase skips static-static
+/// pairs), so `SystemConstructor::new` derives the actual pairing
+/// requirement from this declaration: a contact-solving scheme paired
+/// with a scene that defines dynamic boundaries needs the handling's
+/// `BoundaryFeature::RigidContact` capability. On scenes without
+/// dynamic boundaries, the same scheme runs against a handling lacking
+/// that capability, with the contact side degrading to an empty one.
+/// Defaults to `false`; override to `true` for solvers with a
+/// rigid-rigid contact stage.
+const SOLVES_RIGID_CONTACT: bool = false;
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub enum AccelerationSchemeVariant {
     Sequential {
@@ -65,6 +79,13 @@ pub trait AccelerationScheme: Send + Sync + Clone {
     }
     fn supports_dynamic_boundaries() -> bool {
         SUPPORTS_DYNAMIC_BOUNDARIES
+    }
+
+    /// Whether this scheme structurally solves rigid-rigid contact —
+    /// see `SOLVES_RIGID_CONTACT` for the scene-dependent pairing
+    /// semantics derived from this declaration.
+    fn solves_rigid_contact() -> bool {
+        SOLVES_RIGID_CONTACT
     }
 
     /// Selects the LCP solver variant. Solvers without an LCP solve ignore it.
@@ -94,4 +115,30 @@ pub struct SolverMeasurementInfo {
     pub relaxation_factor: f64,
     /// Predicted density error in percent of the rest density, not a fraction.
     pub predicted_density_error: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sph::acceleration::sequential_acceleration_scheme::SequentialAccelerationScheme;
+    use crate::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactLcpSolver;
+    use crate::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactSolver;
+    use crate::sph::acceleration::sequential_acceleration_scheme::fluid::LCPSPH;
+
+    /// The declarations behind the setup-time pairing gate in
+    /// `SystemConstructor::new`: exactly the schemes with a rigid-rigid
+    /// contact stage declare `solves_rigid_contact()`. The default in
+    /// the other direction (no declaration ⇒ `false`) is exercised by
+    /// every fluid solver, none of which carries a contact stage.
+    #[test]
+    fn contact_solving_schemes_declares_solves_rigid_contact() {
+        assert!(MonolithicLCPSPH::solves_rigid_contact());
+        assert!(BoundaryContactLcpSolver::solves_rigid_contact());
+        // The sequential scheme inherits the declaration from its
+        // boundary contact stage, not from its fluid solver.
+        assert!(<SequentialAccelerationScheme<
+            LCPSPH,
+            BoundaryContactLcpSolver,
+        >>::solves_rigid_contact());
+    }
 }

@@ -51,6 +51,12 @@ impl<F: FluidSolver, C: BoundaryContactSolver> AccelerationScheme
         F::supports_dynamic_boundaries()
     }
 
+    /// Whether the scheme solves rigid-rigid contact is a property of
+    /// its boundary contact stage `C`, not of its fluid solver `F`.
+    fn solves_rigid_contact() -> bool {
+        C::solves_rigid_contact()
+    }
+
     /// Selects the LCP solver variant. Solvers without an LCP solve ignore it.
     fn set_lcp_solver(&mut self, variant: LcpSolverVariant) {
         self.fluid_solver.set_lcp_solver(variant);

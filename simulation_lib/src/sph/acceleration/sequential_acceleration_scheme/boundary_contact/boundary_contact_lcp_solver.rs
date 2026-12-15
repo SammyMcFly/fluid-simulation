@@ -40,6 +40,11 @@ impl BoundaryContactSolver for BoundaryContactLcpSolver {
         solver
     }
 
+    /// This stage solves the rigid-rigid contact LCP; hence the derived
+    /// pairing requirement at setup (see
+    /// [`BoundaryContactSolver::SOLVES_RIGID_CONTACT`]).
+    const SOLVES_RIGID_CONTACT: bool = true;
+
     // Selects the LCP solver variant. Solvers without an LCP solve ignore it.
     fn set_lcp_solver(&mut self, variant: LcpSolverVariant) {
         self.boundary_contact_iterate.set_lcp_solver(variant);
@@ -91,18 +96,26 @@ impl BoundaryContactLcpSolver {
         termination_condition_contact_pressure: TerminationCondition,
         termination_condition_contact_friction: TerminationCondition,
     ) {
-        // One probe, held for the whole solve: the rigid contact protocol
-        // presupposes the moving-body capability (supertrait), so the
-        // solver reaches both method families on the same object. Setup
-        // rejects contact-solving schemes on handlings without the
-        // capability; skipping here is defense in depth, leaving the step
-        // contact-free instead of half-solved.
+        // This stage solves nothing but rigid-rigid contact, so a
+        // handling without the rigid-contact capability leaves it with
+        // literally nothing to do — skip the stage. (The monolithic
+        // solver cannot skip: there the fluid half must still be
+        // solved, so the absence degenerates through
+        // `EmptyRigidContact`.) Setup guarantees absence only on
+        // scenes that cannot produce contact pairs — every pair needs
+        // a dynamic partner (the broad phase skips static-static
+        // pairs) and a lone body has no partner at all — so the skip
+        // drops exactly an empty contact problem, the same one from
+        // which a capability with zero contact cells exits via
+        // `n == 0` just below. An absent probe on a scene that can
+        // produce pairs means setup was bypassed; warn (defense in
+        // depth).
         let Some(contact) = boundary.rigid_contact() else {
             #[cfg(feature = "logging")]
             tracing::warn!(
                 handling = boundary.name(),
-                "boundary contact solver selected, but the boundary handling has no \
-                 rigid contact capability; skipping contact solve"
+                "boundary contact stage skipped: the boundary handling has no \
+                 rigid contact capability"
             );
             return;
         };
@@ -274,5 +287,71 @@ impl BoundaryContactLcpSolver {
         // }
         // tracing::info!("final solver_iteration: {}", solver_iteration);
         contact.commit_extra_force_and_torque_and_reset();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sph::boundary_handling::StaticSampleBoundary;
+
+    fn make_params() -> Parameters {
+        Parameters {
+            buffer_length_limit: 10,
+            #[cfg(not(feature = "cfl_time_step"))]
+            time_increment: 0.001,
+            #[cfg(feature = "cfl_time_step")]
+            max_time_increment: 0.001,
+            #[cfg(feature = "cfl_time_step")]
+            cfl_number: 0.4,
+            #[cfg(feature = "cfl_time_step")]
+            cfl_number_rigid: 0.4,
+            fluid: vec![],
+            rest_density_grid_spacing: 0.5,
+            kernel_support_radius: 1.0,
+            discretization_cell_size: 4.,
+            disable_particles_below: -1e9,
+            fluid_viscosity: 0.0,
+            boundary_viscosity: 0.0,
+            boundary_friction_coefficient: 1.5,
+            boundary_pressure_acceleration_weighting: 0.0,
+            boundary_rest_volume_weighting: 0.0,
+            stiffness: 0.0,
+            target_fluid_volume_error: 0.01,
+            target_contact_volume_error: 0.001,
+            target_contact_friction_error: 1e-3,
+            relaxation_factor: 0.5,
+            min_diagonal_element: 1e-9,
+        }
+    }
+
+    /// The stage must skip itself cleanly when the handling has no
+    /// rigid-contact capability — the configuration setup allows
+    /// exactly on scenes that cannot produce contact pairs.
+    /// `StaticSampleBoundary` is motion-capable but contactless: no
+    /// stand-in, no panic, and no solver state sized for a fabricated
+    /// contact problem.
+    #[test]
+    fn solve_skips_the_stage_without_the_rigid_contact_capability() {
+        let mut solver = BoundaryContactLcpSolver::new(&make_params());
+        let mut boundary = StaticSampleBoundary::new();
+
+        solver.solve(
+            &mut boundary,
+            0.001,
+            0.5,
+            TerminationCondition::WithFBTolerance(1e-3),
+            TerminationCondition::WithFBTolerance(1e-3),
+        );
+
+        // The stage exited before touching any solver state: the
+        // iterate was never sized for a contact problem.
+        assert!(
+            solver
+                .boundary_contact_iterate
+                .contact_variables
+                .pressure
+                .is_empty()
+        );
     }
 }

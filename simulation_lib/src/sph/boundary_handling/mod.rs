@@ -6,7 +6,8 @@ mod volume_map_boundary;
 
 use bincode::{Decode, Encode};
 pub use capabilities::{
-    BoundaryFeature, ContactInspectable, RigidBodyContactProtocol, SignedDistanceQueryable,
+    BoundaryFeature, ContactInspectable, EmptyRigidContact, RigidBodyContactProtocol,
+    SignedDistanceQueryable,
 };
 use nalgebra::{Matrix3, Point3, Vector3};
 #[cfg(feature = "parallel")]
@@ -422,5 +423,86 @@ mod tests {
         // Empty handling: no boundary objects yet ⇒ no SDF claim, even
         // though every `BoundaryType` carries one once constructed.
         assert!(!boundary.supports(BoundaryFeature::SignedDistanceQuery));
+    }
+
+    // ─── EmptyRigidContact: the capability-chain null object ──────────
+
+    /// The stand-in behind the contact solvers' degraded mode: every
+    /// protocol/motion method must be callable, produce zero-sized or
+    /// zero-valued outputs (never stale data), and be observationally
+    /// identical to a real capability over zero contact cells.
+    #[test]
+    fn empty_rigid_contact_is_an_empty_contact_problem() {
+        let mut empty = EmptyRigidContact;
+
+        assert_eq!(empty.contact_count(), 0);
+
+        // Residual outputs are cleared to the zero-cell size, even when
+        // handed stale data of the wrong length.
+        let mut residuals = ContactLcpResiduals {
+            volume_error: vec![42.; 3],
+            tangential_velocity: vec![Vector3::new(1., 2., 3.); 3],
+        };
+        empty.contact_residuals(&mut residuals);
+        assert!(residuals.volume_error.is_empty());
+        assert!(residuals.tangential_velocity.is_empty());
+
+        // Merits are zeroed, never stale: `converged()` evaluates these
+        // every round, and zero means "trivially satisfied".
+        let mut merits = ContactLcpMerit {
+            pressure: 7.,
+            friction: 9.,
+        };
+        empty.contact_merit(
+            &ContactLcpVariables::default(),
+            &ContactLcpResiduals::default(),
+            &mut merits,
+            0.5,
+        );
+        assert_eq!(merits.pressure, 0.);
+        assert_eq!(merits.friction, 0.);
+
+        // A Jacobi candidate over zero cells carries zero unknowns.
+        let step = empty.contact_jacobi_step(
+            &ContactLcpVariables::default(),
+            &ContactLcpResiduals::default(),
+            0.5,
+            0.5,
+        );
+        assert!(step.pressure.is_empty());
+        assert!(step.friction.is_empty());
+
+        // Friction candidates are rejected: there are no cells whose
+        // cone could accept them.
+        assert_eq!(
+            empty.accept_contact_friction(0, 0., Vector3::zeros(), 0.5),
+            None
+        );
+
+        // The motion-side surface: benign no-ops and an empty checkpoint.
+        let variables = ContactLcpVariables::default();
+        empty.prepare_contact_lcp(0.01);
+        empty.reset_extra_forces();
+        empty.add_contact_forces(&variables);
+        empty.calculate_pred_velocities(0.01);
+        empty.step_forward_in_time(0.01);
+        empty.add_force(&ForceOntoBoundary {
+            id: 0,
+            force: Vector3::zeros(),
+            force_location: Point3::origin(),
+        });
+        empty.add_extra_force(&ForceOntoBoundary {
+            id: 0,
+            force: Vector3::zeros(),
+            force_location: Point3::origin(),
+        });
+        empty.commit_extra_force_and_torque_and_reset();
+        assert!(empty.get_checkpoint().dynamic_states.is_empty());
+        empty.restore_from_checkpoint(&BoundaryCheckpoint::default());
+
+        // All of the above works through the capability-object types
+        // the solvers hold, too.
+        let protocol: &dyn RigidBodyContactProtocol = &empty;
+        assert_eq!(protocol.contact_count(), 0);
     }
 }
