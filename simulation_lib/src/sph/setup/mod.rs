@@ -63,14 +63,14 @@ pub enum SetupError {
     )]
     IncompatibleIntegrationPairing,
 
-    /// The selected [`Procedures::pressure_solver`](super::input::Procedures::pressure_solver)
+    /// The selected [`Procedures::acceleration_scheme`](input::Procedures::acceleration_scheme)
     /// does not correctly support two-way coupling with dynamic boundaries
-    /// (see [`PressureSolver::SUPPORTS_DYNAMIC_BOUNDARIES`](crate::sph::pressure_solver::PressureSolver::SUPPORTS_DYNAMIC_BOUNDARIES)),
+    /// (see `AccelerationScheme::SUPPORTS_DYNAMIC_BOUNDARIES`),
     /// but the scene defines at least one `[[boundary.dynamic]]` entry.
     #[error(
-        "the selected pressure solver does not support dynamic boundaries, but the \
-         scene defines at least one; choose a different pressure_solver or remove the \
-         dynamic boundary/boundaries"
+        "the selected acceleration scheme does not support dynamic boundaries, but \
+         the scene defines at least one; choose a different acceleration_scheme or \
+         remove the dynamic boundary/boundaries"
     )]
     IncompatibleDynamicBoundary,
 
@@ -87,6 +87,19 @@ pub enum SetupError {
         feature: BoundaryFeature,
         boundary_handling: String,
     },
+
+    /// The scene can produce rigid-rigid contact pairs (at least two
+    /// boundary bodies with at least one dynamic), but the selected
+    /// [`Procedures::acceleration_scheme`](input::Procedures::acceleration_scheme)
+    /// declares no rigid-contact machinery (see
+    /// [`AccelerationScheme::solves_rigid_contact`]),
+    /// so those pairs would go unsolved and bodies could interpenetrate.
+    #[error(
+        "the scene can produce rigid-rigid contact pairs, but the selected \
+         acceleration scheme does not solve rigid-rigid contact; choose a scheme \
+         with a rigid-contact stage or remove the dynamic boundaries"
+    )]
+    RigidContactUnsupportedByScheme,
 
     #[error("Construction was interrupted via the progress callback.")]
     Interrupted(#[from] BoundaryConstructionError),
@@ -229,34 +242,40 @@ impl<
                     reborrow_progress(&mut progress_cb),
                 )?;
             }
-            for b in &scene.boundary.dynamic {
-                // select mesh
-                let mut mesh = meshes
-                    .get_mesh_container(MeshHandle {
-                        idx: *index_map
-                            .get(&b.mesh)
-                            .ok_or_else(|| SetupError::UnknownMesh(b.mesh.clone()))?,
-                        mesh_id: b.boundary_id,
-                    })
-                    .clone();
-
-                // The probe doubles as the setup-time enforcement of the
-                // RigidBodyMotion capability: a handling without moving
-                // bodies cannot construct dynamic boundaries at all.
+            // The probe doubles as the setup-time enforcement of the
+            // RigidBodyMotion capability — but only when the scene
+            // actually defines moving bodies: constructing a dynamic
+            // boundary needs the capability, an all-static scene does
+            // not (the same demand-gating as the rigid-contact checks
+            // below). Hoisted in front of the loop so it probes once;
+            // the `if` bounds the borrowed protocol explicitly.
+            if !scene.boundary.dynamic.is_empty() {
                 let Some(motion) = boundary.rigid_body_motion() else {
                     return Err(SetupError::BoundaryFeatureUnsupported {
                         feature: BoundaryFeature::RigidBodyMotion,
                         boundary_handling: B::NAME.into(),
                     });
                 };
-                motion.add_dynamic_boundary(
-                    &mut mesh,
-                    b,
-                    params.rest_density_grid_spacing,
-                    params.kernel_support_radius,
-                    params.discretization_cell_size,
-                    reborrow_progress(&mut progress_cb),
-                )?;
+                for b in &scene.boundary.dynamic {
+                    // select mesh
+                    let mut mesh = meshes
+                        .get_mesh_container(MeshHandle {
+                            idx: *index_map
+                                .get(&b.mesh)
+                                .ok_or_else(|| SetupError::UnknownMesh(b.mesh.clone()))?,
+                            mesh_id: b.boundary_id,
+                        })
+                        .clone();
+
+                    motion.add_dynamic_boundary(
+                        &mut mesh,
+                        b,
+                        params.rest_density_grid_spacing,
+                        params.kernel_support_radius,
+                        params.discretization_cell_size,
+                        reborrow_progress(&mut progress_cb),
+                    )?;
+                }
             }
             if boundary.is_empty() {
                 tracing::warn!("No boundary is present in simulation.");
@@ -273,26 +292,33 @@ impl<
             return Err(SetupError::IncompatibleIntegrationPairing);
         }
 
-        // Reject pressure-solver/boundary combinations known to produce incorrect
-        // fluid-boundary coupling — see `PressureSolver::SUPPORTS_DYNAMIC_BOUNDARIES`.
+        // Reject scheme/boundary combinations known to produce incorrect
+        // fluid-boundary coupling — see `AccelerationScheme::SUPPORTS_DYNAMIC_BOUNDARIES`.
         if !A::supports_dynamic_boundaries() && boundary.iter().any(|b| b.is_dynamic()) {
             return Err(SetupError::IncompatibleDynamicBoundary);
         }
 
-        // Reject boundary-handling/scheme combinations that could never
-        // run: every current acceleration scheme executes the rigid-rigid
-        // contact solve, which requires the boundary handling's rigid
-        // contact capability (previously, such pairings panicked in the
-        // first time step).
-        let needs_rigid_contact = match procs.acceleration_scheme {
-            AccelerationSchemeVariant::Sequential { .. } => true,
-            AccelerationSchemeVariant::MonolithicLCPSPH => true,
-        };
+        // Reject configurations that could never solve the rigid-rigid
+        // contact this scene can produce. Contact pairs exist exactly
+        // when there are at least two boundary bodies with at least one
+        // dynamic one (the broad phase skips static-static pairs, and a
+        // lone body has no partner). Solving them needs both halves —
+        // the scheme's contact-solving machinery and the handling's
+        // rigid-contact protocol — so each is rejected under its own
+        // error, naming the half that is missing. With no pairs
+        // possible, the contact side legitimately degenerates to an
+        // empty one (sequential: the contact stage no-ops; monolithic:
+        // `EmptyRigidContact`).
+        let needs_rigid_contact =
+            boundary.iter().any(|b| b.is_dynamic()) && boundary.iter().count() > 1;
         if needs_rigid_contact && !boundary.supports(BoundaryFeature::RigidContact) {
             return Err(SetupError::BoundaryFeatureUnsupported {
                 feature: BoundaryFeature::RigidContact,
                 boundary_handling: B::NAME.into(),
             });
+        }
+        if needs_rigid_contact && !A::solves_rigid_contact() {
+            return Err(SetupError::RigidContactUnsupportedByScheme);
         }
 
         // If resuming from a saved state, overwrite the boundary's dynamic state
@@ -641,5 +667,268 @@ mod tests {
         // Confirms the system is left fully usable afterward, not just that
         // the one call inside `continue_from_checkpoint` survived.
         system.step_forward_in_time();
+    }
+
+    // ─── Setup gate: rigid-contact capability is scene-dependent ────────
+
+    use crate::lcp_solver::LcpSolverVariant;
+    use crate::sph::setup::input::{
+        BoundaryDefs, DynamicBoundaryDef, Light, StaticBoundaryDef, VertexNormalRenderOption,
+    };
+
+    type SequentialLcp = SequentialAccelerationScheme<LCPSPH, BoundaryContactLcpSolver>;
+
+    fn make_procs(
+        acceleration_scheme: AccelerationSchemeVariant,
+        boundary_handling: BoundaryHandlingVariant,
+    ) -> Procedures {
+        Procedures {
+            kernel_function: KernelFnVariant::CubicBSpline3D,
+            integration_scheme: IntegrationSchemeVariant::ExplicitEuler,
+            acceleration_scheme,
+            neighbor_search: NeighborSearchVariant::SpatialHashing,
+            boundary_handling,
+            contact_solver: LcpSolverVariant::default(),
+            pressure_lcp_solver: LcpSolverVariant::default(),
+        }
+    }
+
+    fn empty_scene() -> Scene {
+        Scene {
+            gravity_mode: GravityMode::default(),
+            light: Light {
+                position: [0., 0., 0.],
+            },
+            meshes: HashMap::new(),
+            fluid: vec![],
+            boundary: BoundaryDefs::default(),
+        }
+    }
+
+    /// Writes the unit cube as a loadable OBJ (the same winding as
+    /// `cube_face_normals_outwards.obj`) into `file_name` under the temp
+    /// directory and returns the path — `SystemConstructor::new` loads
+    /// meshes by file path, like a scene file would.
+    fn write_cube_obj(file_name: &str) -> String {
+        let path = std::env::temp_dir().join(file_name);
+        let contents = "\
+            o Cube\n\
+            v 1.0 1.0 1.0\n\
+            v 1.0 1.0 -1.0\n\
+            v 1.0 -1.0 1.0\n\
+            v 1.0 -1.0 -1.0\n\
+            v -1.0 1.0 1.0\n\
+            v -1.0 1.0 -1.0\n\
+            v -1.0 -1.0 1.0\n\
+            v -1.0 -1.0 -1.0\n\
+            f 5 3 1\n\
+            f 3 8 4\n\
+            f 7 6 8\n\
+            f 2 8 6\n\
+            f 1 4 2\n\
+            f 5 2 6\n\
+            f 5 7 3\n\
+            f 3 7 8\n\
+            f 7 5 6\n\
+            f 2 4 8\n\
+            f 1 3 4\n\
+            f 5 1 2\n";
+        std::fs::write(&path, contents).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn scene_with_dynamic_boundary(file_name: &str) -> Scene {
+        let mut scene = empty_scene();
+        scene
+            .meshes
+            .insert("cube".into(), write_cube_obj(file_name));
+        scene.boundary.dynamic.push(DynamicBoundaryDef {
+            mesh: "cube".into(),
+            boundary_id: 0,
+            density: 1.0,
+            translation: [0., 0., 0.],
+            rotation_euler_deg: [0., 0., 0.],
+            velocity: [0., 0., 0.],
+            angular_velocity: [0., 0., 0.],
+            scale: [1., 1., 1.],
+            render_vertex_normals: VertexNormalRenderOption::default(),
+        });
+        scene
+    }
+
+    /// A dynamic cube plus a static floor below it (the same cube mesh):
+    /// two boundary bodies with at least one dynamic — the scene shape
+    /// that can actually produce rigid-rigid contact pairs.
+    fn scene_with_contact_pair(file_name: &str) -> Scene {
+        let mut scene = scene_with_dynamic_boundary(file_name);
+        scene.boundary.statics.push(StaticBoundaryDef {
+            mesh: "cube".into(),
+            boundary_id: 1,
+            translation: [0., -3., 0.],
+            rotation_euler_deg: [0., 0., 0.],
+            scale: [1., 1., 1.],
+            render_vertex_normals: VertexNormalRenderOption::default(),
+        });
+        scene
+    }
+
+    fn sequential_procs(boundary_handling: BoundaryHandlingVariant) -> Procedures {
+        make_procs(
+            AccelerationSchemeVariant::Sequential {
+                fluid_solver: FluidSolverVariant::LCPSPH,
+                boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+            },
+            boundary_handling,
+        )
+    }
+
+    /// Static-only scenes have no rigid-rigid contact to solve (contact
+    /// pairs always involve at least one dynamic body), so even a
+    /// contact-solving scheme must pair with a handling that lacks the
+    /// rigid contact capability — the pairing that used to be rejected
+    /// unconditionally, ruling `StaticSampleBoundary` out entirely.
+    #[test]
+    fn static_only_scene_pairs_contact_schemes_with_a_contactless_handling() {
+        let params = make_solver_params();
+        let scene = empty_scene();
+
+        let procs = sequential_procs(BoundaryHandlingVariant::StaticSampleBoundary);
+        let result = SystemConstructor::<
+            CubicBSpline3D,
+            ExplicitEuler,
+            SequentialLcp,
+            SpatialHashing,
+            StaticSampleBoundary,
+        >::new(&procs, &params, &scene, None, None);
+        assert!(
+            result.is_ok(),
+            "static-only scene with a contactless handling must construct: {:?}",
+            result.err()
+        );
+
+        let procs = make_procs(
+            AccelerationSchemeVariant::MonolithicLCPSPH,
+            BoundaryHandlingVariant::StaticSampleBoundary,
+        );
+        let result = SystemConstructor::<
+            CubicBSpline3D,
+            ExplicitEuler,
+            MonolithicLCPSPH,
+            SpatialHashing,
+            StaticSampleBoundary,
+        >::new(&procs, &params, &scene, None, None);
+        assert!(
+            result.is_ok(),
+            "static-only scene with a contactless handling must construct: {:?}",
+            result.err()
+        );
+
+        // A fluid solver that additionally lacks two-way boundary coupling
+        // becomes usable too: its own limitation only concerns dynamic
+        // boundaries, which a static-only scene does not define. Before
+        // the scene-aware gate this configuration could not be built at
+        // all.
+        let procs = make_procs(
+            AccelerationSchemeVariant::Sequential {
+                fluid_solver: FluidSolverVariant::IISPHwOST,
+                boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+            },
+            BoundaryHandlingVariant::StaticSampleBoundary,
+        );
+        let result = SystemConstructor::<
+            CubicBSpline3D,
+            TakePredicted,
+            SequentialAccelerationScheme<IISPHwOST, BoundaryContactLcpSolver>,
+            SpatialHashing,
+            StaticSampleBoundary,
+        >::new(&procs, &params, &scene, None, None);
+        assert!(
+            result.is_ok(),
+            "static-only scene with a contactless handling and a no-coupling \
+             fluid solver must construct: {:?}",
+            result.err()
+        );
+    }
+
+    /// The flip side of the relaxed gate: a scene with a dynamic cube
+    /// above a static floor can produce contact pairs, so pairing it
+    /// with a handling that lacks the rigid contact protocol must be
+    /// rejected — those pairs would silently go unsolved, with the
+    /// bodies interpenetrating behind a `logging`-gated warn at best.
+    #[test]
+    fn dynamic_scene_requires_the_rigid_contact_capability_of_a_contact_solving_scheme() {
+        let params = make_solver_params();
+        let scene = scene_with_contact_pair("setup_gate_pair_static_sample.obj");
+
+        let procs = sequential_procs(BoundaryHandlingVariant::StaticSampleBoundary);
+        let result = SystemConstructor::<
+            CubicBSpline3D,
+            ExplicitEuler,
+            SequentialLcp,
+            SpatialHashing,
+            StaticSampleBoundary,
+        >::new(&procs, &params, &scene, None, None);
+        let Err(SetupError::BoundaryFeatureUnsupported { feature, .. }) = result else {
+            panic!(
+                "expected BoundaryFeatureUnsupported for a dynamic scene on a contactless handling"
+            );
+        };
+        assert_eq!(feature, BoundaryFeature::RigidContact);
+    }
+
+    /// With both halves present — a scheme that solves rigid contact
+    /// and a handling that provides the protocol — even a pair-capable
+    /// scene constructs; the gate must not over-block capable pairings.
+    /// Uses a deliberately coarse discretization (`dx =
+    /// rest_density_grid_spacing * discretization_cell_size`): unit-test
+    /// speed matters more than SDF fidelity here — the gate only inspects
+    /// capability probes, not field quality.
+    #[test]
+    fn dynamic_scene_still_constructs_with_a_contact_capable_handling() {
+        let mut params = make_solver_params();
+        params.rest_density_grid_spacing = 2.0;
+        params.discretization_cell_size = 4.0;
+        params.kernel_support_radius = 1.0;
+        let scene = scene_with_contact_pair("setup_gate_pair_volume_map.obj");
+
+        let procs = sequential_procs(BoundaryHandlingVariant::VolumeMapBoundary);
+        let result = SystemConstructor::<
+            CubicBSpline3D,
+            ExplicitEuler,
+            SequentialLcp,
+            SpatialHashing,
+            VolumeMapBoundary,
+        >::new(&procs, &params, &scene, None, None);
+        assert!(
+            result.is_ok(),
+            "capable handling on a dynamic scene must construct: {:?}",
+            result.err()
+        );
+    }
+
+    /// A single dynamic body has no neighbor to pair with (the broad
+    /// phase needs a second body), so the scene cannot produce contact
+    /// pairs — the empty contact side of a contactless handling is
+    /// exact, and the gate must not reject the pairing. Before the
+    /// pair-aware gate this configuration was rejected even though the
+    /// contact solve would have had nothing to do.
+    #[test]
+    fn lone_dynamic_boundary_needs_no_rigid_contact() {
+        let params = make_solver_params();
+        let scene = scene_with_dynamic_boundary("setup_gate_lone_dynamic.obj");
+
+        let procs = sequential_procs(BoundaryHandlingVariant::StaticSampleBoundary);
+        let result = SystemConstructor::<
+            CubicBSpline3D,
+            ExplicitEuler,
+            SequentialLcp,
+            SpatialHashing,
+            StaticSampleBoundary,
+        >::new(&procs, &params, &scene, None, None);
+        assert!(
+            result.is_ok(),
+            "a lone dynamic body with a contactless handling must construct: {:?}",
+            result.err()
+        );
     }
 }

@@ -101,6 +101,18 @@ The sequential LCP scheme solves fluid pressure and rigid contact separately.
 The monolithic LCP scheme combines fluid pressure, rigid-contact pressure, and
 contact friction in one iterative solve.
 
+Rigid-rigid contact support is a *scene-dependent* pairing requirement,
+checked in `SystemConstructor::new`: a scene can produce contact pairs only
+with at least two boundary bodies of which at least one is dynamic (the
+broad phase never pairs two static bodies), and only then must *both*
+halves exist — the scheme must declare
+`AccelerationScheme::solves_rigid_contact` (`Sequential` variants with
+`BoundaryContactLcpSolver`, and `MonolithicLCPSPH`) and the handling must
+expose the `RigidBodyContactProtocol` capability (only `VolumeMapBoundary`
+does). Scenes without pair potential pair with any handling: their contact
+side degenerates to an empty one (an early-out in the sequential contact
+stage, `EmptyRigidContact` in the monolithic solve).
+
 ### Assembly from configuration
 
 `setup::new_boxed_system3d` selects concrete implementations from the
