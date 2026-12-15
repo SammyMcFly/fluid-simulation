@@ -445,8 +445,7 @@ impl<
                 // checkpoint; a checkpoint that *does* carry dynamic state
                 // indicates a scene/setup change and is warned about
                 // rather than silently dropped.
-                let has_dynamic_state =
-                    !boundary_state.dynamic_states.iter().all(Option::is_none);
+                let has_dynamic_state = !boundary_state.dynamic_states.iter().all(Option::is_none);
                 if has_dynamic_state {
                     #[cfg(feature = "logging")]
                     tracing::warn!(
@@ -778,14 +777,8 @@ impl<
             &mut self.properties,
         );
         // update properties
-        self.properties.update(self.calc_average_mass_density());
-        // Rest depth of the fluid column, from the scene-level
-        // `fluid_depth` definition on the boundary enclosing the fluid.
-        // Evaluated per step (a cheap table lookup or a division): the
-        // fluid's rest volume is constant during a run, but per-step
-        // evaluation stays correct when samples are dropped or a scene is
-        // reloaded, and keeps `Measurement::fluid_depth` fresh without any
-        // staleness bookkeeping.
+        self.properties
+            .set_average_density(self.calc_average_mass_density());
         self.properties.set_fluid_depth(
             self.boundary
                 .get_fluid_depth(&self.fluid.rest_volume_by_id()),
@@ -814,11 +807,11 @@ pub struct CurrentSystemProperties {
 }
 
 impl CurrentSystemProperties {
-    pub fn set_fluid_depth(&mut self, fluid_depth: f64) {
+    fn set_fluid_depth(&mut self, fluid_depth: f64) {
         self.fluid_depth = fluid_depth;
     }
 
-    fn update(&mut self, average_density: f64) {
+    fn set_average_density(&mut self, average_density: f64) {
         self.average_density = average_density;
     }
 }
@@ -1058,7 +1051,7 @@ mod tests {
     fn update_sets_average_density_and_leaves_other_fields_untouched() {
         let mut props = CurrentSystemProperties::default();
         props.set_fluid_depth(2.0);
-        props.update(998.2);
+        props.set_average_density(998.2);
         assert_eq!(props.average_density, 998.2);
         assert_eq!(props.fluid_depth, 2.0);
     }
