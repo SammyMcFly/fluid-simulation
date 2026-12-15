@@ -282,6 +282,13 @@ mod tests {
         samples: Vec<MockSample>,
         neighbors_normal: Vec<Vec<usize>>,
         neighbors_viscosity: Vec<Vec<usize>>,
+        /// Per fluid id: the precomputed `V_b * ∇W` contribution gradient
+        /// for each entry of [`Self::neighbors_normal`], mirroring what the
+        /// real handlings store during `rebuild_neighbor_list` (see
+        /// `StaticSampleBoundary`). Production consumes these instead of
+        /// recomputing `V_b * kernel_gradient` inline, so the tests must
+        /// supply them to keep asserting against the manual formula.
+        contribution_gradients: Vec<Vec<Vector3<f64>>>,
         center_of_mass: Option<Point3<f64>>,
     }
 
@@ -329,8 +336,11 @@ mod tests {
         fn neighbor_volume(&self, id: usize) -> f64 {
             self.samples[id].volume
         }
-        fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
-            unimplemented!()
+        fn neighbor_contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
+            self.contribution_gradients
+                .get(id)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[])
         }
     }
 
@@ -498,7 +508,12 @@ mod tests {
             fluid.acceleration[i] = preexisting_acc; // must be ADDED to, not overwritten
         }
 
-        let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
+        // The helpers read fluid-fluid neighbors from the fluid's own list —
+        // mirroring `System`, which populates it via `Fluid::rebuild_neighbor_list`
+        // before the solver stages run. The `Fluid` fixture starts with the
+        // default (empty) list, which would panic on `get_neighbors` for any
+        // id beyond a single particle.
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let forces_onto_boundary = add_pressure_acceleration::<CubicBSpline3D>(
             &fluid.position,
@@ -517,11 +532,17 @@ mod tests {
 
         for id in 0..3 {
             let mut expected = preexisting_acc;
-            for &j in neighbor_list.get_neighbors(id) {
-                let r_vec = vector(&positions[j], &positions[id]);
-                expected -= volumes[id] / masses[id]
-                    * volumes[j]
-                    * (pressures[id] + pressures[j])
+            // The cube fixture contributes many background particles as
+            // neighbors of the three test particles. They enter the kernel
+            // sum with zero volume (see `Fluid::add_samples`), adding zero
+            // pressure force — so reading the values from the fluid (rather
+            // than the small local arrays above) keeps this manual formula
+            // correct for those background ids.
+            for &j in fluid.neighbor_list.get_neighbors(id) {
+                let r_vec = vector(&fluid.position[j], &fluid.position[id]);
+                expected -= fluid.volume[id] / fluid.mass[id]
+                    * fluid.volume[j]
+                    * (fluid.pressure[id] + fluid.pressure[j])
                     * CubicBSpline3D::kernel_gradient(&r_vec, h);
             }
             assert!(
@@ -542,6 +563,7 @@ mod tests {
         fluid.volume[0] = 0.02;
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::new(42.0, 42.0, 42.0); // must be discarded
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let forces_onto_boundary = add_pressure_acceleration::<CubicBSpline3D>(
@@ -590,8 +612,8 @@ mod tests {
         // to find this pair as neighbors — mirroring how a real caller
         // would need to re-run the neighbor search on predicted positions
         // before calling with `with_pred_positions = true`.
-        let neighbor_list = build_fluid_neighbor_list(&fluid.solver_position_slots[0], h);
-        assert!(!neighbor_list.get_neighbors(0).is_empty());
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.solver_position_slots[0], h);
+        assert!(!fluid.neighbor_list.get_neighbors(0).is_empty());
 
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let forces_onto_boundary = add_pressure_acceleration::<CubicBSpline3D>(
@@ -631,6 +653,7 @@ mod tests {
         fluid.volume[0] = 0.02;
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let boundary_vol = 0.01;
@@ -642,6 +665,13 @@ mod tests {
                 volume: boundary_vol,
             }],
             neighbors_normal: vec![vec![0]],
+            contribution_gradients: vec![vec![
+                boundary_vol
+                    * CubicBSpline3D::kernel_gradient(
+                        &vector(&boundary_pos, &fluid.position[0]),
+                        h,
+                    ),
+            ]],
             center_of_mass: None, // static
             ..Default::default()
         });
@@ -690,6 +720,7 @@ mod tests {
         fluid.volume[0] = 0.02;
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let mut boundary = MockBoundary::default();
@@ -700,6 +731,12 @@ mod tests {
                 volume: 0.01,
             }],
             neighbors_normal: vec![vec![0]],
+            contribution_gradients: vec![vec![
+                0.01 * CubicBSpline3D::kernel_gradient(
+                    &vector(&boundary_pos, &fluid.position[0]),
+                    h,
+                ),
+            ]],
             center_of_mass: Some(Point3::new(5.0, 0.0, 0.0)), // dynamic
             ..Default::default()
         });
@@ -748,15 +785,23 @@ mod tests {
         fluid.volume[0] = 0.02;
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::new(7.0, 7.0, 7.0); // must stay untouched
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
+        let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
             samples: vec![MockSample {
-                position: Point3::new(0.2, 0.0, 0.0),
+                position: boundary_pos,
                 velocity: Vector3::zeros(),
                 volume: 0.01,
             }],
             neighbors_normal: vec![vec![0]],
+            contribution_gradients: vec![vec![
+                0.01 * CubicBSpline3D::kernel_gradient(
+                    &vector(&boundary_pos, &fluid.position[0]),
+                    h,
+                ),
+            ]],
             center_of_mass: Some(Point3::new(5.0, 0.0, 0.0)), // dynamic
             ..Default::default()
         });
@@ -804,15 +849,23 @@ mod tests {
         fluid.volume[0] = 0.02;
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
+        let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
             samples: vec![MockSample {
-                position: Point3::new(0.2, 0.0, 0.0),
+                position: boundary_pos,
                 velocity: Vector3::zeros(),
                 volume: 0.01,
             }],
             neighbors_normal: vec![vec![0]],
+            contribution_gradients: vec![vec![
+                0.01 * CubicBSpline3D::kernel_gradient(
+                    &vector(&boundary_pos, &fluid.position[0]),
+                    h,
+                ),
+            ]],
             center_of_mass: Some(Point3::new(5.0, 0.0, 0.0)), // dynamic
             ..Default::default()
         });
@@ -857,6 +910,11 @@ mod tests {
         fluid.volume[0] = 0.02;
         fluid.mass[0] = 0.5;
         fluid.acceleration[0] = Vector3::zeros();
+        // Production reads positions from the solver slot, so the list must
+        // be built from it as well (the other particles' slot entries are
+        // `origin`, but their volume is zero — see `add_samples` — so they
+        // contribute nothing).
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.solver_position_slots[0], h);
 
         let boundary_pos = Point3::new(0.0, 0.0, 0.0);
         let mut boundary = MockBoundary::default();
@@ -867,6 +925,12 @@ mod tests {
                 volume: 0.01,
             }],
             neighbors_normal: vec![vec![0]],
+            contribution_gradients: vec![vec![
+                0.01 * CubicBSpline3D::kernel_gradient(
+                    &vector(&boundary_pos, &fluid.position[0]),
+                    h,
+                ),
+            ]],
             center_of_mass: None,
             ..Default::default()
         });

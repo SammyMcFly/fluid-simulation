@@ -304,6 +304,15 @@ mod tests {
         neighbors_normal: Vec<Vec<usize>>,
         neighbors_viscosity: Vec<Vec<usize>>,
         center_of_mass: Option<Point3<f64>>,
+        /// Boundary mass, probed by `add_gravity_acceleration` (Uniform mode
+        /// calls `mass()` on every boundary to turn acceleration into force).
+        /// `None` => massless, no gravitational force.
+        mass: Option<f64>,
+        /// Per fluid id: the precomputed `V_b * grad W` contribution gradient
+        /// for each entry of [`Self::neighbors_normal`], mirroring what real
+        /// handings store during `rebuild_neighbor_list`. Production
+        /// consumes these instead of recomputing `V_b * kernel_gradient`.
+        contribution_gradients: Vec<Vec<Vector3<f64>>>,
     }
 
     impl Boundary for MockBoundaryEntry {
@@ -311,7 +320,7 @@ mod tests {
             self.center_of_mass
         }
         fn mass(&self) -> Option<f64> {
-            unimplemented!()
+            self.mass
         }
         fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
             unimplemented!()
@@ -350,8 +359,11 @@ mod tests {
         fn neighbor_volume(&self, id: usize) -> f64 {
             self.samples[id].volume
         }
-        fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
-            unimplemented!()
+        fn neighbor_contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
+            self.contribution_gradients
+                .get(id)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[])
         }
     }
 
@@ -400,7 +412,6 @@ mod tests {
             _boundary: &crate::sph::setup::input::StaticBoundaryDef,
             _r: f64,
             _k: f64,
-            _s: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by SESPHwSplitting tests")
@@ -457,7 +468,6 @@ mod tests {
             _boundary: &crate::sph::setup::input::DynamicBoundaryDef,
             _r: f64,
             _k: f64,
-            _s: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by SESPHwSplitting tests")
@@ -525,22 +535,34 @@ mod tests {
     // ─── calc_predicted_density ─────────────────────────────────────────
 
     #[test]
-    fn calc_predicted_density_of_an_isolated_particle_is_zero() {
+    fn calc_predicted_density_of_an_isolated_particle_is_only_the_self_term() {
         let h = 1.0;
         let params = make_system_params(0.05, h, 0.3, 0.0);
         let mut solver = make_solver(100.0);
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
-        fluid.position[0] = Point3::origin();
+        // Park the particle far outside the sampled cube: the background
+        // samples carry real mass, so only distance makes the particle
+        // isolated. The neighbor list is rebuilt from the moved positions
+        // (production reads `fluid.neighbor_list`).
+        fluid.position[0] = Point3::new(10_000.0, 0.0, 0.0);
         fluid.solver_velocity_slots[0][0] = Vector3::new(1.0, 0.0, 0.0);
         fluid.mass[0] = 0.5;
         solver.resize_scratch(fluid.len());
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.calc_predicted_density::<CubicBSpline3D>(&mut fluid, &boundary, &params);
 
-        assert_eq!(solver.density_pred[0], 0.0);
+        // The neighbor list is self-inclusive: spatial hashing never filters
+        // out the query particle itself, and `Fluid::rebuild_neighbor_list`
+        // passes `position` against itself. An "isolated" particle therefore
+        // still carries the standard SPH self-density term m*W(0), with
+        // W(0) = ALPHA/h^3 * w(0) = (16/PI) * (1 - 4*(1/2)^3) = 8/PI:
+        // density_pred[0] = 0.5 * 8/PI = 4/PI. The convection term
+        // dt*(v - v).dot(grad W(0)) vanishes for the self pair.
+        assert!((solver.density_pred[0] - 4.0 / std::f64::consts::PI).abs() < 1e-12);
     }
 
     #[test]
@@ -559,13 +581,17 @@ mod tests {
         fluid.mass[1] = 0.6;
         solver.resize_scratch(fluid.len());
 
-        let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
+        // Production reads the fluid's own neighbor list, so the list built
+        // here must be assigned to it; the manual formula below iterates the
+        // same list (reading particle data from the fluid keeps it valid for
+        // the cube's background ids too).
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.calc_predicted_density::<CubicBSpline3D>(&mut fluid, &boundary, &params);
 
         let mut expected = 0.0;
-        for &j in neighbor_list.get_neighbors(0) {
+        for &j in fluid.neighbor_list.get_neighbors(0) {
             let r_vec = vector(&fluid.position[j], &fluid.position[0]);
             expected += fluid.mass[j] * CubicBSpline3D::kernel_function(&r_vec, h)
                 + dt * (fluid.solver_velocity_slots[0][0] - fluid.solver_velocity_slots[0][j])
@@ -582,12 +608,16 @@ mod tests {
         let mut solver = make_solver(100.0);
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
-        fluid.position[0] = Point3::origin();
+        // Park the particle far outside the cube so no *other* fluid
+        // particle is within range; the self-inclusive neighbor list still
+        // contributes the self term. Rebuild the list production reads.
+        fluid.position[0] = Point3::new(10_000.0, 0.0, 0.0);
         fluid.solver_velocity_slots[0][0] = Vector3::new(1.0, 0.0, 0.0);
         fluid.mass[0] = 0.5;
         solver.resize_scratch(fluid.len());
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
-        let boundary_pos = Point3::new(0.2, 0.0, 0.0);
+        let boundary_pos = Point3::new(fluid.position[0].x + 0.2, 0.0, 0.0);
         let boundary_vol = 0.01;
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
@@ -604,9 +634,14 @@ mod tests {
         solver.calc_predicted_density::<CubicBSpline3D>(&mut fluid, &boundary, &params);
 
         let r_vec = vector(&boundary_pos, &fluid.position[0]);
-        let expected = boundary_vol
-            * (fluid.mass[0] / fluid.rest_volume[0])
-            * CubicBSpline3D::kernel_function(&r_vec, h)
+        // The fluid neighbor list is self-inclusive, so the particle's own
+        // m*W(0) term is part of the sum even though it has no other fluid
+        // neighbor (W(0) = 8/PI here, self term = 4/PI for mass 0.5).
+        let self_term = fluid.mass[0] * CubicBSpline3D::kernel_function(&Vector3::zeros(), h);
+        let expected = self_term
+            + boundary_vol
+                * (fluid.mass[0] / fluid.rest_volume[0])
+                * CubicBSpline3D::kernel_function(&r_vec, h)
             + dt * fluid.solver_velocity_slots[0][0]
                 .dot(&CubicBSpline3D::kernel_gradient(&r_vec, h));
 
@@ -617,17 +652,24 @@ mod tests {
 
     #[test]
     fn solve_and_add_acceleration_on_an_isolated_particle_yields_zero_pressure() {
-        // With no neighbors, density_pred == 0.0 -> "volume" = mass/0.0 ==
-        // +inf -> rest_volume/+inf - 1.0 == -1.0 -> max(..., 0.0) == 0.0.
-        // Documents this degenerate-but-defined outcome explicitly.
+        // With only the self neighbor, density_pred[0] == m*W(0) == 4/PI
+        // (see the isolated-particle density test above), so "volume" =
+        // mass/density_pred == 1/W(0) == PI/8 = 0.3927 > rest_volume
+        // (0.125): the state equation clamps the negative compression ratio
+        // to pressure == 0. The self-density term makes density_pred == 0
+        // (and with it the mass/0.0 division) unreachable for any particle
+        // with positive mass.
         let h = 1.0;
         let params = make_system_params(0.05, h, 0.3, 0.0);
         let mut solver = make_solver(500.0);
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
-        fluid.position[0] = Point3::origin();
+        // Park the particle far outside the cube (background samples have
+        // mass, so only distance isolates) and rebuild the neighbor list.
+        fluid.position[0] = Point3::new(10_000.0, 0.0, 0.0);
         fluid.velocity[0] = Vector3::zeros();
         fluid.mass[0] = 0.5;
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let preexisting = Vector3::new(0.0, 0.0, -9.81);
         fluid.acceleration[0] = preexisting;
 
@@ -662,7 +704,12 @@ mod tests {
             fluid.mass[i] = 0.5;
         }
 
-        let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
+        // Production reads the fluid's own neighbor list, so the list built
+        // here must be assigned to it. The manual expected loop reads
+        // per-particle data from the fluid (NOT the small local array):
+        // background ids are in range and carry mass, and their velocities
+        // (slot defaults) are zero, so only the mass*kernel term remains.
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let mut properties = CurrentSystemProperties::default();
 
@@ -677,8 +724,8 @@ mod tests {
         // so the divergence term vanishes) and the resulting pressure.
         let mut expected_density_pred = [0.0; 2];
         for id in 0..2 {
-            for &j in neighbor_list.get_neighbors(id) {
-                let r_vec = vector(&positions[j], &positions[id]);
+            for &j in fluid.neighbor_list.get_neighbors(id) {
+                let r_vec = vector(&fluid.position[j], &fluid.position[id]);
                 expected_density_pred[id] +=
                     fluid.mass[j] * CubicBSpline3D::kernel_function(&r_vec, h);
             }
@@ -706,21 +753,37 @@ mod tests {
         let mut solver = make_solver(500.0);
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
+        // Isolate the particle under test from the cube background by
+        // parking it far away and rebuilding the neighbor list: gravity
+        // (known, Uniform) and the single boundary mock below are then the
+        // only influences on it.
+        for (i, p) in fluid.position.iter_mut().enumerate().skip(1) {
+            *p = Point3::new(10_000.0 + 1000.0 * i as f64, 0.0, 0.0);
+        }
         fluid.position[0] = Point3::origin();
         fluid.velocity[0] = Vector3::zeros();
         fluid.mass[0] = 0.5;
+        fluid.volume[0] = 0.02; // the boundary pressure term scales with it
         fluid.acceleration[0] = Vector3::zeros();
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
+        // Exaggerated boundary volume so the predicted density exceeds the
+        // rest density and the resulting pressure is strictly positive.
+        let boundary_vol = 100.0;
+        let boundary_grad = boundary_vol
+            * CubicBSpline3D::kernel_gradient(&vector(&boundary_pos, &fluid.position[0]), h);
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
             samples: vec![MockSample {
                 position: boundary_pos,
                 velocity: Vector3::zeros(),
-                volume: 0.01,
+                volume: boundary_vol,
             }],
             neighbors_normal: vec![vec![0]],
+            contribution_gradients: vec![vec![boundary_grad]],
             center_of_mass: Some(Point3::new(5.0, 0.0, 0.0)), // dynamic
+            mass: Some(2.0), // probed by `add_gravity_acceleration` (Uniform mode)
             ..Default::default()
         });
         let mut properties = CurrentSystemProperties::default();
@@ -732,8 +795,32 @@ mod tests {
             &mut properties,
         );
 
-        let force_on_fluid = fluid.mass[0] * fluid.acceleration[0];
+        // Exactly one registration: from the pressure stage (gravity is
+        // registered at the *entry* level and the mock discards it, the
+        // viscosity stage finds no viscosity-mode neighbors).
         assert_eq!(boundary.recorded_forces.len(), 1);
-        assert!((boundary.recorded_forces[0].force - (-force_on_fluid)).norm() < 1e-9);
+        let recorded = boundary.recorded_forces[0];
+
+        // Manual mirror: production registers
+        //   weighting * 2 * V_i * p_i * (V_b * grad W)
+        assert!(
+            fluid.pressure[0] > 0.0,
+            "fixture must produce a strictly positive pressure"
+        );
+        let expected_mirror = weighting * 2.0 * fluid.volume[0] * fluid.pressure[0] * boundary_grad;
+        assert!((recorded.force - expected_mirror).norm() < 1e-9);
+
+        // Newton's third law at the boundary: the force the boundary term
+        // exerts on the fluid (total acceleration minus the known gravity,
+        // since the particle has no fluid/viscosity contributions) balances
+        // the mirrored force exactly.
+        let gravity = Vector3::new(0.0, 0.0, -9.81);
+        let a_from_boundary = fluid.acceleration[0] - gravity;
+        assert!(
+            (fluid.mass[0] * a_from_boundary - (-expected_mirror)).norm() < 1e-9,
+            "expected {:?}, got {:?}",
+            -expected_mirror,
+            fluid.mass[0] * a_from_boundary
+        );
     }
 }

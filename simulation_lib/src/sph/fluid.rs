@@ -703,6 +703,138 @@ mod tests {
         assert_eq!(fluid.position[2], pos(99., 0., 0.));
     }
 
+    // ─── Fluid: disable / drop_inactive ───────────────────────────────
+
+    #[test]
+    fn fluid_disable_decreases_active_count() {
+        let mut fluid = raw_fluid(
+            3,
+            vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0), pos(3.0, 0.0, 0.0)],
+            vec![1.0, 2.0, 3.0],
+        );
+
+        fluid.disable(1);
+
+        assert_eq!(fluid.len(), 2);
+        assert_eq!(fluid.total_len(), 3);
+    }
+
+    #[test]
+    fn fluid_disable_swaps_with_last_active() {
+        let mut fluid = raw_fluid(
+            3,
+            vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0), pos(3.0, 0.0, 0.0)],
+            vec![1.0, 2.0, 3.0],
+        );
+
+        fluid.disable(0);
+
+        assert_eq!(fluid.position[0], pos(3.0, 0.0, 0.0));
+        assert_eq!(fluid.mass[0], 3.0);
+        assert_eq!(fluid.position[2], pos(1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn fluid_disable_swaps_fluid_id() {
+        // The existing `fluid_disable_swaps_with_last_active` test only checks
+        // `position`/`mass` — it never verifies `fluid_id` is swapped too. This
+        // matters because `fluid_id` is the newest field and the one most
+        // likely to be forgotten in a future edit to `Fluid::swap`; a missed
+        // swap here would silently mix up particles between fluid phases
+        // without producing an obviously wrong result (positions/velocities
+        // would still integrate correctly, but `reconstruct_surfaces` would
+        // group particles under the wrong fluid_id).
+        let fluid: Fluid = FluidCheckpoint {
+            fluid_id: vec![10, 20, 30],
+            position: vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0), pos(3.0, 0.0, 0.0)],
+            velocity: vec![Vector3::zeros(); 3],
+            mass: vec![1.0, 2.0, 3.0],
+            // `From<FluidCheckpoint>` copies these verbatim: an empty
+            // default here would give the Fluid 3 active particles but a
+            // 0-length `rest_volume`, panicking inside `Fluid::swap` on
+            // the first `disable`.
+            rest_volume: vec![1.0, 2.0, 3.0],
+            ..Default::default()
+        }
+        .into();
+        let mut fluid = fluid;
+
+        fluid.disable(0);
+
+        assert_eq!(fluid.fluid_id[0], 30);
+        assert_eq!(fluid.fluid_id[2], 10);
+    }
+
+    #[test]
+    fn fluid_disable_last_active_no_swap() {
+        let mut fluid = raw_fluid(
+            2,
+            vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0)],
+            vec![1.0, 2.0],
+        );
+
+        fluid.disable(1); // disable last → swap(1, 1) → no-op swap
+
+        assert_eq!(fluid.len(), 1);
+        assert_eq!(fluid.position[0], pos(1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    #[should_panic]
+    fn fluid_disable_out_of_range_panics() {
+        let mut fluid = raw_fluid(1, vec![pos(1.0, 0.0, 0.0)], vec![1.0]);
+        fluid.disable(1); // id >= num_active
+    }
+
+    #[test]
+    #[should_panic]
+    fn fluid_disable_panics_when_all_already_disabled() {
+        // `disable`'s assertion is `id < self.num_active`. With `num_active`
+        // already at 0, even `id = 0` fails this check (`0 < 0` is false) —
+        // distinct from `fluid_disable_out_of_range_panics`, which tests an
+        // out-of-range `id` while active particles still remain.
+        let mut fluid = raw_fluid(1, vec![pos(1.0, 0.0, 0.0)], vec![1.0]);
+        fluid.disable(0); // num_active becomes 0
+        fluid.disable(0); // 0 < 0 → panics
+    }
+
+    #[test]
+    fn fluid_drop_inactive() {
+        let mut fluid = raw_fluid(
+            3,
+            vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0), pos(3.0, 0.0, 0.0)],
+            vec![1.0, 2.0, 3.0],
+        );
+
+        fluid.disable(1);
+        assert_eq!(fluid.total_len(), 3);
+
+        fluid.drop_inactive();
+        assert_eq!(fluid.total_len(), 2);
+        assert_eq!(fluid.len(), 2);
+        assert_eq!(fluid.position.len(), 2);
+        assert_eq!(fluid.mass.len(), 2);
+        assert_eq!(fluid.velocity.len(), 2);
+    }
+
+    #[test]
+    fn fluid_disable_all() {
+        let mut fluid = raw_fluid(
+            2,
+            vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0)],
+            vec![1.0, 2.0],
+        );
+
+        fluid.disable(0);
+        fluid.disable(0); // the swapped particle is now at 0
+
+        assert_eq!(fluid.len(), 0);
+        assert!(fluid.is_empty());
+        assert_eq!(fluid.total_len(), 2);
+    }
+
+    // ─── rest_volume_by_id ──────────────────────────────────────────
+
     #[test]
     fn rest_volume_by_id_aggregates_per_phase() {
         let mut fluid = raw_fluid(

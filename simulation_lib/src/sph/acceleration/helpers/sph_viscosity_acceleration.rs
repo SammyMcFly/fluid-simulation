@@ -357,7 +357,6 @@ mod tests {
             _boundary: &StaticBoundaryDef,
             _rest_density_grid_spacing: f64,
             _kernel_support_radius: f64,
-            _discretization_cell_size: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by non_pressure_accelerations tests")
@@ -481,7 +480,7 @@ mod tests {
             fluid.acceleration[i] = Vector3::zeros();
         }
 
-        let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         add_viscosity_acceleration::<CubicBSpline3D>(
             &fluid.position,
@@ -496,14 +495,21 @@ mod tests {
 
         for id in 0..3 {
             let mut expected = Vector3::zeros();
-            for &j in neighbor_list.get_neighbors(id) {
-                let r_vec = vector(&positions[j], &positions[id]);
+            // The cube fixture contributes many background particles as
+            // neighbors of the three test particles. They enter the kernel
+            // sum with zero volume (see `Fluid::add_samples`), adding zero
+            // viscosity force — so reading the values from the fluid (rather
+            // than the small local arrays above) keeps this manual formula
+            // correct for those background ids.
+            for &j in fluid.neighbor_list.get_neighbors(id) {
+                let r_vec = vector(&fluid.position[j], &fluid.position[id]);
                 expected += params.fluid_viscosity
                     * 2.0
                     * (3.0 + 2.0)
-                    * volumes[j]
-                    * (velocities[id] - velocities[j]).dot(&(positions[id] - positions[j]))
-                    / ((positions[id] - positions[j]).norm_squared() + 0.01 * dx.powi(2))
+                    * fluid.volume[j]
+                    * (fluid.velocity[id] - fluid.velocity[j])
+                        .dot(&(fluid.position[id] - fluid.position[j]))
+                    / ((fluid.position[id] - fluid.position[j]).norm_squared() + 0.01 * dx.powi(2))
                     * CubicBSpline3D::kernel_gradient(&r_vec, h);
             }
             assert!((fluid.acceleration[id] - expected).norm() < 1e-9, "id={id}");
@@ -528,6 +534,7 @@ mod tests {
         fluid.acceleration[1] = Vector3::zeros();
 
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         add_viscosity_acceleration::<CubicBSpline3D>(
             &fluid.position,
             &fluid.velocity,
@@ -561,6 +568,7 @@ mod tests {
             fluid.acceleration[1] = Vector3::zeros();
 
             let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
+            fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
             add_viscosity_acceleration::<CubicBSpline3D>(
                 &fluid.position,
                 &fluid.velocity,
@@ -590,6 +598,7 @@ mod tests {
         fluid.acceleration[0] = Vector3::zeros();
 
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         add_viscosity_acceleration::<CubicBSpline3D>(
             &fluid.position,
             &fluid.velocity,
@@ -633,6 +642,7 @@ mod tests {
             center_of_mass: None, // static -> no reaction force expected
             ..Default::default()
         });
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
         add_viscosity_acceleration::<CubicBSpline3D>(
             &fluid.position,
@@ -684,6 +694,7 @@ mod tests {
             center_of_mass: Some(Point3::new(5.0, 0.0, 0.0)), // dynamic
             ..Default::default()
         });
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
         let forces_onto_boundary = add_viscosity_acceleration::<CubicBSpline3D>(
             &fluid.position,
@@ -748,8 +759,13 @@ mod tests {
             center_of_mass: Some(Point3::new(10.0, 0.0, 0.0)),
             ..Default::default()
         });
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
-        add_viscosity_acceleration::<CubicBSpline3D>(
+        // The helper returns the mirrored forces instead of registering
+        // them itself (it only holds `&impl BoundaryHandling`). The
+        // caller is responsible for handing them to the boundary — as
+        // the sibling third-law test does.
+        let forces_onto_boundary = add_viscosity_acceleration::<CubicBSpline3D>(
             &fluid.position,
             &fluid.velocity,
             &fluid.mass,
@@ -759,6 +775,9 @@ mod tests {
             &params,
             &mut fluid.acceleration,
         );
+        for f in forces_onto_boundary {
+            boundary.add_force(&f);
+        }
 
         assert!(
             fluid.acceleration[0].x.abs() > 1e-12,

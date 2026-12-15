@@ -771,7 +771,10 @@ mod tests {
 
         let positions = cubic_lattice(h, dx);
         let eval_positions = vec![Point3::origin()];
-        let rest_volumes = vec![dx.powi(3)];
+        // `rest_volume` is indexed by *sample* id inside the neighbor sum
+        // (and by eval id in the final quotient), so it must carry one
+        // entry per lattice sample -- not one per eval point.
+        let rest_volumes = vec![dx.powi(3); positions.len()];
         let neighbor_list = build_neighbor_list(&eval_positions, &positions, h);
 
         let mut volume = vec![0.0];

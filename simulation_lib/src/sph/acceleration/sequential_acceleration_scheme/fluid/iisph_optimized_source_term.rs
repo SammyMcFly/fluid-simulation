@@ -285,7 +285,7 @@ mod tests {
 
     use super::*;
     use crate::iteration::{FeatureIter, FeatureIterMut};
-    use crate::neighbor_search::NeighborSearch;
+    use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
     use crate::sph::acceleration::helpers::gravity::GravityMode;
     use crate::sph::boundary_handling::{
         Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryFeature,
@@ -372,10 +372,6 @@ mod tests {
         params
     }
 
-    fn rest_volume_for(rest_density_grid_spacing: f64) -> f64 {
-        rest_density_grid_spacing.powi(3)
-    }
-
     fn cube_trimesh(side: f64) -> TriMesh {
         let h = side / 2.0;
         let positions = vec![
@@ -426,6 +422,17 @@ mod tests {
         fluid
     }
 
+    /// Builds the fluid's neighbor list from the positions the pipelines
+    /// under test read: production consumes `fluid.neighbor_list`, so the
+    /// rebuilt list has to be assigned to it (`Fluid::add_samples` leaves a
+    /// fresh-but-empty list behind that the solvers never rebuild for you).
+    fn build_fluid_neighbor_list(positions: &[Point3<f64>], radius: f64) -> NeighborList {
+        let mut ns = SpatialHashing::new(radius);
+        let mut nl = NeighborList::new(positions.len());
+        ns.rebuild_neighbor_list(radius, positions, positions, &mut nl);
+        nl
+    }
+
     // ─── Mock boundary (scoped to this test module) ─────────────────────
 
     #[derive(Clone)]
@@ -441,6 +448,15 @@ mod tests {
         neighbors_normal: Vec<Vec<usize>>,
         neighbors_viscosity: Vec<Vec<usize>>,
         center_of_mass: Option<Point3<f64>>,
+        /// Boundary mass, probed by `add_gravity_acceleration` (Uniform mode
+        /// calls `mass()` on every boundary to turn acceleration into force).
+        /// `None` => massless, no gravitational force.
+        mass: Option<f64>,
+        /// Per fluid id: the precomputed `V_b * grad W` contribution gradient
+        /// for each entry of [`Self::neighbors_normal`], mirroring what real
+        /// handings store during `rebuild_neighbor_list`. Production
+        /// consumes these instead of recomputing `V_b * kernel_gradient`.
+        contribution_gradients: Vec<Vec<Vector3<f64>>>,
     }
 
     impl Boundary for MockBoundaryEntry {
@@ -448,7 +464,7 @@ mod tests {
             self.center_of_mass
         }
         fn mass(&self) -> Option<f64> {
-            unimplemented!()
+            self.mass
         }
         fn inv_inertia_world(&self) -> Option<Matrix3<f64>> {
             unimplemented!()
@@ -487,8 +503,11 @@ mod tests {
         fn neighbor_volume(&self, id: usize) -> f64 {
             self.samples[id].volume
         }
-        fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
-            unimplemented!()
+        fn neighbor_contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
+            self.contribution_gradients
+                .get(id)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[])
         }
     }
 
@@ -537,7 +556,6 @@ mod tests {
             _boundary: &crate::sph::setup::input::StaticBoundaryDef,
             _r: f64,
             _k: f64,
-            _s: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by IISPHwOST tests")
@@ -594,7 +612,6 @@ mod tests {
             _boundary: &crate::sph::setup::input::DynamicBoundaryDef,
             _r: f64,
             _k: f64,
-            _s: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by IISPHwOST tests")
@@ -634,7 +651,10 @@ mod tests {
     #[test]
     fn new_delegates_to_inner_iisph_with_matching_fields() {
         let solver = IISPHwOST::new(&make_solver_params(0.02, 0.6, 1e-7));
-        assert_eq!(solver.inner.target_density_error, 0.02);
+        // `Parameters` carries the target as PERCENT; `IISPH` stores it as a
+        // FRACTION of the rest density (divide by 100) -- see the field's
+        // doc comment and `IISPH::new`.
+        assert_eq!(solver.inner.target_density_error, 0.02 / 100.0);
         assert_eq!(solver.inner.relaxation_factor, 0.6);
         assert_eq!(solver.inner.min_diagonal_element, 1e-7);
     }
@@ -643,13 +663,15 @@ mod tests {
     fn measurement_info_surfaces_inner_fields() {
         let mut solver = IISPHwOST::new(&make_solver_params(0.02, 0.6, 1e-7));
         solver.inner.last_solver_iterations = 4;
+        // Stored as a fraction of the rest density; `measurement_info`
+        // surfaces fractions as PERCENT (multiplies by 100).
         solver.inner.predicted_density_error = 0.03;
 
         let info = solver.measurement_info();
-        assert_eq!(info.target_density_error, 0.02);
+        assert_eq!(info.target_density_error, 0.02); // percent -> fraction -> percent
         assert_eq!(info.relaxation_factor, 0.6);
         assert_eq!(info.solver_iterations, 4);
-        assert_eq!(info.predicted_density_error, 0.03);
+        assert!((info.predicted_density_error - 3.0).abs() < 1e-12); // 0.03 fraction -> 3 percent
         assert_eq!(info.stiffness, 0.0); // not used by this solver -> default
     }
 
@@ -678,13 +700,21 @@ mod tests {
     fn solve_and_add_acceleration_on_an_isolated_particle_matches_the_exact_hand_derivation() {
         let h = 1.0;
         let dt = 0.05;
-        let dx = 0.3;
-        let params = make_system_params(dt, h, dx, 0.0);
+        let params = make_system_params(dt, h, 0.3, 0.0);
         let mut solver = IISPHwOST::new(&make_solver_params(0.01, 0.5, 1e-9));
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
-        for v in fluid.volume.iter_mut() {
-            *v = dx.powi(3);
+        // Isolate EVERY particle, not just the one under test: both EQS
+        // stages solve over all sampled particles, so any background
+        // neighbor pair would (a) break the "zero fluid/boundary neighbors"
+        // premise of the hand derivation and (b) keep EQS2's density error
+        // above target for particles whose volume differs from the rest
+        // volume (the cube fixture samples at spacing 0.5).
+        for (i, p) in fluid.position.iter_mut().enumerate().skip(1) {
+            *p = Point3::new(10_000.0 + 1000.0 * i as f64, 0.0, 0.0);
+        }
+        for i in 0..fluid.len() {
+            fluid.volume[i] = fluid.rest_volume[i];
         }
         let pos0 = Point3::new(1.0, 2.0, 3.0);
         let vel0 = Vector3::new(0.5, 0.0, 0.0);
@@ -692,8 +722,8 @@ mod tests {
         fluid.position[0] = pos0;
         fluid.velocity[0] = vel0;
         fluid.mass[0] = 0.5;
-        fluid.volume[0] = rest_volume_for(0.3);
         fluid.acceleration[0] = g; // preexisting acceleration, expected to be discarded
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
         let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
         let mut properties = CurrentSystemProperties::default();
@@ -744,14 +774,21 @@ mod tests {
         let mut solver = IISPHwOST::new(&make_solver_params(0.01, 0.5, 1e-9));
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
-        for v in fluid.volume.iter_mut() {
-            *v = dx.powi(3);
+        // Isolate the particle under test from the background cube (see the
+        // isolated-particle test above); the neighbor list must be rebuilt
+        // from the moved positions.
+        for (i, p) in fluid.position.iter_mut().enumerate().skip(1) {
+            *p = Point3::new(10_000.0 + 1000.0 * i as f64, 0.0, 0.0);
+        }
+        for i in 0..fluid.len() {
+            fluid.volume[i] = fluid.rest_volume[i];
         }
         fluid.position[0] = Point3::origin();
         fluid.velocity[0] = Vector3::zeros();
         fluid.mass[0] = 0.5;
-        fluid.volume[0] = rest_volume_for(0.3) * 0.5; // compressed -> nonzero pressure likely
+        fluid.volume[0] = fluid.rest_volume[0] * 0.5; // compressed -> nonzero pressure likely
         fluid.acceleration[0] = Vector3::zeros();
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
         let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let mut boundary = MockBoundary::default();
@@ -762,7 +799,14 @@ mod tests {
                 volume: 0.01,
             }],
             neighbors_normal: vec![vec![0]],
+            contribution_gradients: vec![vec![
+                0.01 * CubicBSpline3D::kernel_gradient(
+                    &vector(&boundary_pos, &fluid.position[0]),
+                    h,
+                ),
+            ]],
             center_of_mass: Some(Point3::new(5.0, 0.0, 0.0)), // dynamic
+            mass: Some(2.0), // probed by `add_gravity_acceleration` (Uniform mode)
             ..Default::default()
         });
         let mut properties = CurrentSystemProperties::default();
@@ -790,23 +834,38 @@ mod tests {
         let mut solver = IISPHwOST::new(&make_solver_params(0.01, 0.5, 1e-9));
 
         let mut fluid = with_solver_slots(fluid_with_at_least(1));
-        for v in fluid.volume.iter_mut() {
-            *v = dx.powi(3);
+        // Same isolation as in the dynamic-boundary test above.
+        for (i, p) in fluid.position.iter_mut().enumerate().skip(1) {
+            *p = Point3::new(10_000.0 + 1000.0 * i as f64, 0.0, 0.0);
+        }
+        for i in 0..fluid.len() {
+            fluid.volume[i] = fluid.rest_volume[i];
         }
         fluid.position[0] = Point3::origin();
         fluid.velocity[0] = Vector3::zeros();
         fluid.mass[0] = 0.5;
-        fluid.volume[0] = rest_volume_for(0.3) * 0.5;
+        fluid.volume[0] = fluid.rest_volume[0] * 0.5;
         fluid.acceleration[0] = Vector3::zeros();
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
+        let boundary_pos = Point3::new(0.2, 0.0, 0.0);
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
             samples: vec![MockSample {
-                position: Point3::new(0.2, 0.0, 0.0),
+                position: boundary_pos,
                 velocity: Vector3::zeros(),
                 volume: 0.01,
             }],
             neighbors_normal: vec![vec![0]],
+            // The boundary term must be *active* (a real gradient --
+            // production consumes the precomputed `V_b * grad W`) while
+            // still registering no force, since the boundary is static.
+            contribution_gradients: vec![vec![
+                0.01 * CubicBSpline3D::kernel_gradient(
+                    &vector(&boundary_pos, &fluid.position[0]),
+                    h,
+                ),
+            ]],
             center_of_mass: None, // static
             ..Default::default()
         });

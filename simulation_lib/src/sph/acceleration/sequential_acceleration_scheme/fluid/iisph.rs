@@ -552,7 +552,10 @@ mod tests {
     use crate::iteration::FeatureIterMut;
     use crate::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
     use crate::sph::acceleration::helpers::gravity::GravityMode;
-    use crate::sph::boundary_handling::{BoundaryConstructionError, VolumeMapBoundary};
+    use crate::sph::boundary_handling::{
+        Boundary, BoundaryConstructionError, BoundaryFeature, BoundaryHandling, RequestMode,
+        RigidBodyMotionHandling, VolumeMapBoundary,
+    };
     use crate::sph::kernel::CubicBSpline3D;
     use crate::utilities::vector;
 
@@ -671,6 +674,182 @@ mod tests {
         nl
     }
 
+    /// Minimal `BoundaryHandling` for the boundary-contribution tests:
+    /// a single static boundary sample that is reported as the only
+    /// boundary neighbor of every fluid id.
+
+    #[derive(Clone, Default)]
+    struct Entry {
+        pos: Point3<f64>,
+        vol: f64,
+    }
+    impl Boundary for Entry {
+        fn center_of_mass(&self) -> Option<Point3<f64>> {
+            None
+        }
+        fn mass(&self) -> Option<f64> {
+            unimplemented!()
+        }
+        fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
+            unimplemented!()
+        }
+        fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
+            unimplemented!()
+        }
+        fn calculate_predicted_velocities(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
+        fn predicted_velocity(&self) -> Vector3<f64> {
+            unimplemented!()
+        }
+        fn predicted_angular_velocity(&self) -> Vector3<f64> {
+            unimplemented!()
+        }
+        fn add_force(&mut self, _force: &crate::sph::boundary_handling::ForceOntoBoundary) {
+            unimplemented!()
+        }
+        fn reset_extra_force(&mut self) {
+            unimplemented!()
+        }
+        fn add_extra_force(&mut self, _force: &crate::sph::boundary_handling::ForceOntoBoundary) {
+            unimplemented!()
+        }
+        fn max_surface_speed(&self) -> f64 {
+            unimplemented!()
+        }
+        fn get_neighbors(&self, _id: usize, _mode: RequestMode) -> &[usize] {
+            &[0]
+        }
+        fn neighbor_position(&self, _id: usize) -> &Point3<f64> {
+            &self.pos
+        }
+        fn neighbor_velocity(&self, _id: usize) -> &Vector3<f64> {
+            static ZERO: Vector3<f64> = Vector3::new(0.0, 0.0, 0.0);
+            &ZERO
+        }
+        fn neighbor_volume(&self, _id: usize) -> f64 {
+            self.vol
+        }
+        fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
+            unimplemented!()
+        }
+    }
+    #[derive(Clone, Default)]
+    struct SingleBoundary(Vec<Entry>);
+    impl BoundaryHandling for SingleBoundary {
+        const NAME: &'static str = "SingleBoundary";
+
+        fn new() -> Self {
+            Self::default()
+        }
+        fn is_empty(&self) -> bool {
+            self.0.is_empty()
+        }
+        // ─── Optional capabilities ────────────────────────────────────
+        // The mock advertises exactly what the coupling helpers probe:
+        // rigid-body motion. The contact-protocol and contact-diagnostics
+        // probes keep their `None` defaults; SDF support derives from the
+        // per-object probes (absent here).
+        fn supports(&self, feature: BoundaryFeature) -> bool {
+            matches!(feature, BoundaryFeature::RigidBodyMotion)
+        }
+
+        fn rigid_body_motion(&mut self) -> Option<&mut dyn RigidBodyMotionHandling> {
+            Some(self)
+        }
+
+        fn rigid_body_motion_ref(&self) -> Option<&dyn RigidBodyMotionHandling> {
+            Some(self)
+        }
+
+        fn add_static_boundary(
+            &mut self,
+            _m: &mut crate::utilities::triangle_mesh::MeshContainer,
+            _b: &crate::sph::setup::input::StaticBoundaryDef,
+            _r: f64,
+            _k: f64,
+            _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+        ) -> Result<(), BoundaryConstructionError> {
+            unimplemented!("not exercised by iisph tests")
+        }
+        fn initialize<K: KernelFn>(&mut self, _n: &mut impl NeighborSearch, _k: f64, _w: f64) {}
+        fn rebuild_neighbor_list<K: KernelFn>(
+            &mut self,
+            _n: &mut impl NeighborSearch,
+            _r: f64,
+            _p: &[Point3<f64>],
+            _s: f64,
+        ) {
+        }
+        fn iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
+            self.0.iter().map(|b| b as &dyn Boundary)
+        }
+        fn iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
+            self.0.iter_mut().map(|b| b as &mut dyn Boundary)
+        }
+        #[cfg(feature = "parallel")]
+        fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+            self.0.feature_iter().map(|b| b as &dyn Boundary)
+        }
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+            self.0.feature_iter().map(|b| b as &dyn Boundary)
+        }
+        #[cfg(feature = "parallel")]
+        fn feature_iter_mut(
+            &mut self,
+        ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+            self.0.feature_iter_mut().map(|b| b as &mut dyn Boundary)
+        }
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter_mut(
+            &mut self,
+        ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+            self.0.feature_iter_mut().map(|b| b as &mut dyn Boundary)
+        }
+        fn get_visualization(
+            &self,
+            _s: &crate::render_info::BoundaryVisualization,
+        ) -> crate::render_info::BoundaryVisualization {
+            unimplemented!()
+        }
+    }
+    impl RigidBodyMotionHandling for SingleBoundary {
+        fn add_dynamic_boundary(
+            &mut self,
+            _m: &mut crate::utilities::triangle_mesh::MeshContainer,
+            _b: &crate::sph::setup::input::DynamicBoundaryDef,
+            _r: f64,
+            _k: f64,
+            _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+        ) -> Result<(), BoundaryConstructionError> {
+            unimplemented!("not exercised by iisph tests")
+        }
+        fn calculate_pred_velocities(&mut self, _time_increment: f64) {
+            unimplemented!()
+        }
+
+        fn add_force(&mut self, _force: &crate::sph::boundary_handling::ForceOntoBoundary) {}
+        fn reset_extra_forces(&mut self) {
+            unimplemented!()
+        }
+        fn add_extra_force(&mut self, _force: &crate::sph::boundary_handling::ForceOntoBoundary) {
+            unimplemented!()
+        }
+        fn commit_extra_force_and_torque_and_reset(&mut self) {
+            unimplemented!()
+        }
+        fn step_forward_in_time(&mut self, _dt: f64) {}
+        fn get_checkpoint(&self) -> crate::sph::boundary_handling::BoundaryCheckpoint {
+            Default::default()
+        }
+        fn restore_from_checkpoint(
+            &mut self,
+            _s: &crate::sph::boundary_handling::BoundaryCheckpoint,
+        ) {
+        }
+    }
+
     // ─── resize_scratch ─────────────────────────────────────────────────
 
     #[test]
@@ -710,23 +889,35 @@ mod tests {
         for v in fluid.volume.iter_mut() {
             *v = dx.powi(3);
         }
-        fluid.position[0] = Point3::origin();
+        // Park the particle far outside the sampled cube so it has no fluid
+        // neighbors within `h`: the "no neighbors" premise below. The source
+        // term methods read neighbors from the fluid's own list, so it must
+        // be rebuilt after moving.
+        fluid.position[0] = Point3::new(10_000.0, 0.0, 0.0);
         fluid.solver_velocity_slots[0][0] = Vector3::new(1.0, 0.0, 0.0);
         fluid.volume[0] = 0.02;
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
-        let boundary_pos = Point3::new(0.2, 0.0, 0.0);
+        let boundary_pos = Point3::new(fluid.position[0].x + 0.2, 0.0, 0.0);
         let boundary_vol = 0.01;
-        // Reuse VolumeMapBoundary just as an empty boundary here — the
-        // boundary contribution is exercised via a hand-built comparison
-        // below using the same formula, so an empty boundary keeps this
-        // test focused on the fluid-neighbor term in isolation.
-        let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
+        let boundary = SingleBoundary(vec![Entry {
+            pos: boundary_pos,
+            vol: boundary_vol,
+        }]);
 
         solver.set_source_term_vde::<CubicBSpline3D>(&fluid, &boundary, &params);
 
-        // No neighbors, no boundary -> source term is exactly zero.
-        assert_eq!(solver.s_f[0], 0.0);
-        let _ = (boundary_pos, boundary_vol); // silence unused warnings if adapted later
+        // The parked particle has no fluid neighbors, so only the boundary
+        // term contributes. Manual formula:
+        //   s_f = -dt * V_b * (v_i - v_b) . grad W(b - x_i)
+        let r_vec = vector(&boundary_pos, &fluid.position[0]);
+        let expected = -dt
+            * boundary_vol
+            * (fluid.solver_velocity_slots[0][0] - Vector3::zeros())
+                .dot(&CubicBSpline3D::kernel_gradient(&r_vec, h));
+        assert!((solver.s_f[0] - expected).abs() < 1e-9);
+        // The particle moves straight towards the boundary -> non-degenerate.
+        assert!(expected.abs() > 1e-12);
     }
 
     #[test]
@@ -745,13 +936,15 @@ mod tests {
         fluid.volume[1] = 0.02;
         solver.resize_scratch(fluid.len());
 
-        let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
+        // Production reads the fluid's own neighbor list, so the list built
+        // here must be assigned to it.
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.set_source_term_vde::<CubicBSpline3D>(&fluid, &boundary, &params);
 
         let mut expected = 0.0;
-        for &j in neighbor_list.get_neighbors(0) {
+        for &j in fluid.neighbor_list.get_neighbors(0) {
             let r_vec = vector(&fluid.position[j], &fluid.position[0]);
             expected -= dt
                 * fluid.volume[j]
@@ -779,14 +972,18 @@ mod tests {
         fluid.solver_velocity_slots[0][0] = Vector3::zeros();
         fluid.volume[0] = dx.powi(3) * 0.5; // compressed
         solver.resize_scratch(fluid.len());
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.set_source_term_vp::<CubicBSpline3D>(&fluid, &boundary, &params, false);
 
-        // No neighbors and zero vel_pred -> only the `1 - rest_volume/volume`
-        // term remains.
-        let expected = 1.0 - dx.powi(3) / fluid.volume[0];
+        // The particle sits at the cube's center, so it does have background
+        // neighbors -- but every predicted velocity (its own included) is
+        // zero, so the divergence part vanishes and only the volume-deviation
+        // term remains. `rest_volume` is set by `Fluid::add_samples` from the
+        // sampling spacing (0.5), not from `dx`.
+        let expected = 1.0 - fluid.rest_volume[0] / fluid.volume[0];
         assert!((solver.s_f[0] - expected).abs() < 1e-9);
     }
 
@@ -808,18 +1005,40 @@ mod tests {
         fluid.solver_velocity_slots[0][1] = Vector3::new(0.0, 0.0, 0.0);
         fluid.volume[0] = dx.powi(3);
         fluid.volume[1] = dx.powi(3);
+        // rest_volume == volume for the two particles: the volume-deviation
+        // term vanishes, so any nonzero source term must come from the
+        // divergence evaluated at the PREDICTED positions.
+        fluid.rest_volume[0] = dx.powi(3);
+        fluid.rest_volume[1] = dx.powi(3);
         solver.resize_scratch(fluid.len());
 
-        let neighbor_list = build_fluid_neighbor_list(&fluid.solver_position_slots[0], h);
-        assert!(!neighbor_list.get_neighbors(0).is_empty());
+        // With `with_pred_positions == true` production pairs the fluid's
+        // own neighbor list with the predicted positions, so the list must
+        // be built from the predicted slot. A list built from the real
+        // positions (1000 apart) would be empty.
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.solver_position_slots[0], h);
+        assert!(!fluid.neighbor_list.get_neighbors(0).is_empty());
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
         solver.set_source_term_vp::<CubicBSpline3D>(&fluid, &boundary, &params, true);
 
-        // Since volume == rest_volume exactly, the baseline term is 0, so
-        // any nonzero result must come from the (position_pred-based)
-        // neighbor divergence term.
-        assert!(solver.s_f[0].abs() > 1e-9);
+        // Manual formula over the predicted-position neighbor list. The
+        // background samples' slots sit exactly at particle 0's predicted
+        // position (origin), where the kernel gradient -- and their volume
+        // -- is zero, so only particle 1 effectively contributes.
+        let mut expected = 1.0 - fluid.rest_volume[0] / fluid.volume[0];
+        for &j in fluid.neighbor_list.get_neighbors(0) {
+            let r_vec = vector(
+                &fluid.solver_position_slots[0][j],
+                &fluid.solver_position_slots[0][0],
+            );
+            expected -= dt
+                * fluid.volume[j]
+                * (fluid.solver_velocity_slots[0][0] - fluid.solver_velocity_slots[0][j])
+                    .dot(&CubicBSpline3D::kernel_gradient(&r_vec, h));
+        }
+        assert!((solver.s_f[0] - expected).abs() < 1e-9);
+        assert!(expected.abs() > 1e-9);
     }
 
     // ─── set_diagonal_element ───────────────────────────────────────────
@@ -836,10 +1055,15 @@ mod tests {
         for v in fluid.volume.iter_mut() {
             *v = dx.powi(3);
         }
-        fluid.position[0] = Point3::origin();
+        // Park the particle far outside the sampled cube: with no fluid
+        // neighbors within `h` both kernel sums stay empty and the diagonal
+        // element is exactly zero. The neighbor list must be rebuilt from
+        // the moved positions.
+        fluid.position[0] = Point3::new(10_000.0, 0.0, 0.0);
         fluid.volume[0] = dx.powi(3);
         fluid.mass[0] = 0.5;
         solver.resize_scratch(fluid.len());
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
         let boundary: VolumeMapBoundary = VolumeMapBoundary::default();
 
@@ -850,10 +1074,6 @@ mod tests {
 
     #[test]
     fn set_diagonal_element_matches_manual_formula_with_a_boundary_neighbor() {
-        use crate::sph::boundary_handling::{
-            Boundary, BoundaryFeature, BoundaryHandling, RequestMode, RigidBodyMotionHandling,
-        };
-
         let h = 1.0;
         let dt = 0.05;
         let dx = 0.3;
@@ -865,191 +1085,16 @@ mod tests {
         for v in fluid.volume.iter_mut() {
             *v = dx.powi(3);
         }
-        fluid.position[0] = Point3::origin();
+        // Park the particle outside the cube: no fluid neighbors, so only
+        // the single mock boundary sample below contributes to the diagonal
+        // element. Rebuild the list from the positions production reads.
+        fluid.position[0] = Point3::new(10_000.0, 0.0, 0.0);
         fluid.volume[0] = dx.powi(3);
         fluid.mass[0] = 0.5;
         solver.resize_scratch(fluid.len());
+        fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
-        #[derive(Clone, Default)]
-        struct Entry {
-            pos: Point3<f64>,
-            vol: f64,
-        }
-        impl Boundary for Entry {
-            fn center_of_mass(&self) -> Option<Point3<f64>> {
-                None
-            }
-            fn mass(&self) -> Option<f64> {
-                unimplemented!()
-            }
-            fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
-                unimplemented!()
-            }
-            fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
-                unimplemented!()
-            }
-            fn calculate_predicted_velocities(&mut self, _time_increment: f64) {
-                unimplemented!()
-            }
-            fn predicted_velocity(&self) -> Vector3<f64> {
-                unimplemented!()
-            }
-            fn predicted_angular_velocity(&self) -> Vector3<f64> {
-                unimplemented!()
-            }
-            fn add_force(&mut self, _force: &crate::sph::boundary_handling::ForceOntoBoundary) {
-                unimplemented!()
-            }
-            fn reset_extra_force(&mut self) {
-                unimplemented!()
-            }
-            fn add_extra_force(
-                &mut self,
-                _force: &crate::sph::boundary_handling::ForceOntoBoundary,
-            ) {
-                unimplemented!()
-            }
-            fn max_surface_speed(&self) -> f64 {
-                unimplemented!()
-            }
-            fn get_neighbors(&self, _id: usize, _mode: RequestMode) -> &[usize] {
-                &[0]
-            }
-            fn neighbor_position(&self, _id: usize) -> &Point3<f64> {
-                &self.pos
-            }
-            fn neighbor_velocity(&self, _id: usize) -> &Vector3<f64> {
-                static ZERO: Vector3<f64> = Vector3::new(0.0, 0.0, 0.0);
-                &ZERO
-            }
-            fn neighbor_volume(&self, _id: usize) -> f64 {
-                self.vol
-            }
-            fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
-                unimplemented!()
-            }
-        }
-        #[derive(Clone, Default)]
-        struct SingleBoundary(Vec<Entry>);
-        impl BoundaryHandling for SingleBoundary {
-            const NAME: &'static str = "SingleBoundary";
-
-            fn new() -> Self {
-                Self::default()
-            }
-            fn is_empty(&self) -> bool {
-                self.0.is_empty()
-            }
-            // ─── Optional capabilities ────────────────────────────────────
-            // The mock advertises exactly what the coupling helpers probe:
-            // rigid-body motion. The contact-protocol and contact-diagnostics
-            // probes keep their `None` defaults; SDF support derives from the
-            // per-object probes (absent here).
-            fn supports(&self, feature: BoundaryFeature) -> bool {
-                matches!(feature, BoundaryFeature::RigidBodyMotion)
-            }
-
-            fn rigid_body_motion(&mut self) -> Option<&mut dyn RigidBodyMotionHandling> {
-                Some(self)
-            }
-
-            fn rigid_body_motion_ref(&self) -> Option<&dyn RigidBodyMotionHandling> {
-                Some(self)
-            }
-
-            fn add_static_boundary(
-                &mut self,
-                _m: &mut crate::utilities::triangle_mesh::MeshContainer,
-                _b: &crate::sph::setup::input::StaticBoundaryDef,
-                _r: f64,
-                _k: f64,
-                _s: f64,
-                _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
-            ) -> Result<(), BoundaryConstructionError> {
-                unimplemented!("not exercised by iisph tests")
-            }
-            fn initialize<K: KernelFn>(&mut self, _n: &mut impl NeighborSearch, _k: f64, _w: f64) {}
-            fn rebuild_neighbor_list<K: KernelFn>(
-                &mut self,
-                _n: &mut impl NeighborSearch,
-                _r: f64,
-                _p: &[Point3<f64>],
-                _s: f64,
-            ) {
-            }
-            fn iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
-                self.0.iter().map(|b| b as &dyn Boundary)
-            }
-            fn iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
-                self.0.iter_mut().map(|b| b as &mut dyn Boundary)
-            }
-            #[cfg(feature = "parallel")]
-            fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
-                self.0.feature_iter().map(|b| b as &dyn Boundary)
-            }
-            #[cfg(not(feature = "parallel"))]
-            fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
-                self.0.feature_iter().map(|b| b as &dyn Boundary)
-            }
-            #[cfg(feature = "parallel")]
-            fn feature_iter_mut(
-                &mut self,
-            ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
-                self.0.feature_iter_mut().map(|b| b as &mut dyn Boundary)
-            }
-            #[cfg(not(feature = "parallel"))]
-            fn feature_iter_mut(
-                &mut self,
-            ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
-                self.0.feature_iter_mut().map(|b| b as &mut dyn Boundary)
-            }
-            fn get_visualization(
-                &self,
-                _s: &crate::render_info::BoundaryVisualization,
-            ) -> crate::render_info::BoundaryVisualization {
-                unimplemented!()
-            }
-        }
-        impl RigidBodyMotionHandling for SingleBoundary {
-            fn add_dynamic_boundary(
-                &mut self,
-                _m: &mut crate::utilities::triangle_mesh::MeshContainer,
-                _b: &crate::sph::setup::input::DynamicBoundaryDef,
-                _r: f64,
-                _k: f64,
-                _s: f64,
-                _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
-            ) -> Result<(), BoundaryConstructionError> {
-                unimplemented!("not exercised by iisph tests")
-            }
-            fn calculate_pred_velocities(&mut self, _time_increment: f64) {
-                unimplemented!()
-            }
-
-            fn add_force(&mut self, _force: &crate::sph::boundary_handling::ForceOntoBoundary) {}
-            fn reset_extra_forces(&mut self) {
-                unimplemented!()
-            }
-            fn add_extra_force(
-                &mut self,
-                _force: &crate::sph::boundary_handling::ForceOntoBoundary,
-            ) {
-                unimplemented!()
-            }
-            fn commit_extra_force_and_torque_and_reset(&mut self) {
-                unimplemented!()
-            }
-            fn step_forward_in_time(&mut self, _dt: f64) {}
-            fn get_checkpoint(&self) -> crate::sph::boundary_handling::BoundaryCheckpoint {
-                Default::default()
-            }
-            fn restore_from_checkpoint(
-                &mut self,
-                _s: &crate::sph::boundary_handling::BoundaryCheckpoint,
-            ) {
-            }
-        }
-        let boundary_pos = Point3::new(0.2, 0.0, 0.0);
+        let boundary_pos = Point3::new(fluid.position[0].x + 0.2, 0.0, 0.0);
         let boundary_vol = 0.01;
         let boundary = SingleBoundary(vec![Entry {
             pos: boundary_pos,
@@ -1129,58 +1174,77 @@ mod tests {
         assert!((fluid.pressure[0] - expected).abs() < 1e-9);
     }
 
-    // ─── continue_solving ───────────────────────────────────────────────
+    // ─── converged ──────────────────────────────────────────────────────
+    // `converged` answers "the solver may stop now";
+    // `resolve_pressure_globally` runs its loop body while `!converged(...)`
+    // with `solver_iteration` counting the sweeps already completed.
+    // NOTE: the strict `>` comparisons below mean `AfterIteration(n)` stops
+    // after n+1 sweeps and `min_solver_iterations = 2` enforces three sweeps
+    // -- an off-by-one relative to the names, kept as production behaves
+    // here and flagged in the test report.
 
     #[test]
-    fn continue_solving_after_iteration_stops_exactly_at_the_bound() {
+    fn converged_after_iteration_permits_stopping_only_past_the_bound() {
+        // Anywhere up to and including the bound -> keep solving.
+        for iteration in 0..=3 {
+            assert!(!IISPH::converged(
+                0.0,
+                &TerminationCondition::AfterIteration(3),
+                iteration,
+            ));
+        }
+        // Strictly past the bound -> stop.
         assert!(IISPH::converged(
             0.0,
             &TerminationCondition::AfterIteration(3),
-            0,
+            4,
         ));
-        assert!(IISPH::converged(
-            0.0,
-            &TerminationCondition::AfterIteration(3),
-            2,
-        ));
-        assert!(!IISPH::converged(
-            0.0,
-            &TerminationCondition::AfterIteration(3),
-            3,
-        ));
+        // AfterIteration(0) hence still performs one sweep.
         assert!(!IISPH::converged(
             0.0,
             &TerminationCondition::AfterIteration(0),
             0,
         ));
-    }
-
-    #[test]
-    fn continue_solving_target_density_error_forces_minimum_two_iterations() {
-        // Even with an already-tiny error, iterations 0 and 1 must proceed.
         assert!(IISPH::converged(
             0.0,
-            &TerminationCondition::TargetDensityError(1.0),
-            0,
-        ));
-        assert!(IISPH::converged(
-            0.0,
-            &TerminationCondition::TargetDensityError(1.0),
+            &TerminationCondition::AfterIteration(0),
             1,
         ));
     }
 
     #[test]
-    fn continue_solving_target_density_error_stops_once_below_target_after_minimum() {
+    fn converged_target_density_error_enforces_a_minimum_number_of_sweeps() {
+        // Below the minimum the error value is ignored: solving continues
+        // even with an already-tiny predicted error.
+        for iteration in 0..=2 {
+            assert!(!IISPH::converged(
+                0.0,
+                &TerminationCondition::TargetDensityError(1.0),
+                iteration,
+            ));
+        }
+    }
+
+    #[test]
+    fn converged_target_density_error_stops_once_below_target_past_the_minimum() {
+        // Error still above the target -> keep solving.
         assert!(!IISPH::converged(
+            2.0,
+            &TerminationCondition::TargetDensityError(1.0),
+            3,
+        ));
+        // Below the target and past the minimum -> stop.
+        assert!(IISPH::converged(
             0.5, // below target
             &TerminationCondition::TargetDensityError(1.0),
-            2,
+            3,
         ));
+        // The absolute cap (5000) stops the solver even if the target is
+        // never reached.
         assert!(IISPH::converged(
-            2.0, // above target -> keep going
+            1.0,
             &TerminationCondition::TargetDensityError(1.0),
-            2,
+            5000,
         ));
     }
 }

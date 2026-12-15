@@ -194,10 +194,13 @@ mod tests {
         /// `Some(..)` => dynamic boundary (`Boundary::is_dynamic`'s default
         /// impl derives directly from this).
         center_of_mass: Option<Point3<f64>>,
-        /// Recorded via `Boundary::add_acceleration`, purely for test
-        /// assertions — the real `RigidBodyMotion`'s force accumulator
-        /// isn't inspectable from outside `boundary_handling`.
-        accumulated_acceleration: Vector3<f64>,
+        /// Boundary mass; `add_gravity_acceleration` probes `mass()` on every
+        /// boundary to turn the gravitational acceleration into a force.
+        /// `None` => massless, no gravitational force.
+        mass: Option<f64>,
+        /// Recorded via `Boundary::add_force`, purely for test assertions --
+        /// production registers `mass * g` as a force, not an acceleration.
+        recorded_forces: Vec<RecordedForce>,
     }
 
     impl Default for MockBoundaryEntry {
@@ -207,7 +210,8 @@ mod tests {
                 neighbors_normal: Vec::new(),
                 neighbors_viscosity: Vec::new(),
                 center_of_mass: None,
-                accumulated_acceleration: Vector3::zeros(),
+                mass: None,
+                recorded_forces: Vec::new(),
             }
         }
     }
@@ -217,7 +221,7 @@ mod tests {
             self.center_of_mass
         }
         fn mass(&self) -> Option<f64> {
-            unimplemented!()
+            self.mass
         }
         fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
             unimplemented!()
@@ -234,7 +238,13 @@ mod tests {
         fn predicted_angular_velocity(&self) -> Vector3<f64> {
             unimplemented!()
         }
-        fn add_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn add_force(&mut self, force: &ForceOntoBoundary) {
+            self.recorded_forces.push(RecordedForce {
+                id: force.id,
+                force: force.force,
+                force_location: force.force_location,
+            });
+        }
         fn reset_extra_force(&mut self) {}
         fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {}
         fn max_surface_speed(&self) -> f64 {
@@ -265,9 +275,9 @@ mod tests {
     /// `Clone`/`Debug`), captured for test assertions.
     #[derive(Debug, Clone, Copy)]
     struct RecordedForce {
-        _id: usize,
-        _force: Vector3<f64>,
-        _force_location: Point3<f64>,
+        id: usize,
+        force: Vector3<f64>,
+        force_location: Point3<f64>,
     }
 
     #[derive(Clone, Default)]
@@ -377,9 +387,9 @@ mod tests {
 
         fn add_force(&mut self, force: &ForceOntoBoundary) {
             self.recorded_forces.push(RecordedForce {
-                _id: force.id,
-                _force: force.force,
-                _force_location: force.force_location,
+                id: force.id,
+                force: force.force,
+                force_location: force.force_location,
             });
         }
         fn reset_extra_forces(&mut self) {
@@ -510,11 +520,12 @@ mod tests {
     // ─── add_gravity_acceleration: boundaries ───────────────────────────
 
     #[test]
-    fn gravity_adds_acceleration_onto_dynamic_boundaries_toward_the_origin() {
+    fn gravity_registers_a_force_onto_dynamic_boundaries_toward_the_origin() {
         let mut fluid = Fluid::new(); // no fluid particles needed for this check
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
             center_of_mass: Some(Point3::new(3.0, 0.0, 0.0)),
+            mass: Some(2.0),
             ..Default::default()
         });
 
@@ -527,21 +538,29 @@ mod tests {
             &mut fluid.acceleration,
         );
 
-        let acc = boundary.entries[0].accumulated_acceleration;
-        assert!(acc.x < 0.0, "expected pull toward the origin, got {acc:?}");
-        assert!(acc.y.abs() < 1e-12);
-        assert!(acc.z.abs() < 1e-12);
+        assert_eq!(boundary.entries[0].recorded_forces.len(), 1);
+        let recorded = boundary.entries[0].recorded_forces[0];
+        // Force of gravity on 2 kg at (3,0,0), applied at the boundary's
+        // center of mass and softened exactly like the fluid term:
+        //   F = m * g * direction / sqrt(|direction|^2 + softening)
+        let m = 2.0;
+        let direction = vector(&Point3::new(3.0, 0.0, 0.0), &Point3::origin());
+        let dist = (direction.norm_squared() + 1e-4).sqrt();
+        let expected_force = m * 9.81 * direction / dist;
+        assert!((recorded.force - expected_force).norm() < 1e-9);
+        assert_eq!(recorded.force_location, Point3::new(3.0, 0.0, 0.0));
     }
 
     #[test]
-    fn gravity_does_not_call_add_acceleration_on_boundaries_without_a_center_of_mass() {
+    fn gravity_registers_no_force_onto_boundaries_without_a_center_of_mass() {
         // Static boundaries report `center_of_mass() == None`; the loop
-        // must skip them entirely rather than calling `add_acceleration`
-        // with some default/zero center of mass.
+        // must skip them entirely rather than registering a force with some
+        // default/zero center of mass.
         let mut fluid = Fluid::new();
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
             center_of_mass: None,
+            mass: Some(2.0), // a mass alone must not trigger a registration
             ..Default::default()
         });
 
@@ -554,10 +573,7 @@ mod tests {
             &mut fluid.acceleration,
         );
 
-        assert_eq!(
-            boundary.entries[0].accumulated_acceleration,
-            Vector3::zeros()
-        );
+        assert!(boundary.entries[0].recorded_forces.is_empty());
     }
 
     // ─── GravityMode ─────────────────────────────────────────────────────
@@ -578,6 +594,7 @@ mod tests {
         let mut boundary = MockBoundary::default();
         boundary.entries.push(MockBoundaryEntry {
             center_of_mass: Some(Point3::new(100.0, 0.0, 0.0)), // dynamic, far away
+            mass: Some(2.0),
             ..Default::default()
         });
 
@@ -591,10 +608,12 @@ mod tests {
         let expected = Vector3::new(0.0, 0.0, -9.81);
         assert_eq!(fluid.acceleration[0], expected);
         assert_eq!(fluid.acceleration[1], expected);
-        // Under Uniform mode, EVERY boundary receives the constant acceleration
-        // unconditionally, regardless of `center_of_mass` -- unlike Radial mode,
-        // which skips boundaries without one (see
-        // `gravity_does_not_call_add_acceleration_on_boundaries_without_a_center_of_mass`).
-        assert_eq!(boundary.entries[0].accumulated_acceleration, expected);
+        // Under Uniform mode every boundary with *both* a mass and a center
+        // of mass receives the gravitational force `m * g` applied at its
+        // center of mass -- unlike Radial mode, which skips boundaries
+        // without a center of mass already (see
+        // `gravity_registers_no_force_onto_boundaries_without_a_center_of_mass`).
+        assert_eq!(boundary.entries[0].recorded_forces.len(), 1);
+        assert_eq!(boundary.entries[0].recorded_forces[0].force, 2.0 * expected);
     }
 }
