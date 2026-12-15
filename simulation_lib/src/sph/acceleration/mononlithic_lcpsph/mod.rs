@@ -490,6 +490,11 @@ mod tests {
             target_contact_friction_error: 1e-3,
             relaxation_factor: 0.5,
             min_diagonal_element: 1e-9,
+
+            // boundary discretization knobs (defaults = old hard-coded values)
+            gauss_legendre_quadrature_degree: 30,
+            contact_handling_gauss_legendre_quadrature_degree: 4,
+            contact_cell_size_factor: 0.5,
         }
     }
 
@@ -646,7 +651,6 @@ mod tests {
             _boundary: &StaticBoundaryDef,
             _rest_density_grid_spacing: f64,
             _kernel_support_radius: f64,
-            _discretizaton_cell_size: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by MonolithicLCPSPH tests")
@@ -718,7 +722,6 @@ mod tests {
             _boundary: &DynamicBoundaryDef,
             _rest_density_grid_spacing: f64,
             _kernel_support_radius: f64,
-            _discretizaton_cell_size: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
             unimplemented!("not exercised by MonolithicLCPSPH tests")

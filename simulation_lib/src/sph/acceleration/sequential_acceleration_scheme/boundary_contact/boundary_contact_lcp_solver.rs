@@ -322,6 +322,11 @@ mod tests {
             target_contact_friction_error: 1e-3,
             relaxation_factor: 0.5,
             min_diagonal_element: 1e-9,
+
+            // boundary discretization knobs (defaults = old hard-coded values)
+            gauss_legendre_quadrature_degree: 30,
+            contact_handling_gauss_legendre_quadrature_degree: 4,
+            contact_cell_size_factor: 0.5,
         }
     }
 

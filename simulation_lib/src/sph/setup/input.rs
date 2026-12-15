@@ -23,16 +23,16 @@
 
 use std::collections::HashMap;
 
-use serde::Deserialize;
 use serde::de::{self, Deserializer, SeqAccess, Visitor};
+use serde::Deserialize;
 
 use crate::lcp_solver::LcpSolverVariant;
 use crate::neighbor_search::NeighborSearchVariant;
-use crate::sph::GravityMode;
 use crate::sph::acceleration::AccelerationSchemeVariant;
-use crate::sph::boundary_handling::BoundaryHandlingVariant;
+use crate::sph::boundary_handling::{BoundaryHandlingVariant, VmParameters};
 use crate::sph::integration_schemes::IntegrationSchemeVariant;
 use crate::sph::kernel::KernelFnVariant;
+use crate::sph::GravityMode;
 
 /// Errors that can occur while loading and validating the parameter or scene
 /// configuration files.
@@ -286,6 +286,38 @@ pub struct Parameters {
     /// particles with too few neighbors (free surface, isolated droplets). Ignored by
     /// state-equation solvers.
     pub min_diagonal_element: f64,
+
+    /// Degree of the Gauss–Legendre quadrature rule used to build volume maps
+    /// and signed-distance fields of boundary meshes.
+    ///
+    /// Only consumed by `VolumeMapBoundary`; ignored by sampling-based
+    /// boundary handlings. Higher degrees resolve the boundary geometry more
+    /// accurately but make the setup more expensive. Must be at least `1`.
+    /// Defaults to `30` when omitted.
+    #[serde(default = "default_gauss_legendre_quadrature_degree")]
+    pub gauss_legendre_quadrature_degree: usize,
+
+    /// Degree of the Gauss–Legendre quadrature rule used to integrate the
+    /// rigid contact cells of the rigid-rigid contact problem.
+    ///
+    /// Only consumed by `VolumeMapBoundary` with at least two boundaries, one
+    /// of them dynamic (i.e. when rigid contact can occur); ignored otherwise.
+    /// Higher degrees integrate the contact pressure more accurately at a
+    /// higher cost per contact solve. Must be at least `1`. Defaults to `4`
+    /// when omitted.
+    #[serde(default = "default_contact_handling_gauss_legendre_quadrature_degree")]
+    pub contact_handling_gauss_legendre_quadrature_degree: usize,
+
+    /// Edge length of the rigid contact cells, in units of
+    /// [`Self::kernel_support_radius`].
+    ///
+    /// Only consumed by `VolumeMapBoundary` with rigid contact (see
+    /// [`Self::contact_handling_gauss_legendre_quadrature_degree`]); smaller
+    /// values resolve the contact pressure distribution more finely at the
+    /// cost of more contact unknowns per solve. Should be positive.
+    /// Defaults to `0.5` when omitted.
+    #[serde(default = "default_contact_cell_size_factor")]
+    pub contact_cell_size_factor: f64,
 
     /// Fluid phases available in the simulation, given as `[[parameters.fluid]]`
     /// entries.
@@ -678,6 +710,26 @@ fn default_scale() -> [f64; 3] {
     [1.0, 1.0, 1.0]
 }
 
+// Defaults of the boundary-handling discretization knobs. All sourced from
+// `VmParameters::default()` so the parameter file defaults and the defaults
+// of a directly constructed (unconfigured) boundary handling can never
+// drift apart.
+
+/// Default of [`Parameters::gauss_legendre_quadrature_degree`].
+fn default_gauss_legendre_quadrature_degree() -> usize {
+    VmParameters::default().volume_map_quadrature_degree
+}
+
+/// Default of [`Parameters::contact_handling_gauss_legendre_quadrature_degree`].
+fn default_contact_handling_gauss_legendre_quadrature_degree() -> usize {
+    VmParameters::default().contact_quadrature_degree
+}
+
+/// Default of [`Parameters::contact_cell_size_factor`].
+fn default_contact_cell_size_factor() -> f64 {
+    VmParameters::default().contact_cell_size_factor
+}
+
 /// Deserializes a scale factor from either a single number or an array of three
 /// numbers.
 ///
@@ -998,5 +1050,97 @@ mod tests {
             toml::from_str("[parameters]\nmax_time_increment = 0.4\ncfl_number = 0.5\n").unwrap();
         let err = check_time_step_keys(&document).unwrap_err();
         assert!(err.to_string().contains("max_time_increment"), "{err}");
+    }
+
+    // ─── boundary discretization knobs ──────────────────────────────────
+
+    /// Time-step keys required by the current build.
+    #[cfg(not(feature = "cfl_time_step"))]
+    fn time_step_toml() -> &'static str {
+        "time_increment = 0.001\n"
+    }
+
+    /// Time-step keys required by the current build.
+    #[cfg(feature = "cfl_time_step")]
+    fn time_step_toml() -> &'static str {
+        "max_time_increment = 0.02\ncfl_number = 0.4\ncfl_number_rigid = 0.2\n"
+    }
+
+    /// `[parameters]` document with every *required* key, but none of the
+    /// optional boundary discretization knobs.
+    fn parameters_text_without_discretization_knobs() -> String {
+        format!(
+            "buffer_length_limit = 100\n\
+             {}\
+             rest_density_grid_spacing = 0.05\n\
+             kernel_support_radius = 0.1\n\
+             discretization_cell_size = 4.0\n\
+             disable_particles_below = -100.0\n\
+             fluid_viscosity = 0.01\n\
+             boundary_viscosity = 0.01\n\
+             boundary_friction_coefficient = 0.5\n\
+             boundary_pressure_acceleration_weighting = 1.0\n\
+             boundary_rest_volume_weighting = 1.0\n\
+             stiffness = 500.0\n\
+             target_fluid_volume_error = 0.01\n\
+             target_contact_volume_error = 0.001\n\
+             target_contact_friction_error = 1e-3\n\
+             relaxation_factor = 0.5\n\
+             min_diagonal_element = 1e-9\n\
+             fluid = []\n",
+            time_step_toml()
+        )
+    }
+
+    #[test]
+    fn discretization_knobs_default_to_the_previous_hard_coded_values() {
+        let text = parameters_text_without_discretization_knobs();
+        let parameters: Parameters = toml::from_str(&text).unwrap();
+
+        // `VmParameters::default()` is the single source these
+        // serde defaults draw from; the literals pin it to exactly the
+        // values that used to be hard-coded
+        // (`GAUSS_LEGENDRE_QUADRATURE_DEGREE` etc.).
+        assert_eq!(parameters.gauss_legendre_quadrature_degree, 30);
+        assert_eq!(
+            parameters.contact_handling_gauss_legendre_quadrature_degree,
+            4
+        );
+        assert_eq!(parameters.contact_cell_size_factor, 0.5);
+    }
+
+    #[test]
+    fn discretization_knobs_are_parsed_when_present() {
+        let text = format!(
+            "{}gauss_legendre_quadrature_degree = 42\n\
+             contact_handling_gauss_legendre_quadrature_degree = 3\n\
+             contact_cell_size_factor = 1.2\n",
+            parameters_text_without_discretization_knobs()
+        );
+        let parameters: Parameters = toml::from_str(&text).unwrap();
+
+        assert_eq!(parameters.gauss_legendre_quadrature_degree, 42);
+        assert_eq!(
+            parameters.contact_handling_gauss_legendre_quadrature_degree,
+            3
+        );
+        assert_eq!(parameters.contact_cell_size_factor, 1.2);
+    }
+
+    #[test]
+    fn discretization_knob_defaults_stay_in_sync_with_the_boundary_handling_defaults() {
+        let defaults = VmParameters::default();
+        assert_eq!(
+            default_gauss_legendre_quadrature_degree(),
+            defaults.volume_map_quadrature_degree
+        );
+        assert_eq!(
+            default_contact_handling_gauss_legendre_quadrature_degree(),
+            defaults.contact_quadrature_degree
+        );
+        assert_eq!(
+            default_contact_cell_size_factor(),
+            defaults.contact_cell_size_factor
+        );
     }
 }

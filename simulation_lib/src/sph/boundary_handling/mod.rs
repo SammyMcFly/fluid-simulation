@@ -21,7 +21,7 @@ pub use rigid_body_motion::{
 };
 use serde::{Deserialize, Serialize};
 pub use static_sample_boundary::StaticSampleBoundary;
-pub use volume_map_boundary::VolumeMapBoundary;
+pub use volume_map_boundary::{VmParameters, VolumeMapBoundary};
 
 use crate::{
     neighbor_search::NeighborSearch,
@@ -66,6 +66,18 @@ pub trait BoundaryHandling: Send + Sync + Clone {
 
     fn new() -> Self;
 
+    /// Configures implementation-specific numerical parameters before any
+    /// boundaries are added.
+    ///
+    /// Called exactly once by the setup with the values from the
+    /// `[parameters]` section of the parameter file. The default is a
+    /// no-op, so handlings without numerical knobs (and all test doubles)
+    /// need not care; `VolumeMapBoundary` overrides it to store the
+    /// quadrature degrees and contact-cell size factor it needs both while
+    /// discretizing added boundaries and later, per time step, while
+    /// generating contact cells.
+    fn configure(&mut self, _numerics: &VmParameters) {}
+
     fn is_empty(&self) -> bool;
 
     fn add_static_boundary(
@@ -74,7 +86,6 @@ pub trait BoundaryHandling: Send + Sync + Clone {
         boundary: &StaticBoundaryDef,
         rest_density_grid_spacing: f64,
         kernel_support_radius: f64,
-        discretizaton_cell_size: f64,
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError>;
 
@@ -211,7 +222,6 @@ pub trait RigidBodyMotionHandling: Send + Sync {
         boundary: &DynamicBoundaryDef,
         rest_density_grid_spacing: f64,
         kernel_support_radius: f64,
-        discretizaton_cell_size: f64,
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError>;
 

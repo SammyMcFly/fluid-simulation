@@ -94,7 +94,6 @@ impl BoundaryHandling for StaticSampleBoundary {
         boundary: &StaticBoundaryDef,
         rest_density_grid_spacing: f64,
         _kernel_support_radius: f64,
-        _discretizaton_cell_size: f64,
         _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError> {
         // apply transformation
@@ -289,7 +288,6 @@ impl RigidBodyMotionHandling for StaticSampleBoundary {
         boundary: &DynamicBoundaryDef,
         rest_density_grid_spacing: f64,
         _kernel_support_radius: f64,
-        _discretizaton_cell_size: f64,
         _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError> {
         // apply scale

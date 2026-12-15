@@ -329,6 +329,12 @@ impl<
         // load boundary
         let mut boundary = {
             let mut boundary = B::new();
+            boundary.configure(&VmParameters {
+                discretization_cell_size: params.discretization_cell_size,
+                volume_map_quadrature_degree: params.gauss_legendre_quadrature_degree,
+                contact_quadrature_degree: params.contact_handling_gauss_legendre_quadrature_degree,
+                contact_cell_size_factor: params.contact_cell_size_factor,
+            });
             let mut progress_cb = progress_cb;
             for b in &scene.boundary.statics {
                 // select mesh
@@ -346,7 +352,6 @@ impl<
                     b,
                     params.rest_density_grid_spacing,
                     params.kernel_support_radius,
-                    params.discretization_cell_size,
                     reborrow_progress(&mut progress_cb),
                 )?;
 
@@ -401,7 +406,6 @@ impl<
                         b,
                         params.rest_density_grid_spacing,
                         params.kernel_support_radius,
-                        params.discretization_cell_size,
                         reborrow_progress(&mut progress_cb),
                     )?;
                 }
@@ -713,6 +717,11 @@ mod tests {
             target_contact_friction_error: 1e-3,
             relaxation_factor: 0.5,
             min_diagonal_element: 1e-9,
+
+            // boundary discretization knobs (defaults = old hard-coded values)
+            gauss_legendre_quadrature_degree: 30,
+            contact_handling_gauss_legendre_quadrature_degree: 4,
+            contact_cell_size_factor: 0.5,
         }
     }
 

@@ -9,16 +9,13 @@ use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 use crate::collision_detection::BoundingVolume;
 use crate::collision_detection::WorldAABB;
-use crate::iteration::{FeatureIter, FeatureIterMut, flat_collect};
-use crate::sph::boundary_handling::Boundary;
-use crate::sph::boundary_handling::ContactLcpVariables;
-use crate::sph::boundary_handling::volume_map_boundary::BOUNDARY_SIGNED_DISTANCE_MARGIN;
+use crate::iteration::{flat_collect, FeatureIter, FeatureIterMut};
 use crate::sph::boundary_handling::volume_map_boundary::{
-    BoundaryType, cubic_extension_fn, cubic_extension_fn_derivative,
+    cubic_extension_fn, cubic_extension_fn_derivative, BoundaryType,
+    BOUNDARY_SIGNED_DISTANCE_MARGIN,
 };
-use crate::utilities::{Outer, mean_fischer_burmeister};
-
-const CONTACT_HANDLING_GAUSS_LEGENDRE_QUADRATURE_DEGREE: usize = 4;
+use crate::sph::boundary_handling::{Boundary, ContactLcpVariables};
+use crate::utilities::{filtered_mean_fischer_burmeister, masked_mean_fischer_burmeister, Outer};
 
 /// Scaling applied to the signed distances in the contact integrand:
 /// `s = γ*(CONTACT_SDF_SCALING · φ + kernel_support_radius)`. Shared between
@@ -26,10 +23,6 @@ const CONTACT_HANDLING_GAUSS_LEGENDRE_QUADRATURE_DEGREE: usize = 4;
 /// debug evaluation in
 /// `VolumeMapBoundary::get_intersection_volume_density_at`.
 pub(super) const CONTACT_SDF_SCALING: f64 = 2.0;
-
-/// Target contact-cell size, expressed as a multiple of
-/// `kernel_support_radius`.
-const CONTACT_CELL_SIZE_FACTOR: f64 = 0.5;
 
 const MIN_DIAGONAL_ELEMENT: f64 = 1e-35;
 
@@ -61,11 +54,19 @@ pub struct ContactProblem {
 
 impl ContactProblem {
     /// = generate_contact_cells + compute_diagonal + prune_degenerate_cells
+    ///
+    /// Contact-cell size (in units of `kernel_support_radius`) and the
+    /// quadrature degree of the contact cells are configured from the
+    /// outside (see `VolumeMapBoundary::generate_contact_cells`), so they no
+    /// longer exist as constants here.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         boundaries: &[BoundaryType],
         pairs: &[(usize, usize)],
         kernel_support_radius: f64,
+        contact_cell_size_factor: f64,
+        contact_quadrature_degree: usize,
         time_increment: f64,
     ) {
         let mut active_cells = {
@@ -79,7 +80,7 @@ impl ContactProblem {
                 let Some(overlap) = aabb_a.intersection(&aabb_b) else {
                     continue;
                 };
-                let cell_size = kernel_support_radius * CONTACT_CELL_SIZE_FACTOR;
+                let cell_size = kernel_support_radius * contact_cell_size_factor;
                 for sub_cell in subdivide_overlap(&overlap, cell_size) {
                     tasks.push((*body_a, *body_b, sub_cell));
                 }
@@ -90,7 +91,8 @@ impl ContactProblem {
             // balancing than parallelizing over `pairs` directly.
             flat_collect!(
                 ref [tasks],
-                ref [boundaries = boundaries, ksr = kernel_support_radius],
+                ref [boundaries = boundaries, ksr = kernel_support_radius,
+                     degree = contact_quadrature_degree],
                 |_id, task, active_cells| {
                     let (body_a, body_b, sub_cell) = task;
                     let center = sub_cell.from + (sub_cell.to - sub_cell.from) * 0.5;
@@ -122,7 +124,7 @@ impl ContactProblem {
                                 sub_cell,
                                 boundaries,
                                 *ksr,
-                                CONTACT_HANDLING_GAUSS_LEGENDRE_QUADRATURE_DEGREE,
+                                *degree,
                             )
                         {
                             active_cells.push(cell);
@@ -233,18 +235,24 @@ impl ContactProblem {
         friction_coefficient: f64,
     ) -> (Vec<f64>, Vec<Vector3<f64>>) {
         let mut n_active = vec![0u32; self.n_bodies];
+        // n_active
+        //     .feature_iter_mut()
+        //     .enumerate()
+        //     .for_each(|(body, n)| {
+        //         *n = self
+        //             .body_cell_index
+        //             .entries_for(body)
+        //             .iter()
+        //             .filter(|&&(cell_idx, _)| {
+        //                 volume_error[cell_idx] < 0.0 || pressure[cell_idx] > 0.0
+        //             })
+        //             .count() as u32;
+        //     });
         n_active
             .feature_iter_mut()
             .enumerate()
             .for_each(|(body, n)| {
-                *n = self
-                    .body_cell_index
-                    .entries_for(body)
-                    .iter()
-                    .filter(|&&(cell_idx, _)| {
-                        volume_error[cell_idx] < 0.0 || pressure[cell_idx] > 0.0
-                    })
-                    .count() as u32;
+                *n = self.body_cell_index.entries_for(body).len() as u32;
             });
 
         (
@@ -322,7 +330,11 @@ impl ContactProblem {
             .iter_mut()
             .zip(pressure.iter().zip(self.cells.iter()))
             .for_each(|(pp, (p, cell))| *pp = p * cell.diag_pressure.max(MIN_DIAGONAL_ELEMENT));
-        mean_fischer_burmeister(&self.fb_pressure, volume_error)
+        // `a = p * a_cc`, so `a > 0` <=> `p > 0`. Cells with p = 0 and verr >= 0
+        // contribute exactly 0 and are excluded from the mean.
+        filtered_mean_fischer_burmeister(&self.fb_pressure, volume_error, |pp, ve| {
+            pp > 0. || ve < 0.
+        })
     }
 
     pub fn fb_friction(
@@ -343,7 +355,9 @@ impl ContactProblem {
                 *dev = cell.diag_friction.max(MIN_DIAGONAL_ELEMENT)
                     * (friction_coefficient * p * cell.f_a.norm() - lambda.norm());
             });
-        mean_fischer_burmeister(&self.tangential_velocity_norm, &self.fb_friction)
+        // For p = 0 the cone has radius 0, hence lambda = 0 and the FB term is exactly 0.
+        let mask: Vec<bool> = pressure.iter().map(|&p| p > 0.).collect();
+        masked_mean_fischer_burmeister(&self.tangential_velocity_norm, &self.fb_friction, &mask)
     }
 }
 
@@ -686,6 +700,7 @@ pub fn compute_diagonal(
 
         cell.diag_friction =
             1. / 3. * (time_increment * cell.tangential_projection * (term_a + term_b)).trace();
+        // 0.5 * (time_increment * cell.tangential_projection * (term_a + term_b)).trace();
     });
 }
 

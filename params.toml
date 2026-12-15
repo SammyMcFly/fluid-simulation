@@ -16,7 +16,12 @@ boundary_contact_solver = "BoundaryContactLcpSolver"
 buffer_length_limit = 1000
 rest_density_grid_spacing = 0.8     # (not hot swappable)
 kernel_support_radius = 1.6         # (not hot swappable)
-discretization_cell_size = 4.0
+discretization_cell_size = 4.0      # in units of rest_density_grid_spacing
+
+# volume map / rigid contact discretization (VolumeMapBoundary only, optional; defaults shown)
+gauss_legendre_quadrature_degree = 30                 # volume map + SDF quadrature degree
+contact_handling_gauss_legendre_quadrature_degree = 4 # contact cell quadrature degree
+contact_cell_size_factor = 0.5                        # edge length of contact cells, in units of kernel_support_radius
 disable_particles_below = -50
 fluid_viscosity = 0.2
 boundary_friction_coefficient = 1.5

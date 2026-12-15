@@ -44,12 +44,57 @@ use rigid_contact::ContactProblem;
 /// boundary's AABB is inflated for contact generation.
 const BOUNDARY_SIGNED_DISTANCE_MARGIN: f64 = 3.1;
 
+/// Volume map parameters
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VmParameters {
+    /// Cell size of cubic serendipity field discretization of
+    /// signed distance field and volume map.
+    pub discretization_cell_size: f64,
+
+    /// Degree of the Gauss–Legendre quadrature rule used to build volume
+    /// maps and signed-distance fields (`VolumeMapBoundary`).
+    ///
+    /// Higher degrees resolve the boundary geometry more accurately but
+    /// make the setup more expensive. Must be at least `1`.
+    pub volume_map_quadrature_degree: usize,
+
+    /// Degree of the Gauss–Legendre quadrature rule used to integrate the
+    /// rigid contact cells (`VolumeMapBoundary`).
+    ///
+    /// Higher degrees integrate the contact pressure more accurately at
+    /// higher cost per contact solve. Must be at least `1`.
+    pub contact_quadrature_degree: usize,
+
+    /// Edge length of the rigid contact cells, in units of the kernel
+    /// support radius (`VolumeMapBoundary`).
+    ///
+    /// Smaller cells resolve the contact pressure distribution more finely
+    /// at the cost of more contact unknowns per solve. Should be positive.
+    pub contact_cell_size_factor: f64,
+}
+
+impl Default for VmParameters {
+    fn default() -> Self {
+        Self {
+            discretization_cell_size: 4.0,
+            volume_map_quadrature_degree: 30,
+            contact_quadrature_degree: 4,
+            contact_cell_size_factor: 0.5,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct VolumeMapBoundary<B: BroadPhaseCD = BvhBroadPhase> {
     boundaries: Vec<BoundaryType>,
     broad_phase: B,
     rest_density_grid_spacing: f64,
     kernel_support_radius: f64,
+    /// Discretization cell size, quadrature degrees and contact-cell
+    /// size factor configured via [`BoundaryHandling::configure`]. `Default`
+    /// reproduces the previously hard-coded values, so an unconfigured handling keeps
+    /// its old behavior.
+    numerics: VmParameters,
     contact_problem: ContactProblem,
     /// Resolved scene-level fluid-depth model (the `fluid_depth` TOML key,
     /// `None` when no boundary declares it). See
@@ -58,8 +103,6 @@ pub struct VolumeMapBoundary<B: BroadPhaseCD = BvhBroadPhase> {
 }
 
 impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
-    const GAUSS_LEGENDRE_QUADRATURE_DEGREE: usize = 30;
-
     fn distance(signed_distance: f64, kernel_support_radius: f64) -> f64 {
         // // d1
         // let depth = 0.0;
@@ -127,6 +170,8 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
             &self.boundaries,
             &pairs,
             self.kernel_support_radius,
+            self.numerics.contact_cell_size_factor,
+            self.numerics.contact_quadrature_degree,
             time_increment,
         );
     }
@@ -137,6 +182,10 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
 
     fn new() -> Self {
         Self::default()
+    }
+
+    fn configure(&mut self, numerics: &VmParameters) {
+        self.numerics = *numerics;
     }
 
     fn is_empty(&self) -> bool {
@@ -167,7 +216,6 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
         boundary: &StaticBoundaryDef,
         rest_density_grid_spacing: f64,
         kernel_support_radius: f64,
-        discretizaton_cell_size: f64,
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError> {
         mesh.transform(
@@ -192,12 +240,12 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                  one-sided slab; expect leaks"
             );
         }
-        let dx = rest_density_grid_spacing * discretizaton_cell_size;
+        let dx = rest_density_grid_spacing * self.numerics.discretization_cell_size;
         let fields = DiscretizedBoundaryFields::new(
             trimesh,
             dx,
             kernel_support_radius,
-            Self::GAUSS_LEGENDRE_QUADRATURE_DEGREE,
+            self.numerics.volume_map_quadrature_degree,
             progress_cb,
         )
         .map_err(|_| BoundaryConstructionError::Interrupted)?;
@@ -563,7 +611,6 @@ impl<B: BroadPhaseCD> RigidBodyMotionHandling for VolumeMapBoundary<B> {
         boundary: &DynamicBoundaryDef,
         rest_density_grid_spacing: f64,
         kernel_support_radius: f64,
-        discretizaton_cell_size: f64,
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<(), BoundaryConstructionError> {
         mesh.transform(&[0., 0., 0.], &[0., 0., 0.], &boundary.scale);
@@ -609,12 +656,12 @@ impl<B: BroadPhaseCD> RigidBodyMotionHandling for VolumeMapBoundary<B> {
         let global_center_of_mass = Point3::from(Vector3::from(boundary.translation))
             + orientation.transform_vector(&local_com_vec);
         // discretize the mesh
-        let dx = rest_density_grid_spacing * discretizaton_cell_size; // TODO
+        let dx = rest_density_grid_spacing * self.numerics.discretization_cell_size;
         let fields = DiscretizedBoundaryFields::new(
             trimesh,
             dx,
             kernel_support_radius,
-            Self::GAUSS_LEGENDRE_QUADRATURE_DEGREE,
+            self.numerics.volume_map_quadrature_degree,
             progress_cb,
         )
         .map_err(|_| BoundaryConstructionError::Interrupted)?;
@@ -2203,6 +2250,37 @@ mod tests {
 
     use super::*;
 
+    // ─── configure / numerics ──────────────────────────────────────
+
+    #[test]
+    fn defaults_reproduce_the_previous_hard_coded_values() {
+        let numerics = VmParameters::default();
+        assert_eq!(numerics.volume_map_quadrature_degree, 30);
+        assert_eq!(numerics.contact_quadrature_degree, 4);
+        assert_eq!(numerics.contact_cell_size_factor, 0.5);
+    }
+
+    #[test]
+    fn configure_stores_the_numerics() {
+        let numerics = VmParameters {
+            discretization_cell_size: 4.0,
+            volume_map_quadrature_degree: 12,
+            contact_quadrature_degree: 2,
+            contact_cell_size_factor: 0.25,
+        };
+        let mut vm: VolumeMapBoundary = VolumeMapBoundary::default();
+        vm.configure(&numerics);
+        assert_eq!(vm.numerics, numerics);
+
+        // and the previous value is replaced, not merged
+        let next = VmParameters {
+            volume_map_quadrature_degree: 7,
+            ..numerics
+        };
+        vm.configure(&next);
+        assert_eq!(vm.numerics, next);
+    }
+
     // ─── ball_volume ────────────────────────────────────────────────
 
     #[test]
@@ -2465,6 +2543,7 @@ mod tests {
             broad_phase: Default::default(),
             rest_density_grid_spacing: 0.0,
             kernel_support_radius: 0.2,
+            numerics: VmParameters::default(),
             contact_problem: ContactProblem::default(),
             fluid_depth: None,
         };
@@ -2591,6 +2670,7 @@ mod tests {
             broad_phase: Default::default(),
             rest_density_grid_spacing: 0.0,
             kernel_support_radius: 0.0,
+            numerics: VmParameters::default(),
             contact_problem: ContactProblem::default(),
             fluid_depth: None,
         };
