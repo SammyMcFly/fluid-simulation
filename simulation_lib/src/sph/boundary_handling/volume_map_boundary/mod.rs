@@ -34,7 +34,7 @@ use crate::utilities::discretization::{
     gauss_legendre_integrate_ball,
 };
 use crate::utilities::triangle_mesh::{MeshContainer, RenderMesh, count_topology_defects};
-use crate::utilities::{euler_deg_to_quaternion, vector};
+use crate::utilities::{ball_volume, euler_deg_to_quaternion, vector};
 use rigid_contact::ContactProblem;
 
 /// Margin (in units of the kernel support radius) by which a the signed
@@ -42,11 +42,6 @@ use rigid_contact::ContactProblem;
 /// and also how much the inward facing
 /// boundary's AABB is inflated for contact generation.
 const BOUNDARY_SIGNED_DISTANCE_MARGIN: f64 = 3.1;
-
-#[inline]
-pub fn ball_volume(radius: f64) -> f64 {
-    4.0 / 3.0 * std::f64::consts::PI * radius.powi(3)
-}
 
 #[derive(Debug, Default, Clone)]
 pub struct VolumeMapBoundary<B: BroadPhaseCD = BvhBroadPhase> {
