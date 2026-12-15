@@ -1125,9 +1125,10 @@ mod tests {
         boundary
             .boundaries
             .push(make_static_boundary(vec![Point3::new(1., 0., 0.)]));
-        boundary
-            .boundaries
-            .push(make_dynamic_boundary(vec![Point3::origin()], Point3::origin()));
+        boundary.boundaries.push(make_dynamic_boundary(
+            vec![Point3::origin()],
+            Point3::origin(),
+        ));
 
         // Force onto the dynamic body, off-axis so it also spins it up.
         let time_increment = 0.5;

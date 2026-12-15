@@ -156,14 +156,14 @@ impl ContactProblem {
             let entry = max_per_pair
                 .entry((c.body_a, c.body_b))
                 .or_insert((0.0, 0.0));
-            entry.0 = entry.0.max(c.a_cc_pressure);
+            entry.0 = entry.0.max(c.diag_pressure);
             entry.1 = entry.1.max(c.f_a.norm());
         }
 
         let before = cells.len();
         cells.retain(|c| {
             let (max_a_cc, max_f) = max_per_pair[&(c.body_a, c.body_b)];
-            c.a_cc_pressure > MIN_RELATIVE_COMPLIANCE * max_a_cc
+            c.diag_pressure > MIN_RELATIVE_COMPLIANCE * max_a_cc
                 && c.f_a.norm() > MIN_RELATIVE_NORMAL_SENSITIVITY * max_f
         });
 
@@ -254,7 +254,7 @@ impl ContactProblem {
                 .map(|(cell, (&p_c, &verr_c))| {
                     let n_max = n_active[cell.body_a].max(n_active[cell.body_b]).max(1) as f64;
                     let alpha =
-                        relaxation_factor / n_max / cell.a_cc_pressure.max(MIN_DIAGONAL_ELEMENT);
+                        relaxation_factor / n_max / cell.diag_pressure.max(MIN_DIAGONAL_ELEMENT);
 
                     // apply proximal operator -> clamp to set of allowed pressure
                     (p_c - alpha * verr_c).max(0.0)
@@ -277,7 +277,7 @@ impl ContactProblem {
                     // λ*
                     // apply proximal operator -> project and clamp to friction cone (projection is not necessary here, as v_tang_c is in the tangetial plane by construction)
                     let lambda_c_star_raw =
-                        -v_tang_c / cell.a_cc_friction.max(MIN_DIAGONAL_ELEMENT);
+                        -v_tang_c / cell.diag_friction.max(MIN_DIAGONAL_ELEMENT);
                     let lambda_c_star_raw_norm = lambda_c_star_raw.norm();
                     let lambda_c_star = if lambda_c_star_raw_norm > lambda_max_mag {
                         lambda_max_mag * lambda_c_star_raw / lambda_c_star_raw_norm
@@ -321,7 +321,7 @@ impl ContactProblem {
         self.fb_pressure
             .iter_mut()
             .zip(pressure.iter().zip(self.cells.iter()))
-            .for_each(|(pp, (p, cell))| *pp = p * cell.a_cc_pressure.max(MIN_DIAGONAL_ELEMENT));
+            .for_each(|(pp, (p, cell))| *pp = p * cell.diag_pressure.max(MIN_DIAGONAL_ELEMENT));
         mean_fischer_burmeister(&self.fb_pressure, volume_error)
     }
 
@@ -340,7 +340,7 @@ impl ContactProblem {
             .iter_mut()
             .zip(self.cells.iter().zip(pressure.iter().zip(friction.iter())))
             .for_each(|(dev, (cell, (p, lambda)))| {
-                *dev = cell.a_cc_friction.max(MIN_DIAGONAL_ELEMENT)
+                *dev = cell.diag_friction.max(MIN_DIAGONAL_ELEMENT)
                     * (friction_coefficient * p * cell.f_a.norm() - lambda.norm());
             });
         mean_fischer_burmeister(&self.tangential_velocity_norm, &self.fb_friction)
@@ -457,8 +457,8 @@ pub struct ContactCell {
     pub f_b: Vector3<f64>,
     tau_b_u: Vector3<f64>,
     pub tangential_projection: Matrix3<f64>,
-    pub a_cc_pressure: f64,
-    pub a_cc_friction: f64,
+    pub diag_pressure: f64,
+    pub diag_friction: f64,
 }
 
 impl ContactCell {
@@ -476,7 +476,6 @@ impl ContactCell {
     ) -> Option<Self> {
         let mut v_c = 0.0;
         let mut quad_points = Vec::with_capacity(quadrature_degree.pow(3));
-        let scaling = 2.0;
 
         for (x_g, w_g) in quadrature_points(&sub.from, &sub.to, quadrature_degree) {
             let Ok(phi_a) = boundaries[body_a].signed_distance(&x_g) else {
@@ -551,8 +550,8 @@ impl ContactCell {
             f_b: Vector3::zeros(),
             tau_b_u: Vector3::zeros(),
             tangential_projection: Matrix3::identity(),
-            a_cc_pressure: 0.0,
-            a_cc_friction: 0.0,
+            diag_pressure: 0.0,
+            diag_friction: 0.0,
         })
     }
 }
@@ -663,7 +662,7 @@ pub fn compute_diagonal(
             .map(|m| f_a.dot(&f_a) / m.mass() + tau_b_u.dot(&(m.inv_inertia_world() * tau_b_u)))
             .unwrap_or(0.0);
 
-        cell.a_cc_pressure = time_increment * time_increment * (term_a + term_b);
+        cell.diag_pressure = time_increment * time_increment * (term_a + term_b);
         // tracing::info!("a_cc: {}", cell.a_cc);
 
         let term_a = boundaries[cell.body_a]
@@ -685,7 +684,7 @@ pub fn compute_diagonal(
             })
             .unwrap_or(Matrix3::zeros());
 
-        cell.a_cc_friction =
+        cell.diag_friction =
             1. / 3. * (time_increment * cell.tangential_projection * (term_a + term_b)).trace();
     });
 }
