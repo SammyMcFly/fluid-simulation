@@ -15,6 +15,7 @@ pub fn build_scene_data(
     boundary_hidden: bool,
     bounbary_alpha: f32,
     particle_radius: f32,
+    min_mapping: f32,
     max_mapping: f32,
     fluid_colormap: Colormap,
     boundary_colormap: Colormap,
@@ -23,6 +24,7 @@ pub fn build_scene_data(
         &time_step.fluid,
         cut,
         particle_radius,
+        min_mapping,
         max_mapping,
         fluid_colormap,
     );
@@ -70,6 +72,7 @@ fn build_fluid(
     vis: &FluidVisualization,
     cut: &crate::cut::Cut,
     radius: f32,
+    min_mapping: f32,
     max_mapping: f32,
     colormap: Colormap,
 ) -> FluidSceneData {
@@ -78,8 +81,13 @@ fn build_fluid(
             positions,
             coloring,
         } => {
-            let colors =
-                resolve_fluid_sample_coloring(coloring, positions.len(), max_mapping, colormap);
+            let colors = resolve_fluid_sample_coloring(
+                coloring,
+                positions.len(),
+                min_mapping,
+                max_mapping,
+                colormap,
+            );
             let instances: Vec<BillboardInstance> = positions
                 .iter()
                 .zip(colors.iter())
@@ -103,7 +111,7 @@ fn build_fluid(
             coloring,
         } => build_fluid_meshes(meshes, *max_fluid_id, coloring, colormap),
         FluidVisualization::SensorPlane { planes, .. } => {
-            build_sensor_plane_data(planes, max_mapping, colormap)
+            build_sensor_plane_data(planes, min_mapping, max_mapping, colormap)
         }
     }
 }
@@ -214,6 +222,7 @@ fn build_boundary(
 
 fn build_sensor_plane_data(
     planes: &[SensorPlaneData],
+    min_mapping: f32,
     max_mapping: f32,
     colormap: Colormap,
 ) -> FluidSceneData {
@@ -226,7 +235,7 @@ fn build_sensor_plane_data(
             continue;
         }
 
-        let colors = colormap::values_to_colors(values, max_mapping, colormap, 1.0);
+        let colors = colormap::values_to_colors(values, min_mapping, max_mapping, colormap, 1.0);
         let rows = plane.rows;
         let cols = plane.cols;
         let base_vertex = all_vertices.len() as u32;
@@ -314,6 +323,7 @@ fn convert_vertices(mesh: &RenderMesh, color: [f32; 4]) -> Vec<ColoredMeshVertex
 fn resolve_fluid_sample_coloring(
     coloring: &FluidSampleColoring,
     count: usize,
+    min_mapping: f32,
     max_mapping: f32,
     colormap: Colormap,
 ) -> Vec<[f32; 4]> {
@@ -323,7 +333,7 @@ fn resolve_fluid_sample_coloring(
             colormap::ids_to_colors(id, *max_id, colormap, 1.0)
         }
         FluidSampleColoring::QuantityGraded { data, .. } => {
-            colormap::values_to_colors(data, max_mapping, colormap, 1.0)
+            colormap::values_to_colors(data, min_mapping, max_mapping, colormap, 1.0)
         }
     }
 }

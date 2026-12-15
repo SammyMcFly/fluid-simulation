@@ -21,6 +21,8 @@ pub struct SimulationSettings {
     pub fluid_quantity: FluidQuantityOption,
     pub sensor_plane_quantity: SensorPlaneQuantityOption,
     pub quantity_colormap: Colormap,
+    pub color_mapping_min: f32,
+    pub color_mapping_min_input: String,
     pub color_mapping_max: f32,
     pub color_mapping_max_input: String,
     // Boundary visualization option
@@ -55,6 +57,8 @@ impl Default for SimulationSettings {
             fluid_quantity: FluidQuantityOption::default(),
             sensor_plane_quantity: SensorPlaneQuantityOption::default(),
             quantity_colormap: Colormap::default(),
+            color_mapping_min: 0.0,
+            color_mapping_min_input: "0.0".to_string(),
             color_mapping_max: 10.0,
             color_mapping_max_input: "10.0".to_string(),
             boundary_hidden: false,
@@ -159,37 +163,24 @@ impl SimulationSettings {
     fn quantity_colormap_controls<'a>(&'a self) -> Element<'a, Message, Theme, Renderer> {
         let spacing = theme::active().cosmic().spacing;
 
+        let min_input =
+            widget::text_input(fl!("settings", "min-label"), &self.color_mapping_min_input)
+                .width(cosmic::iced::Length::Fixed(spacing.space_xxxl as f32))
+                .on_input(Message::ColorMappingMinInput)
+                .on_submit(|_| Message::ApplyColorMappingMin);
+
         let max_input =
             widget::text_input(fl!("settings", "max-label"), &self.color_mapping_max_input)
                 .width(cosmic::iced::Length::Fixed(spacing.space_xxxl as f32))
                 .on_input(Message::ColorMappingMaxInput)
                 .on_submit(|_| Message::ApplyColorMappingMax);
 
-        let minus_btn = widget::button::icon(
-            widget::icon::from_name("list-remove-symbolic")
-                .size(spacing.space_m)
-                .symbolic(true),
-        )
-        .icon_size(spacing.space_m)
-        .padding(spacing.space_xxxs)
-        .on_press(Message::ColorMappingMaxStep(1.0, false));
-
-        let plus_btn = widget::button::icon(
-            widget::icon::from_name("list-add-symbolic")
-                .size(spacing.space_m)
-                .symbolic(true),
-        )
-        .icon_size(spacing.space_m)
-        .padding(spacing.space_xxxs)
-        .on_press(Message::ColorMappingMaxStep(1.0, true));
-
-        let colormap_settings = widget::row::with_capacity(4)
+        let colormap_settings = widget::row::with_capacity(7)
             .push(widget::text(format!("{} ", fl!("settings", "min-label"))))
+            .push(min_input)
             .push(Self::colorbar_preview(self.quantity_colormap))
             .push(widget::text(fl!("settings", "max-label")))
             .push(max_input)
-            .push(minus_btn)
-            .push(plus_btn)
             .align_y(Alignment::Center)
             .spacing(spacing.space_xxxs);
 

@@ -140,8 +140,9 @@ pub enum Message {
     SetQuantityColormap(usize),
     SetFluidIdColormap(usize),
     SetBoundaryIdColormap(usize),
+    ColorMappingMinInput(String),
+    ApplyColorMappingMin,
     ColorMappingMaxInput(String),
-    ColorMappingMaxStep(f32, bool), // true = +, false = −
     ApplyColorMappingMax,
     SetBoundaryVisualization(usize),
     ToggleHideBoundary,
@@ -913,18 +914,27 @@ impl cosmic::Application for AppModel {
                     self.rebuild_scene();
                 }
             }
+            Message::ColorMappingMinInput(s) => {
+                self.sim_settings.color_mapping_min_input = s;
+            }
+            Message::ApplyColorMappingMin => {
+                if let Ok(v) = self
+                    .sim_settings
+                    .color_mapping_min_input
+                    .trim()
+                    .parse::<f32>()
+                {
+                    self.sim_settings.color_mapping_min = v;
+                    self.normalize_color_mapping_range();
+                    self.rebuild_scene();
+                } else {
+                    // reset if parse fails
+                    self.sim_settings.color_mapping_min_input =
+                        self.sim_settings.color_mapping_min.to_string();
+                }
+            }
             Message::ColorMappingMaxInput(s) => {
                 self.sim_settings.color_mapping_max_input = s;
-            }
-            Message::ColorMappingMaxStep(step, increment) => {
-                if increment {
-                    self.sim_settings.color_mapping_max += step;
-                } else {
-                    self.sim_settings.color_mapping_max -= step;
-                }
-                self.sim_settings.color_mapping_max_input =
-                    self.sim_settings.color_mapping_max.to_string();
-                self.rebuild_scene();
             }
             Message::ApplyColorMappingMax => {
                 if let Ok(v) = self
@@ -933,10 +943,8 @@ impl cosmic::Application for AppModel {
                     .trim()
                     .parse::<f32>()
                 {
-                    // strikt positiv, 0 ist Untergrenze → max muss > 0 sein
-                    self.sim_settings.color_mapping_max = v.max(1e-6);
-                    self.sim_settings.color_mapping_max_input =
-                        self.sim_settings.color_mapping_max.to_string();
+                    self.sim_settings.color_mapping_max = v;
+                    self.normalize_color_mapping_range();
                     self.rebuild_scene();
                 } else {
                     // reset if parse fails
@@ -1568,6 +1576,23 @@ impl AppModel {
         .into()
     }
 
+    /// Fixes an inverted color-mapping range (`min > max`) by flipping both
+    /// bounds, then re-normalizes both input strings from the stored
+    /// values. A true swap (unlike the sensor-plane bounds' `clamp_min_max`
+    /// overwrite of one side): applying one bound past the other just
+    /// exchanges them. The degenerate `min == max` stays valid — the
+    /// colormap's 1e-10 range guard prevents division by zero.
+    fn normalize_color_mapping_range(&mut self) {
+        if self.sim_settings.color_mapping_min > self.sim_settings.color_mapping_max {
+            std::mem::swap(
+                &mut self.sim_settings.color_mapping_min,
+                &mut self.sim_settings.color_mapping_max,
+            );
+        }
+        self.sim_settings.color_mapping_min_input = self.sim_settings.color_mapping_min.to_string();
+        self.sim_settings.color_mapping_max_input = self.sim_settings.color_mapping_max.to_string();
+    }
+
     fn rebuild_scene(&mut self) {
         if let Some(info) = self.instances.get_current_time_step_info() {
             self.sim_settings
@@ -1584,6 +1609,7 @@ impl AppModel {
                 self.sim_settings.boundary_hidden,
                 self.sim_settings.boundary_alpha,
                 self.sim_settings.particle_radius,
+                self.sim_settings.color_mapping_min,
                 self.sim_settings.color_mapping_max,
                 fluid_colormap,
                 self.sim_settings.boundary_id_colormap,

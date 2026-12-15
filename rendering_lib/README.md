@@ -71,7 +71,7 @@ SimulationFrame { camera_uniform, light_uniform, scene: SceneData,
 
 1. **Coordinate swap** — simulation space is z-up, graphics space is y-up: `[x, y, z] → [x, z, -y]` (applied to positions *and* normals).
 2. **Cutting** — particles are filtered by `Cut::cut()`; boundary particles optionally exempt via `cut_boundary`.
-3. **Coloring** — `FluidSampleColoring` / `FluidMeshColoring` / `BoundarySampleColoring` / `BoundaryMeshColoring` are resolved to `[f32; 4]` RGBA via `colormap::values_to_colors` (normalized to `[0, max_mapping]`) or `ids_to_colors`.
+3. **Coloring** — `FluidSampleColoring` / `FluidMeshColoring` / `BoundarySampleColoring` / `BoundaryMeshColoring` are resolved to `[f32; 4]` RGBA via `colormap::values_to_colors` (normalized to the `[min_mapping, max_mapping]` range; `min_mapping` may be negative for signed quantities such as boundary signed distance) or `ids_to_colors`.
 
 Sensor planes additionally get per-vertex normals accumulated from triangle cross products and a row-major triangle index grid.
 
@@ -213,8 +213,10 @@ viewport.set_scene(build_scene_data(
     /* boundary_hidden */ false,
     /* boundary_alpha */ 0.3,
     /* particle_radius */ 0.01,
+    /* min_mapping */ 0.0,
     /* max_mapping */ 5.0,
-    Colormap::Viridis,
+    /* fluid_colormap */ Colormap::Viridis,
+    /* boundary_id_colormap */ Colormap::default(),
 ));
 
 // 3. Advance camera & light on every tick
