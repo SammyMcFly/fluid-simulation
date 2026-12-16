@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use nalgebra::{Matrix4, Point3, Rotation3, Vector3};
 use parry3d_f64::math::Vec3;
 use parry3d_f64::shape::TriMesh;
-
 use simulation_lib::sph::setup::input::VertexNormalRenderOption;
 use simulation_lib::utilities::triangle_mesh::{
     LoadedMesh, MeshContainer, MeshError, MeshHandle, MeshLibrary, RenderMesh, RenderVertex,

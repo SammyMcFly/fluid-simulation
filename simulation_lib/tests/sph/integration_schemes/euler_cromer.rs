@@ -8,7 +8,6 @@
 use nalgebra::{Point3, Vector3};
 use parry3d_f64::math::Vec3;
 use parry3d_f64::shape::TriMesh;
-
 use simulation_lib::sph::fluid::{Fluid, Len};
 use simulation_lib::sph::integration_schemes::{EulerCromer, IntegrationScheme};
 

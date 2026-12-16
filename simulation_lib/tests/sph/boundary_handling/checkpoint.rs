@@ -1,9 +1,10 @@
+use std::f64::consts::FRAC_PI_4;
+
 use nalgebra::{Point3, Unit, UnitQuaternion, Vector3};
 use simulation_lib::sph::boundary_handling::{
     BoundaryCheckpoint, RigidBodyMotionCheckpoint, SerBoundaryCheckpoint,
     SerRigidBodyMotionCheckpoint,
 };
-use std::f64::consts::FRAC_PI_4;
 
 #[test]
 fn rigid_body_motion_checkpoint_roundtrip_preserves_quaternion_component_order() {

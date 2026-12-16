@@ -16,7 +16,6 @@
 use nalgebra::{Point3, Vector3};
 use parry3d_f64::math::Vec3;
 use parry3d_f64::shape::TriMesh;
-
 use simulation_lib::sph::fluid::{Fluid, Len};
 use simulation_lib::sph::integration_schemes::{IntegrationScheme, Verlet};
 
@@ -66,7 +65,7 @@ fn fluid_with_at_least(min_n: usize) -> Fluid {
 /// (`debug_assert_eq!`) that `integrator_position_slots` is sized to exactly
 /// `1`, and `set_particle_state` below writes into that slot directly.
 fn with_integrator_slots(mut fluid: Fluid) -> Fluid {
-    fluid.resize_slots(1, 0, 0, 0);
+    fluid.resize_slots(1, 0, 0, 0, 0);
     fluid
 }
 

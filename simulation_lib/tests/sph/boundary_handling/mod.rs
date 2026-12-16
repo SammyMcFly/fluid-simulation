@@ -29,10 +29,9 @@ mod static_sample_boundary;
 mod volume_map_boundary;
 
 use nalgebra::{Point3, UnitQuaternion, Vector3};
-use serde::Deserialize;
-use serde::de::IntoDeserializer;
 use serde::de::value::{Error as ValueError, StrDeserializer};
-
+use serde::de::IntoDeserializer;
+use serde::Deserialize;
 use simulation_lib::sph::boundary_handling::{
     Boundary, BoundaryCheckpoint, BoundaryHandlingVariant, ForceOntoBoundary, RequestMode,
     RigidBodyMotionCheckpoint, SerBoundaryCheckpoint, SerRigidBodyMotionCheckpoint,
@@ -75,18 +74,48 @@ impl Boundary for MockBoundary {
     fn get_neighbors(&self, _id: usize, _mode: RequestMode) -> &[usize] {
         &[]
     }
-    fn position(&self, _id: usize) -> &Point3<f64> {
+    fn neighbor_position(&self, _id: usize) -> &Point3<f64> {
         unimplemented!("not exercised by these tests")
     }
-    fn velocity(&self, _id: usize) -> &Vector3<f64> {
+    fn neighbor_velocity(&self, _id: usize) -> &Vector3<f64> {
         unimplemented!("not exercised by these tests")
     }
-    fn volume(&self, _id: usize) -> f64 {
+    fn neighbor_volume(&self, _id: usize) -> f64 {
         0.0
     }
-    fn add_acceleration(&mut self, _acceleration: Vector3<f64>) {}
+    fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
+        unimplemented!("not exercised by these tests")
+    }
+    fn add_force(&mut self, _force: &ForceOntoBoundary) {}
     fn center_of_mass(&self) -> Option<Point3<f64>> {
         self.center_of_mass
+    }
+    fn mass(&self) -> Option<f64> {
+        unimplemented!("not exercised by these tests")
+    }
+    fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
+        unimplemented!("not exercised by these tests")
+    }
+    fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
+        unimplemented!("not exercised by these tests")
+    }
+    fn calculate_predicted_velocities(&mut self, _time_increment: f64) {
+        unimplemented!("not exercised by these tests")
+    }
+    fn predicted_velocity(&self) -> Vector3<f64> {
+        unimplemented!("not exercised by these tests")
+    }
+    fn predicted_angular_velocity(&self) -> Vector3<f64> {
+        unimplemented!("not exercised by these tests")
+    }
+    fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {
+        unimplemented!("not exercised by these tests")
+    }
+    fn reset_extra_force(&mut self) {
+        unimplemented!("not exercised by these tests")
+    }
+    fn max_surface_speed(&self) -> f64 {
+        unimplemented!("not exercised by these tests")
     }
 }
 

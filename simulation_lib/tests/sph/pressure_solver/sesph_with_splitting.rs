@@ -1,26 +1,31 @@
 //! Integration tests for `SESPHwSplitting`, exercising only its public
-//! API (`PressureSolver::new`, `solve_and_add_acceleration`,
+//! API (`AccelerationScheme::new`, `set_acceleration`,
 //! `measurement_info`, `resize_scratch`). The private `stiffness`/
 //! `density_pred` fields and the private `calc_predicted_density` method
 //! are covered separately in this module's own internal test block.
 
 use nalgebra::{Point3, Vector3};
 use parry3d_f64::math::Vec3;
-use parry3d_f64::shape::TriMesh;
-
+use parry3d_f64::shape::{TriMesh, TriMeshFlags};
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
 use simulation_lib::neighbor_search::{NeighborList, NeighborSearch, SpatialHashing};
 use simulation_lib::render_info::BoundaryVisualization;
+use simulation_lib::sph::CurrentSystemProperties;
 use simulation_lib::sph::SystemParameters;
+use simulation_lib::sph::acceleration::helpers::gravity::GravityMode;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::fluid::{
+    FluidSolver, SESPHwSplitting,
+};
 use simulation_lib::sph::boundary_handling::{
-    Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryHandling, ForceOntoBoundary,
-    RequestMode, VolumeMapBoundary,
+    Boundary, BoundaryCheckpoint, BoundaryConstructionError, BoundaryFeature, BoundaryHandling,
+    ForceOntoBoundary, RequestMode, RigidBodyMotionHandling, VolumeMapBoundary,
 };
 use simulation_lib::sph::fluid::{Fluid, Len};
 use simulation_lib::sph::kernel::{CubicBSpline3D, KernelFn};
-use simulation_lib::sph::pressure_solver::{PressureSolver, SESPHwSplitting};
 use simulation_lib::sph::setup::input::{DynamicBoundaryDef, Parameters, StaticBoundaryDef};
-use simulation_lib::sph::{CurrentSystemProperties, GravityMode};
 use simulation_lib::utilities::triangle_mesh::MeshContainer;
+use simulation_lib::utilities::vector;
 
 // ─── Fixtures / helpers ─────────────────────────────────────────────────
 
@@ -42,9 +47,18 @@ fn make_solver_params(stiffness: f64) -> Parameters {
         boundary_pressure_acceleration_weighting: 0.0,
         boundary_rest_volume_weighting: 0.0,
         stiffness,
-        target_density_error: 0.0,
+        target_fluid_volume_error: 0.0,
         relaxation_factor: 0.0,
         min_diagonal_element: 0.0,
+
+        // boundary discretization knobs (defaults = old hard-coded values)
+        cubic_serendipity_cell_size: 4.0,
+        boundary_friction_coefficient: 1.5,
+        target_contact_volume_error: 1e-5,
+        target_contact_friction_error: 1e-3,
+        gauss_legendre_quadrature_degree: 30,
+        contact_handling_gauss_legendre_quadrature_degree: 4,
+        contact_cell_size_factor: 0.5,
     }
 }
 
@@ -69,6 +83,7 @@ fn make_system_params(
             dt,
             rest_density_grid_spacing,
             kernel_support_radius,
+            4.0, // discretizaton_cell_size
             -1e9,
             0.0,
             0.0,
@@ -80,10 +95,12 @@ fn make_system_params(
     {
         let _ = dt;
         SystemParameters::new(
-            0.4,
-            0.4,
+            0.4, // max_time_increment
+            0.4, // cfl_number
+            0.4, // cfl_number_rigid
             rest_density_grid_spacing,
             kernel_support_radius,
+            4.0, // discretizaton_cell_size
             -1e9,
             0.0,
             0.0,
@@ -126,13 +143,31 @@ fn cube_trimesh(side: f64) -> TriMesh {
         [0, 2, 3],
         [4, 0, 1],
     ];
-    TriMesh::new(positions, indices).expect("valid cube mesh")
+    // Production builds every triangle mesh with these flags
+    // (`utilities/triangle_mesh.rs`): they give the TriMesh
+    // pseudo-normals, without which parry's `contains_local_point`
+    // degenerates to an on-surface epsilon test. `add_samples` would
+    // then only return grid nodes lying exactly ON the boundary —
+    // 32 co-planar points for spacing 0.5, zero points for any
+    // spacing that is not exactly representable in binary (e.g. 0.3).
+    TriMesh::with_flags(
+        positions,
+        indices,
+        TriMeshFlags::ORIENTED
+            | TriMeshFlags::MERGE_DUPLICATE_VERTICES
+            | TriMeshFlags::FIX_INTERNAL_EDGES,
+    )
+    .expect("valid cube mesh")
 }
 
 fn fluid_with_at_least(min_n: usize) -> Fluid {
     let mesh = cube_trimesh(4.0);
     let mut fluid = Fluid::new();
-    fluid.add_samples(&mesh, 0, 1000.0, 0.5);
+    // 0.3 = the rest_density_grid_spacing every test passes into
+    // `make_system_params`. Production pressure computations read
+    // `fluid.rest_volume` (set here from this spacing), not the params
+    // struct, so the sampling spacing must match `rest_volume_for(0.3)`.
+    fluid.add_samples(&mesh, 0, 1000.0, 0.3);
     assert!(fluid.len() >= min_n);
     fluid
 }
@@ -145,7 +180,7 @@ fn fluid_with_at_least(min_n: usize) -> Fluid {
 /// `set_source_term_vp`) needs this -- those methods index into these pools
 /// unconditionally, even when `with_pred_positions == false`.
 fn with_solver_slots(mut fluid: Fluid) -> Fluid {
-    fluid.resize_slots(0, 0, 0, 1);
+    fluid.resize_slots(0, 0, 0, 1, 0);
     fluid
 }
 
@@ -175,7 +210,15 @@ struct MockBoundaryEntry {
     neighbors_normal: Vec<Vec<usize>>,
     neighbors_viscosity: Vec<Vec<usize>>,
     center_of_mass: Option<Point3<f64>>,
-    accumulated_acceleration: Vector3<f64>,
+    /// Boundary mass, probed by `add_gravity_acceleration` (Uniform mode
+    /// calls `mass()` on every boundary to turn acceleration into force).
+    /// `None` => massless, no gravitational force (static boundaries).
+    mass: Option<f64>,
+    /// Per fluid id: the precomputed `V_b * grad W` contribution gradient
+    /// for each neighbor in `neighbors_normal`, mirroring what real
+    /// handings store during `rebuild_neighbor_list`. Production consumes
+    /// these instead of recomputing `V_b * kernel_gradient`.
+    contribution_gradients: Vec<Vec<Vector3<f64>>>,
 }
 
 impl Boundary for MockBoundaryEntry {
@@ -186,28 +229,63 @@ impl Boundary for MockBoundaryEntry {
         };
         list.get(id).map(|v| v.as_slice()).unwrap_or(&[])
     }
-    fn position(&self, id: usize) -> &Point3<f64> {
+    fn neighbor_position(&self, id: usize) -> &Point3<f64> {
         &self.samples[id].position
     }
-    fn velocity(&self, id: usize) -> &Vector3<f64> {
+    fn neighbor_velocity(&self, id: usize) -> &Vector3<f64> {
         &self.samples[id].velocity
     }
-    fn volume(&self, id: usize) -> f64 {
+    fn neighbor_volume(&self, id: usize) -> f64 {
         self.samples[id].volume
     }
-    fn add_acceleration(&mut self, acceleration: Vector3<f64>) {
-        self.accumulated_acceleration += acceleration;
+    fn neighbor_contribution_gradients(&self, id: usize) -> &[Vector3<f64>] {
+        self.contribution_gradients
+            .get(id)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
     fn center_of_mass(&self) -> Option<Point3<f64>> {
         self.center_of_mass
+    }
+    fn mass(&self) -> Option<f64> {
+        self.mass
+    }
+    fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn calculate_predicted_velocities(&mut self, _time_increment: f64) {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn predicted_velocity(&self) -> Vector3<f64> {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn predicted_angular_velocity(&self) -> Vector3<f64> {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn add_force(&mut self, _force: &ForceOntoBoundary) {
+        // Gravity (Uniform mode) is registered at the *entry* level;
+        // this mock deliberately discards it. The two-way pressure
+        // reaction is what gets recorded at the handling level.
+    }
+    fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn reset_extra_force(&mut self) {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn max_surface_speed(&self) -> f64 {
+        unimplemented!("not exercised by SESPHwSplitting tests")
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 struct RecordedForce {
-    id: usize,
+    _id: usize,
     force: Vector3<f64>,
-    force_location: Point3<f64>,
+    _force_location: Point3<f64>,
 }
 
 #[derive(Clone, Default)]
@@ -217,6 +295,8 @@ struct MockBoundary {
 }
 
 impl BoundaryHandling for MockBoundary {
+    const NAME: &'static str = "MockBoundary";
+
     fn new() -> Self {
         Self::default()
     }
@@ -233,18 +313,20 @@ impl BoundaryHandling for MockBoundary {
     ) -> Result<(), BoundaryConstructionError> {
         unimplemented!("not exercised by SESPHwSplitting tests")
     }
-    fn add_dynamic_boundary(
-        &mut self,
-        _mesh: &mut MeshContainer,
-        _boundary: &DynamicBoundaryDef,
-        _r: f64,
-        _k: f64,
-        _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
-    ) -> Result<(), BoundaryConstructionError> {
-        unimplemented!("not exercised by SESPHwSplitting tests")
+    // The mock advertises exactly what set_acceleration probes:
+    // rigid-body motion (force delivery). Everything else keeps its
+    // `None`/`false` default.
+    fn supports(&self, feature: BoundaryFeature) -> bool {
+        matches!(feature, BoundaryFeature::RigidBodyMotion)
+    }
+    fn rigid_body_motion(&mut self) -> Option<&mut dyn RigidBodyMotionHandling> {
+        Some(self)
+    }
+    fn rigid_body_motion_ref(&self) -> Option<&dyn RigidBodyMotionHandling> {
+        Some(self)
     }
     fn initialize<K: KernelFn>(&mut self, _n: &mut impl NeighborSearch, _k: f64, _w: f64) {}
-    fn rebuild_neighbor_list(
+    fn rebuild_neighbor_list<K: KernelFn>(
         &mut self,
         _n: &mut impl NeighborSearch,
         _r: f64,
@@ -259,17 +341,58 @@ impl BoundaryHandling for MockBoundary {
     fn iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
         self.entries.iter_mut().map(|b| b as &mut dyn Boundary)
     }
-    fn add_force_onto_boundary(&mut self, force: ForceOntoBoundary) {
-        self.recorded_forces.push(RecordedForce {
-            id: force.id,
-            force: force.force,
-            force_location: force.force_location,
-        });
+    #[cfg(feature = "parallel")]
+    fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+        self.entries.par_iter().map(|b| b as &dyn Boundary)
     }
-    fn step_forward_in_time(&mut self, _dt: f64) {}
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
+        self.entries.iter().map(|b| b as &dyn Boundary)
+    }
+    #[cfg(feature = "parallel")]
+    fn feature_iter_mut(&mut self) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+        self.entries.par_iter_mut().map(|b| b as &mut dyn Boundary)
+    }
+    #[cfg(not(feature = "parallel"))]
+    fn feature_iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
+        self.entries.iter_mut().map(|b| b as &mut dyn Boundary)
+    }
     fn get_visualization(&self, _s: &BoundaryVisualization) -> BoundaryVisualization {
         unimplemented!("not exercised by SESPHwSplitting tests")
     }
+}
+
+impl RigidBodyMotionHandling for MockBoundary {
+    fn add_dynamic_boundary(
+        &mut self,
+        _mesh: &mut MeshContainer,
+        _boundary: &DynamicBoundaryDef,
+        _r: f64,
+        _k: f64,
+        _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+    ) -> Result<(), BoundaryConstructionError> {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn add_force(&mut self, force: &ForceOntoBoundary) {
+        self.recorded_forces.push(RecordedForce {
+            _id: force.id,
+            force: force.force,
+            _force_location: force.force_location,
+        });
+    }
+    fn reset_extra_forces(&mut self) {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn commit_extra_force_and_torque_and_reset(&mut self) {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn calculate_pred_velocities(&mut self, _time_increment: f64) {
+        unimplemented!("not exercised by SESPHwSplitting tests")
+    }
+    fn step_forward_in_time(&mut self, _dt: f64) {}
     fn get_checkpoint(&self) -> BoundaryCheckpoint {
         BoundaryCheckpoint::default()
     }
@@ -309,121 +432,33 @@ fn resize_scratch_does_not_panic_and_is_idempotent_with_solve_and_add_accelerati
     let mut solver = SESPHwSplitting::new(&make_solver_params(500.0));
 
     let mut fluid = with_solver_slots(fluid_with_at_least(1));
+    for (i, p) in fluid.position.iter_mut().enumerate().skip(1) {
+        *p = Point3::new(10_000.0 + 1000.0 * i as f64, 0.0, 0.0);
+    }
     fluid.position[0] = Point3::origin();
     fluid.velocity[0] = Vector3::zeros();
     fluid.mass[0] = 0.5;
     fluid.acceleration[0] = Vector3::zeros();
+    fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
     solver.resize_scratch(fluid.len());
     solver.resize_scratch(fluid.len()); // calling it twice must also be harmless
 
-    let neighbor_list = NeighborList::new(fluid.len());
-    let mut boundary = VolumeMapBoundary::default();
+    let mut boundary: VolumeMapBoundary = VolumeMapBoundary::default();
     let mut properties = dummy_properties();
 
-    solver.solve_and_add_acceleration::<CubicBSpline3D>(
-        &mut fluid,
-        &mut boundary,
-        &neighbor_list,
-        &params,
-        &mut properties,
-    );
+    solver.set_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params, &mut properties);
 
     assert!(fluid.pressure[0].is_finite());
 }
 
 // ─── solve_and_add_acceleration: contract checks ────────────────────────
 
-#[test]
-fn solve_and_add_acceleration_on_an_isolated_particle_yields_zero_pressure() {
-    let h = 1.0;
-    let params = make_system_params(0.05, h, 0.3, 0.0);
-    let mut solver = SESPHwSplitting::new(&make_solver_params(500.0));
-
-    let mut fluid = with_solver_slots(fluid_with_at_least(1));
-    fluid.position[0] = Point3::origin();
-    fluid.velocity[0] = Vector3::zeros();
-    fluid.mass[0] = 0.5;
-    let preexisting = Vector3::new(0.0, 0.0, -9.81);
-    fluid.acceleration[0] = preexisting;
-
-    let neighbor_list = NeighborList::new(fluid.len());
-    let mut boundary = VolumeMapBoundary::default();
-    let mut properties = dummy_properties();
-
-    solver.solve_and_add_acceleration::<CubicBSpline3D>(
-        &mut fluid,
-        &mut boundary,
-        &neighbor_list,
-        &params,
-        &mut properties,
-    );
-
-    // An isolated particle has density_pred == 0.0, so "volume" =
-    // mass/0.0 == +inf -> the state equation clamps to zero pressure.
-    assert_eq!(fluid.pressure[0], 0.0);
-    assert_eq!(
-        fluid.acceleration[0], preexisting,
-        "zero pressure -> zero pressure acceleration -> preexisting acceleration preserved"
-    );
-}
-
-#[cfg(not(feature = "cfl_time_step"))]
-#[test]
-fn solve_and_add_acceleration_matches_manual_formula_for_a_compressed_pair() {
-    let h = 1.0;
-    let dt = 0.05;
-    let params = make_system_params(dt, h, 0.3, 0.0);
-    let rv = rest_volume_for(0.3);
-    let stiffness = 500.0;
-    let mut solver = SESPHwSplitting::new(&make_solver_params(stiffness));
-
-    let mut fluid = with_solver_slots(fluid_with_at_least(2));
-    let positions = vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.3, 0.0, 0.0)];
-    for i in 0..2 {
-        fluid.position[i] = positions[i];
-        fluid.velocity[i] = Vector3::zeros();
-        fluid.acceleration[i] = Vector3::zeros();
-        fluid.mass[i] = 0.5;
-    }
-
-    let neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
-    let mut boundary = VolumeMapBoundary::default();
-    let mut properties = dummy_properties();
-
-    solver.solve_and_add_acceleration::<CubicBSpline3D>(
-        &mut fluid,
-        &mut boundary,
-        &neighbor_list,
-        &params,
-        &mut properties,
-    );
-
-    let mut expected_density_pred = vec![0.0; 2];
-    for id in 0..2 {
-        for &j in neighbor_list.get_neighbors(id) {
-            let r_vec = simulation_lib::utilities::vector(&positions[j], &positions[id]);
-            expected_density_pred[id] += fluid.mass[j] * CubicBSpline3D::kernel_function(&r_vec, h);
-        }
-    }
-    let expected_pressures: Vec<f64> = expected_density_pred
-        .iter()
-        .zip(&fluid.mass)
-        .map(|(&rho, &m)| {
-            let volume = m / rho;
-            stiffness * f64::max(rv / volume - 1.0, 0.0)
-        })
-        .collect();
-
-    for id in 0..2 {
-        assert!(
-            (fluid.pressure[id] - expected_pressures[id]).abs() < 1e-9,
-            "id={id}: expected {}, got {}",
-            expected_pressures[id],
-            fluid.pressure[id]
-        );
-    }
-}
+// `solve_and_add_acceleration_on_an_isolated_particle_yields_zero_pressure`
+// and `..._matches_manual_formula_for_a_compressed_pair` lived here as
+// integration tests; they now exist 1:1 (same names, same contracts) in
+// the module's internal test block of
+// `sequential_acceleration_scheme/fluid/sesph_with_splitting.rs`.
 
 #[test]
 fn solve_and_add_acceleration_includes_boundary_contribution_without_reaction_force_for_static_boundaries()
@@ -434,13 +469,19 @@ fn solve_and_add_acceleration_includes_boundary_contribution_without_reaction_fo
     let mut solver = SESPHwSplitting::new(&make_solver_params(500.0));
 
     let mut fluid = with_solver_slots(fluid_with_at_least(1));
+    for (i, p) in fluid.position.iter_mut().enumerate().skip(1) {
+        *p = Point3::new(10_000.0 + 1000.0 * i as f64, 0.0, 0.0);
+    }
     fluid.position[0] = Point3::origin();
     fluid.velocity[0] = Vector3::zeros();
     fluid.mass[0] = 0.5;
     fluid.acceleration[0] = Vector3::zeros();
+    fluid.neighbor_list = build_fluid_neighbor_list(&fluid.position, h);
 
-    let neighbor_list = NeighborList::new(fluid.len());
     let boundary_pos = Point3::new(0.2, 0.0, 0.0);
+    // Production consumes the precomputed V_b * grad W contribution.
+    let boundary_grad =
+        0.01 * CubicBSpline3D::kernel_gradient(&vector(&boundary_pos, &fluid.position[0]), h);
     let mut boundary = MockBoundary::default();
     boundary.entries.push(MockBoundaryEntry {
         samples: vec![MockSample {
@@ -450,17 +491,12 @@ fn solve_and_add_acceleration_includes_boundary_contribution_without_reaction_fo
         }],
         neighbors_normal: vec![vec![0]],
         center_of_mass: None, // static
+        contribution_gradients: vec![vec![boundary_grad]],
         ..Default::default()
     });
     let mut properties = dummy_properties();
 
-    solver.solve_and_add_acceleration::<CubicBSpline3D>(
-        &mut fluid,
-        &mut boundary,
-        &neighbor_list,
-        &params,
-        &mut properties,
-    );
+    solver.set_acceleration::<CubicBSpline3D>(&mut fluid, &mut boundary, &params, &mut properties);
 
     assert!(
         boundary.recorded_forces.is_empty(),
@@ -468,58 +504,20 @@ fn solve_and_add_acceleration_includes_boundary_contribution_without_reaction_fo
     );
 }
 
-#[test]
-fn solve_and_add_acceleration_registers_newtons_third_law_reaction_force_on_dynamic_boundaries() {
-    let h = 1.0;
-    let weighting = 1.0;
-    let params = make_system_params(0.05, h, 0.3, weighting);
-    let mut solver = SESPHwSplitting::new(&make_solver_params(500.0));
-
-    let mut fluid = with_solver_slots(fluid_with_at_least(1));
-    fluid.position[0] = Point3::origin();
-    fluid.velocity[0] = Vector3::zeros();
-    fluid.mass[0] = 0.5;
-    fluid.acceleration[0] = Vector3::zeros();
-
-    let neighbor_list = NeighborList::new(fluid.len());
-    let boundary_pos = Point3::new(0.2, 0.0, 0.0);
-    let mut boundary = MockBoundary::default();
-    boundary.entries.push(MockBoundaryEntry {
-        samples: vec![MockSample {
-            position: boundary_pos,
-            velocity: Vector3::zeros(),
-            volume: 0.01,
-        }],
-        neighbors_normal: vec![vec![0]],
-        center_of_mass: Some(Point3::new(5.0, 0.0, 0.0)), // dynamic
-        ..Default::default()
-    });
-    let mut properties = dummy_properties();
-
-    solver.solve_and_add_acceleration::<CubicBSpline3D>(
-        &mut fluid,
-        &mut boundary,
-        &neighbor_list,
-        &params,
-        &mut properties,
-    );
-
-    let force_on_fluid = fluid.mass[0] * fluid.acceleration[0];
-
-    assert_eq!(boundary.recorded_forces.len(), 1);
-    let recorded = boundary.recorded_forces[0];
-    assert_eq!(recorded.id, 0);
-    assert!((recorded.force - (-force_on_fluid)).norm() < 1e-9);
-    assert_eq!(recorded.force_location, boundary_pos);
-}
+// `solve_and_add_acceleration_registers_newtons_third_law_reaction_
+// force_on_dynamic_boundaries` lived here as an integration test; the
+// module's `solve_and_add_acceleration_registers_reaction_force_only_for_
+// dynamic_boundaries` now covers the same contract (mirror formula,
+// third-law balance, exactly one registration) in
+// `sequential_acceleration_scheme/fluid/sesph_with_splitting.rs`.
 
 // ─── Trait bounds / basic usability ─────────────────────────────────────
 
-fn assert_implements_pressure_solver<T: PressureSolver>() {}
+fn assert_implements_fluid_solver<T: FluidSolver>() {}
 
 #[test]
-fn sesph_with_splitting_implements_pressure_solver_and_is_cloneable() {
-    assert_implements_pressure_solver::<SESPHwSplitting>();
+fn sesph_with_splitting_implements_fluid_solver_and_is_cloneable() {
+    assert_implements_fluid_solver::<SESPHwSplitting>();
     let solver = SESPHwSplitting::new(&make_solver_params(100.0));
     let cloned = solver.clone();
     assert_eq!(cloned.measurement_info().stiffness, 100.0);

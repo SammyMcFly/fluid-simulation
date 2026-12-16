@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 #[test]
 fn new_volume_maps_is_empty() {
-    let mut vm = VolumeMapBoundary::new();
+    let mut vm: VolumeMapBoundary = VolumeMapBoundary::new();
     assert!(vm.is_empty());
     assert_eq!(vm.iter().count(), 0);
     assert_eq!(vm.iter_mut().count(), 0);
@@ -29,14 +29,14 @@ fn new_volume_maps_is_empty() {
 
 #[test]
 fn get_fluid_depth_is_zero_without_a_stored_model() {
-    let vm = VolumeMapBoundary::new();
+    let vm: VolumeMapBoundary = VolumeMapBoundary::new();
     assert_eq!(vm.get_fluid_depth(&BTreeMap::new()), 0.0);
     assert_eq!(vm.get_fluid_depth(&BTreeMap::from([(0u32, 999.0)])), 0.0);
 }
 
 #[test]
 fn stored_fluid_depth_model_feeds_the_probe() {
-    let mut vm = VolumeMapBoundary::new();
+    let mut vm: VolumeMapBoundary = VolumeMapBoundary::new();
     vm.set_fluid_depth_model(FluidDepthModel::Linear { cross_section: 2.0 });
 
     // linear sums the per-phase map before dividing: (1 + 3) / 2 = 2.
@@ -44,10 +44,9 @@ fn stored_fluid_depth_model_feeds_the_probe() {
     assert_eq!(vm.get_fluid_depth(&volumes), 2.0);
 }
 
-
 #[test]
 fn initialize_is_a_noop() {
-    let mut vm = VolumeMapBoundary::new();
+    let mut vm: VolumeMapBoundary = VolumeMapBoundary::new();
     let mut ns = SpatialHashing::new(1.0);
     vm.initialize::<CubicBSpline3D>(&mut ns, 1.0, 1.0);
     // No observable effect to assert on an empty `VolumeMapBoundary`; this only
@@ -56,22 +55,22 @@ fn initialize_is_a_noop() {
 
 #[test]
 fn find_boundary_samples_on_empty_does_not_panic() {
-    let mut vm = VolumeMapBoundary::new();
+    let mut vm: VolumeMapBoundary = VolumeMapBoundary::new();
     let mut ns = SpatialHashing::new(1.0);
     let positions = vec![Point3::new(0., 0., 0.)];
-    vm.rebuild_neighbor_list(&mut ns, 1.0, &positions, 1.0);
+    vm.rebuild_neighbor_list::<CubicBSpline3D>(&mut ns, 1.0, &positions, 1.0);
 }
 
 #[test]
 fn step_forward_in_time_on_empty_is_noop() {
-    let mut vm = VolumeMapBoundary::new();
-    vm.step_forward_in_time(0.1);
+    let mut vm: VolumeMapBoundary = VolumeMapBoundary::new();
+    vm.rigid_body_motion().unwrap().step_forward_in_time(0.1);
 }
 
 #[test]
 fn add_force_onto_boundary_on_empty_does_not_panic() {
-    let mut vm = VolumeMapBoundary::new();
-    vm.add_force_onto_boundary(ForceOntoBoundary {
+    let mut vm: VolumeMapBoundary = VolumeMapBoundary::new();
+    vm.rigid_body_motion().unwrap().add_force(&ForceOntoBoundary {
         id: 0,
         force: Vector3::new(1., 0., 0.),
         force_location: Point3::origin(),
@@ -83,7 +82,7 @@ fn get_visualization_samples_always_returns_empty() {
     // `VolumeMapBoundary` has no explicit samples to visualize — the `Samples`
     // selector is documented to always yield an empty result, independent
     // of the requested coloring.
-    let vm = VolumeMapBoundary::new();
+    let vm: VolumeMapBoundary = VolumeMapBoundary::new();
     let selector = BoundaryVisualization::Samples {
         positions: vec![],
         coloring: BoundarySampleColoring::BoundaryId {
@@ -106,7 +105,7 @@ fn get_visualization_samples_always_returns_empty() {
 
 #[test]
 fn get_visualization_triangle_mesh_on_empty_returns_empty_meshes() {
-    let vm = VolumeMapBoundary::new();
+    let vm: VolumeMapBoundary = VolumeMapBoundary::new();
     let selector = BoundaryVisualization::TriangleMesh {
         meshes: vec![],
         coloring: BoundaryMeshColoring::Original,
@@ -123,14 +122,21 @@ fn get_visualization_triangle_mesh_on_empty_returns_empty_meshes() {
 
 #[test]
 fn get_checkpoint_on_empty_has_no_dynamic_states() {
-    let vm = VolumeMapBoundary::new();
-    assert!(vm.get_checkpoint().dynamic_states.is_empty());
+    let vm: VolumeMapBoundary = VolumeMapBoundary::new();
+    assert!(vm
+        .rigid_body_motion_ref()
+        .unwrap()
+        .get_checkpoint()
+        .dynamic_states
+        .is_empty());
 }
 
 #[test]
 fn restore_from_checkpoint_on_empty_is_noop() {
-    let mut vm = VolumeMapBoundary::new();
-    vm.restore_from_checkpoint(&BoundaryCheckpoint::default());
+    let mut vm: VolumeMapBoundary = VolumeMapBoundary::new();
+    vm.rigid_body_motion()
+        .unwrap()
+        .restore_from_checkpoint(&BoundaryCheckpoint::default());
 }
 
 // ─── Full integration: add_static_boundary (real SD + volume-map build) ──
@@ -180,7 +186,7 @@ fn tiny_cube_mesh_container() -> MeshContainer {
             --ignored` and shrink the mesh/kernel_support_radius further if \
             it's too slow in practice."]
 fn add_static_boundary_builds_usable_signed_distance_and_volume_fields() {
-    let mut boundary = VolumeMapBoundary::new();
+    let mut boundary: VolumeMapBoundary = VolumeMapBoundary::new();
     let mut mesh = tiny_cube_mesh_container();
     let kernel_support_radius = 0.045;
     // dx = 4 * rest_density_grid_spacing = 0.09, chosen (see prior derivation)
@@ -209,11 +215,11 @@ fn add_static_boundary_builds_usable_signed_distance_and_volume_fields() {
 
     let mut neighbor_search = SpatialHashing::new(kernel_support_radius);
     let fluid_positions = vec![Point3::new(0.1, 0.0, 0.0)]; // at the cube's surface
-    boundary.rebuild_neighbor_list(
+    boundary.rebuild_neighbor_list::<CubicBSpline3D>(
         &mut neighbor_search,
         kernel_support_radius,
         &fluid_positions,
-        rest_density_grid_spacing,
+        kernel_support_radius,
     );
 
     let b = boundary.iter().next().unwrap();
@@ -223,7 +229,7 @@ fn add_static_boundary_builds_usable_signed_distance_and_volume_fields() {
         "fluid particle at the surface should find boundary neighbors"
     );
     for &n in neighbors {
-        let v = b.volume(n);
+        let v = b.neighbor_volume(n);
         assert!(v > 0.0 && v.is_finite(), "unexpected boundary volume {v}");
     }
 }

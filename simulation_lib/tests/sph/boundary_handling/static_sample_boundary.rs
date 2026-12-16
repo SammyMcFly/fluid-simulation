@@ -113,7 +113,10 @@ fn dynamic_def_moving(
 /// neighbor list indices, never queries a boundary's own sample count).
 fn expected_cube_sample_count() -> usize {
     let mut mesh = cube_mesh_container();
-    sample_triangle_mesh_surface(mesh.trimesh(), SPACING).len()
+    // Production samples boundary surfaces at
+    // `0.7 * rest_density_grid_spacing` in `add_static_boundary`
+    // (see `static_sample_boundary/mod.rs`), not at the raw spacing.
+    sample_triangle_mesh_surface(mesh.trimesh(), 0.7 * SPACING).len()
 }
 
 // ─── construction / is_empty ────────────────────────────────────────
@@ -162,7 +165,7 @@ fn add_static_boundary_populates_and_is_not_dynamic() {
 fn add_dynamic_boundary_makes_it_non_empty() {
     let mut boundary = StaticSampleBoundary::new();
     let mut mesh = cube_mesh_container();
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut mesh,
         &dynamic_def(1, [0., 0., 0.]),
         SPACING,
@@ -180,7 +183,7 @@ fn add_dynamic_boundary_is_dynamic_with_center_of_mass_near_translation() {
     let mut boundary = StaticSampleBoundary::new();
     let mut mesh = cube_mesh_container();
     let translation = [5.0, 0.0, 0.0];
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut mesh,
         &dynamic_def(0, translation),
         SPACING,
@@ -205,7 +208,7 @@ fn dynamic_boundary_sample_positions_start_as_origin_placeholders_before_initial
     // `step_forward_in_time`) runs `update_positions_and_velocities`.
     let mut boundary = StaticSampleBoundary::new();
     let mut mesh = cube_mesh_container();
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut mesh,
         &dynamic_def(0, [5.0, 0.0, 0.0]),
         SPACING,
@@ -214,7 +217,7 @@ fn dynamic_boundary_sample_positions_start_as_origin_placeholders_before_initial
     );
 
     let b = boundary.iter().next().unwrap();
-    assert_eq!(*b.position(0), Point3::origin());
+    assert_eq!(*b.neighbor_position(0), Point3::origin());
 }
 
 // ─── samples lie on the cube surface ────────────────────────────────
@@ -233,7 +236,7 @@ fn static_boundary_samples_lie_on_cube_surface() {
 
     let b = boundary.iter().next().unwrap();
     for id in 0..expected_cube_sample_count() {
-        let p = b.position(id);
+        let p = b.neighbor_position(id);
         let max_coord = p.x.abs().max(p.y.abs()).max(p.z.abs());
         assert!(
             max_coord <= 1.0 + 1e-9,
@@ -251,7 +254,7 @@ fn dynamic_boundary_samples_are_offset_by_translation() {
     let translation = [10., 0., 0.];
     let mut boundary = StaticSampleBoundary::new();
     let mut mesh = cube_mesh_container();
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut mesh,
         &dynamic_def(1, translation),
         SPACING,
@@ -266,7 +269,7 @@ fn dynamic_boundary_samples_are_offset_by_translation() {
 
     let b = boundary.iter().next().unwrap();
     for id in 0..expected_cube_sample_count() {
-        let p = b.position(id);
+        let p = b.neighbor_position(id);
         assert!(
             p.x >= translation[0] - 1.0 - 1e-6 && p.x <= translation[0] + 1.0 + 1e-6,
             "sample {id} = {p:?} was not translated correctly"
@@ -280,7 +283,7 @@ fn dynamic_boundary_samples_are_offset_by_translation() {
 fn initialize_moves_dynamic_boundary_samples_into_world_space() {
     let mut boundary = StaticSampleBoundary::new();
     let mut mesh = cube_mesh_container();
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut mesh,
         &dynamic_def(0, [5.0, 0.0, 0.0]),
         SPACING,
@@ -297,7 +300,7 @@ fn initialize_moves_dynamic_boundary_samples_into_world_space() {
     let b = boundary.iter().next().unwrap();
     // Cube half-size is 1.0, translated by 5.0 along x -> every sample must
     // now lie far from the origin, not at the (0,0,0) placeholder.
-    assert!(b.position(0).coords.norm() > 3.0);
+    assert!(b.neighbor_position(0).coords.norm() > 3.0);
 }
 
 #[test]
@@ -320,7 +323,7 @@ fn initialize_assigns_positive_finite_volume_to_every_sample() {
 
     let b = boundary.iter().next().unwrap();
     for id in 0..expected_cube_sample_count() {
-        let v = b.volume(id);
+        let v = b.neighbor_volume(id);
         assert!(
             v > 0.0 && v.is_finite(),
             "sample {id} has invalid volume {v}"
@@ -348,7 +351,7 @@ fn find_boundary_samples_finds_nearby_fluid_particle() {
     );
 
     let fluid_positions = vec![Point3::new(1.0, 0.0, 0.0)];
-    boundary.rebuild_neighbor_list(
+    boundary.rebuild_neighbor_list::<CubicBSpline3D>(
         &mut SpatialHashing::new(KERNEL_SUPPORT_RADIUS),
         KERNEL_SUPPORT_RADIUS,
         &fluid_positions,
@@ -380,7 +383,7 @@ fn find_boundary_samples_finds_none_for_distant_fluid_particle() {
     );
 
     let fluid_positions = vec![Point3::new(1000.0, 0.0, 0.0)];
-    boundary.rebuild_neighbor_list(
+    boundary.rebuild_neighbor_list::<CubicBSpline3D>(
         &mut SpatialHashing::new(KERNEL_SUPPORT_RADIUS),
         KERNEL_SUPPORT_RADIUS,
         &fluid_positions,
@@ -397,7 +400,7 @@ fn find_boundary_samples_finds_none_for_distant_fluid_particle() {
 fn force_onto_boundary_moves_dynamic_boundary_center_of_mass() {
     let mut boundary = StaticSampleBoundary::new();
     let mut mesh = cube_mesh_container();
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut mesh,
         &dynamic_def(1, [0., 0., 0.]),
         SPACING,
@@ -412,12 +415,18 @@ fn force_onto_boundary_moves_dynamic_boundary_center_of_mass() {
 
     let com_before = boundary.iter().next().unwrap().center_of_mass().unwrap();
 
-    boundary.add_force_onto_boundary(ForceOntoBoundary {
-        id: 0,
-        force: Vector3::new(1000.0, 0.0, 0.0),
-        force_location: com_before,
-    });
-    boundary.step_forward_in_time(0.1);
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .add_force(&ForceOntoBoundary {
+            id: 0,
+            force: Vector3::new(1000.0, 0.0, 0.0),
+            force_location: com_before,
+        });
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(0.1);
 
     let com_after = boundary.iter().next().unwrap().center_of_mass().unwrap();
     assert!(
@@ -435,28 +444,37 @@ fn add_force_onto_boundary_accelerates_a_dynamic_boundary() {
     // account for).
     let mut boundary = StaticSampleBoundary::new();
     let mut mesh = cube_mesh_container();
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut mesh,
         &dynamic_def(1, [0., 0., 0.]),
         SPACING,
         KERNEL_SUPPORT_RADIUS,
         None,
     );
-    boundary.step_forward_in_time(0.0); // sync cached position/velocity
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(0.0); // sync cached position/velocity
 
     let com = boundary.iter().next().unwrap().center_of_mass().unwrap();
-    boundary.add_force_onto_boundary(ForceOntoBoundary {
-        id: 0,
-        force: Vector3::new(0.0, -100.0, 0.0),
-        force_location: com,
-    });
-    boundary.step_forward_in_time(1.0);
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .add_force(&ForceOntoBoundary {
+            id: 0,
+            force: Vector3::new(0.0, -100.0, 0.0),
+            force_location: com,
+        });
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(1.0);
 
     let b = boundary.iter().next().unwrap();
     assert!(
-        b.velocity(0).y < 0.0,
+        b.neighbor_velocity(0).y < 0.0,
         "expected downward velocity after a downward force, got {:?}",
-        b.velocity(0)
+        b.neighbor_velocity(0)
     );
 }
 
@@ -472,11 +490,14 @@ fn add_force_onto_boundary_ignores_out_of_range_id() {
         None,
     );
 
-    boundary.add_force_onto_boundary(ForceOntoBoundary {
-        id: 5,
-        force: Vector3::new(1., 0., 0.),
-        force_location: Point3::origin(),
-    });
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .add_force(&ForceOntoBoundary {
+            id: 5,
+            force: Vector3::new(1., 0., 0.),
+            force_location: Point3::origin(),
+        });
 }
 
 #[test]
@@ -497,13 +518,16 @@ fn step_forward_in_time_is_noop_for_static_boundary() {
     );
 
     let before: Vec<Point3<f64>> = (0..expected_cube_sample_count())
-        .map(|id| *boundary.iter().next().unwrap().position(id))
+        .map(|id| *boundary.iter().next().unwrap().neighbor_position(id))
         .collect();
 
-    boundary.step_forward_in_time(1.0);
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(1.0);
 
     for (id, p) in before.iter().enumerate() {
-        assert_eq!(boundary.iter().next().unwrap().position(id), p);
+        assert_eq!(boundary.iter().next().unwrap().neighbor_position(id), p);
     }
 }
 
@@ -513,18 +537,24 @@ fn step_forward_in_time_translates_a_moving_dynamic_boundary() {
     // purely from a nonzero INITIAL velocity, with no force ever applied.
     let mut boundary = StaticSampleBoundary::new();
     let mut mesh = cube_mesh_container();
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut mesh,
         &dynamic_def_moving(1, [0., 0., 0.], [1., 0., 0.], [0., 0., 0.]),
         SPACING,
         KERNEL_SUPPORT_RADIUS,
         None,
     );
-    boundary.step_forward_in_time(0.0); // sync cached position with initial state
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(0.0); // sync cached position with initial state
 
-    let before = *boundary.iter().next().unwrap().position(0);
-    boundary.step_forward_in_time(1.0);
-    let after = *boundary.iter().next().unwrap().position(0);
+    let before = *boundary.iter().next().unwrap().neighbor_position(0);
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(1.0);
+    let after = *boundary.iter().next().unwrap().neighbor_position(0);
 
     assert!(
         (after - before - Vector3::new(1.0, 0.0, 0.0)).norm() < 1e-9,
@@ -546,25 +576,28 @@ fn dynamic_boundary_sample_velocities_match_rigid_body_formula_with_offset_com()
 
     let mut boundary = StaticSampleBoundary::new();
     let mut mesh = cube_mesh_container();
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut mesh,
         &dynamic_def_moving(1, [5., 0., 0.], [0.5, 0., 0.], [0., 0., 2.]),
         SPACING,
         KERNEL_SUPPORT_RADIUS,
         None,
     );
-    boundary.step_forward_in_time(0.0); // sync cached position/velocity
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(0.0); // sync cached position/velocity
 
     let b = boundary.iter().next().unwrap();
     assert!((b.center_of_mass().unwrap() - com).norm() < 1e-9);
 
     for id in 0..expected_cube_sample_count() {
-        let p = b.position(id);
+        let p = b.neighbor_position(id);
         let expected = linear + omega.cross(&(p - com));
         assert!(
-            (b.velocity(id) - expected).norm() < 1e-9,
+            (b.neighbor_velocity(id) - expected).norm() < 1e-9,
             "sample {id} at {p:?}: expected velocity {expected:?}, got {:?}",
-            b.velocity(id)
+            b.neighbor_velocity(id)
         );
         // Lever arm must be nonzero for the cross product to have any bite.
         assert!((p - com).norm() > 0.5, "sample {id} sits at the COM");
@@ -576,24 +609,30 @@ fn step_forward_in_time_rotates_samples_about_the_center_of_mass() {
     let com = Point3::new(5., 0., 0.);
     let mut boundary = StaticSampleBoundary::new();
     let mut mesh = cube_mesh_container();
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut mesh,
         &dynamic_def_moving(1, [5., 0., 0.], [0., 0., 0.], [0., 0., 2.]),
         SPACING,
         KERNEL_SUPPORT_RADIUS,
         None,
     );
-    boundary.step_forward_in_time(0.0);
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(0.0);
 
     let before: Vec<Point3<f64>> = (0..expected_cube_sample_count())
-        .map(|id| *boundary.iter().next().unwrap().position(id))
+        .map(|id| *boundary.iter().next().unwrap().neighbor_position(id))
         .collect();
 
-    boundary.step_forward_in_time(0.25);
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(0.25);
 
     let b = boundary.iter().next().unwrap();
     for (id, p0) in before.iter().enumerate() {
-        let p1 = b.position(id);
+        let p1 = b.neighbor_position(id);
         // Pure rotation about the z-axis through the COM: the distance to
         // the COM and the z-coordinate are both invariant.
         assert!(
@@ -689,7 +728,7 @@ fn get_visualization_triangle_mesh_returns_one_mesh_per_boundary() {
         None,
     );
     let mut mesh_b = cube_mesh_container();
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut mesh_b,
         &dynamic_def(2, [5., 0., 0.]),
         SPACING,
@@ -769,20 +808,29 @@ fn checkpoint_dynamic_states_are_none_for_static_and_some_for_dynamic() {
         KERNEL_SUPPORT_RADIUS,
         None,
     );
-    let checkpoint = static_boundary.get_checkpoint();
+    let checkpoint = static_boundary
+        .rigid_body_motion()
+        .unwrap()
+        .get_checkpoint();
     assert_eq!(checkpoint.dynamic_states.len(), 1);
     assert!(checkpoint.dynamic_states[0].is_none());
 
     let mut dynamic_boundary = StaticSampleBoundary::new();
     let mut mesh2 = cube_mesh_container();
-    dynamic_boundary.add_dynamic_boundary(
-        &mut mesh2,
-        &dynamic_def(1, [0., 0., 0.]),
-        SPACING,
-        KERNEL_SUPPORT_RADIUS,
-        None,
-    );
-    let checkpoint = dynamic_boundary.get_checkpoint();
+    dynamic_boundary
+        .rigid_body_motion()
+        .unwrap()
+        .add_dynamic_boundary(
+            &mut mesh2,
+            &dynamic_def(1, [0., 0., 0.]),
+            SPACING,
+            KERNEL_SUPPORT_RADIUS,
+            None,
+        );
+    let checkpoint = dynamic_boundary
+        .rigid_body_motion()
+        .unwrap()
+        .get_checkpoint();
     assert_eq!(checkpoint.dynamic_states.len(), 1);
     assert!(checkpoint.dynamic_states[0].is_some());
 }
@@ -799,7 +847,7 @@ fn checkpoint_roundtrip_preserves_dynamic_boundary_state() {
         None,
     );
     let mut dynamic_mesh = cube_mesh_container();
-    boundary.add_dynamic_boundary(
+    boundary.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut dynamic_mesh,
         &dynamic_def(2, [0., 0., 0.]),
         SPACING,
@@ -812,15 +860,21 @@ fn checkpoint_roundtrip_preserves_dynamic_boundary_state() {
         WEIGHTING,
     );
 
-    boundary.add_force_onto_boundary(ForceOntoBoundary {
-        id: 1,
-        force: Vector3::new(1000., 0., 0.),
-        force_location: Point3::origin(),
-    });
-    boundary.step_forward_in_time(0.1);
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .add_force(&ForceOntoBoundary {
+            id: 1,
+            force: Vector3::new(1000., 0., 0.),
+            force_location: Point3::origin(),
+        });
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(0.1);
     let com_before = boundary.iter().nth(1).unwrap().center_of_mass().unwrap();
 
-    let checkpoint = boundary.get_checkpoint();
+    let checkpoint = boundary.rigid_body_motion().unwrap().get_checkpoint();
     assert_eq!(checkpoint.dynamic_states.len(), 2);
     assert!(checkpoint.dynamic_states[0].is_none());
     assert!(checkpoint.dynamic_states[1].is_some());
@@ -835,7 +889,7 @@ fn checkpoint_roundtrip_preserves_dynamic_boundary_state() {
         None,
     );
     let mut dynamic_mesh_2 = cube_mesh_container();
-    fresh.add_dynamic_boundary(
+    fresh.rigid_body_motion().unwrap().add_dynamic_boundary(
         &mut dynamic_mesh_2,
         &dynamic_def(2, [0., 0., 0.]),
         SPACING,
@@ -848,7 +902,10 @@ fn checkpoint_roundtrip_preserves_dynamic_boundary_state() {
         WEIGHTING,
     );
 
-    fresh.restore_from_checkpoint(&checkpoint);
+    fresh
+        .rigid_body_motion()
+        .unwrap()
+        .restore_from_checkpoint(&checkpoint);
 
     let com_after = fresh.iter().nth(1).unwrap().center_of_mass().unwrap();
     assert!((com_after - com_before).norm() < 1e-9);
@@ -867,23 +924,41 @@ fn restore_from_checkpoint_round_trip_reproduces_stepped_state() {
 
     let mut boundary_a = StaticSampleBoundary::new();
     let mut mesh_a = cube_mesh_container();
-    boundary_a.add_dynamic_boundary(&mut mesh_a, &def, SPACING, KERNEL_SUPPORT_RADIUS, None);
-    boundary_a.step_forward_in_time(0.0); // sync cache
-    boundary_a.step_forward_in_time(0.3);
-    boundary_a.step_forward_in_time(0.3);
+    boundary_a
+        .rigid_body_motion()
+        .unwrap()
+        .add_dynamic_boundary(&mut mesh_a, &def, SPACING, KERNEL_SUPPORT_RADIUS, None);
+    boundary_a
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(0.0); // sync cache
+    boundary_a
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(0.3);
+    boundary_a
+        .rigid_body_motion()
+        .unwrap()
+        .step_forward_in_time(0.3);
 
-    let checkpoint = boundary_a.get_checkpoint();
+    let checkpoint = boundary_a.rigid_body_motion().unwrap().get_checkpoint();
 
     let mut boundary_b = StaticSampleBoundary::new();
     let mut mesh_b = cube_mesh_container();
-    boundary_b.add_dynamic_boundary(&mut mesh_b, &def, SPACING, KERNEL_SUPPORT_RADIUS, None);
-    boundary_b.restore_from_checkpoint(&checkpoint);
+    boundary_b
+        .rigid_body_motion()
+        .unwrap()
+        .add_dynamic_boundary(&mut mesh_b, &def, SPACING, KERNEL_SUPPORT_RADIUS, None);
+    boundary_b
+        .rigid_body_motion()
+        .unwrap()
+        .restore_from_checkpoint(&checkpoint);
 
     let a = boundary_a.iter().next().unwrap();
     let b = boundary_b.iter().next().unwrap();
     assert_eq!(a.center_of_mass(), b.center_of_mass());
-    assert!((a.position(0) - b.position(0)).norm() < 1e-9);
-    assert!((a.velocity(0) - b.velocity(0)).norm() < 1e-9);
+    assert!((a.neighbor_position(0) - b.neighbor_position(0)).norm() < 1e-9);
+    assert!((a.neighbor_velocity(0) - b.neighbor_velocity(0)).norm() < 1e-9);
 }
 
 #[test]
@@ -902,7 +977,10 @@ fn restore_from_checkpoint_with_mismatched_boundary_count_is_noop() {
         dynamic_states: vec![None, None],
     };
 
-    boundary.restore_from_checkpoint(&mismatched);
+    boundary
+        .rigid_body_motion()
+        .unwrap()
+        .restore_from_checkpoint(&mismatched);
     assert_eq!(boundary.iter().count(), 1);
 }
 

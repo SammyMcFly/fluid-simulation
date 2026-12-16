@@ -8,20 +8,23 @@
 use std::sync::Arc;
 
 use nalgebra::{Isometry3, Translation3, UnitQuaternion, Vector3};
-
+use simulation_lib::lcp_solver::LcpSolverVariant;
 use simulation_lib::measurement::Measurement;
 use simulation_lib::neighbor_search::NeighborSearchVariant;
 use simulation_lib::render_info::{
-    BoundarySampleColoring, BoundaryVisualization, FluidSampleColoring, FluidVisualization,
-    RenderPose, ScalarQuantity, SimulationParameters, TimeStepInfo,
+    BoundaryCapabilities, BoundarySampleColoring, BoundaryVisualization, FluidSampleColoring,
+    FluidVisualization, RenderPose, ScalarFluidQuantity, ScalarSensorPlaneQuantity,
+    SimulationParameters, TimeStepInfo,
 };
+use simulation_lib::sph::acceleration::AccelerationSchemeVariant;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactSolverVariant;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::fluid::FluidSolverVariant;
 use simulation_lib::sph::boundary_handling::{BoundaryCheckpoint, BoundaryHandlingVariant};
 use simulation_lib::sph::fluid::FluidCheckpoint;
 use simulation_lib::sph::integration_schemes::IntegrationSchemeVariant;
 use simulation_lib::sph::kernel::KernelFnVariant;
-use simulation_lib::sph::pressure_solver::PressureSolverVariant;
 use simulation_lib::sph::setup::input::{Parameters, Procedures};
-use simulation_lib::sph::{GravityMode, SPHSystem, SystemCheckpoint};
+use simulation_lib::sph::{SPHSystem, SystemCheckpoint};
 use simulation_lib::utilities::triangle_mesh::RenderMesh;
 
 // ─── Fixtures / helpers ─────────────────────────────────────────────────
@@ -44,10 +47,18 @@ fn make_parameters(rest_density_grid_spacing: f64, buffer_length_limit: usize) -
         boundary_pressure_acceleration_weighting: 0.0,
         boundary_rest_volume_weighting: 0.0,
         stiffness: 0.0,
-        target_density_error: 0.0,
+        target_fluid_volume_error: 0.0,
         relaxation_factor: 0.0,
         min_diagonal_element: 0.0,
-        gravity_mode: GravityMode::default(),
+
+        // boundary discretization knobs (defaults = old hard-coded values)
+        cubic_serendipity_cell_size: 4.0,
+        boundary_friction_coefficient: 1.5,
+        target_contact_volume_error: 1e-5,
+        target_contact_friction_error: 1e-3,
+        gauss_legendre_quadrature_degree: 30,
+        contact_handling_gauss_legendre_quadrature_degree: 4,
+        contact_cell_size_factor: 0.5,
     }
 }
 
@@ -55,9 +66,14 @@ fn make_procedures(boundary_handling: BoundaryHandlingVariant) -> Procedures {
     Procedures {
         kernel_function: KernelFnVariant::CubicBSpline3D,
         integration_scheme: IntegrationSchemeVariant::EulerCromer,
-        pressure_solver: PressureSolverVariant::SESPH,
+        acceleration_scheme: AccelerationSchemeVariant::Sequential {
+            fluid_solver: FluidSolverVariant::IISPH,
+            boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+        },
         neighbor_search: NeighborSearchVariant::SpatialHashing,
         boundary_handling,
+        contact_solver: LcpSolverVariant::NncgReset,
+        pressure_lcp_solver: LcpSolverVariant::NncgReset,
     }
 }
 
@@ -250,12 +266,12 @@ impl SPHSystem for MockSystem {
     fn get_fluid_checkpoint(&self) -> FluidCheckpoint {
         unimplemented!("not exercised by this test")
     }
-    fn get_quantity_of_fluid_samples(&self, _quantity: &ScalarQuantity) -> Vec<f32> {
+    fn get_quantity_of_fluid_samples(&self, _quantity: &ScalarFluidQuantity) -> Vec<f32> {
         vec![]
     }
     fn get_quantity_at_positions(
         &mut self,
-        _quantity: &ScalarQuantity,
+        _quantity: &ScalarSensorPlaneQuantity,
         _positions: &[[f32; 3]],
     ) -> Vec<f32> {
         vec![]
@@ -271,6 +287,15 @@ impl SPHSystem for MockSystem {
     }
     fn get_boundary_checkpoint(&self) -> BoundaryCheckpoint {
         unimplemented!("not exercised by this test")
+    }
+    fn boundary_capabilities(&self) -> BoundaryCapabilities {
+        BoundaryCapabilities {
+            boundary_handling: "MockSystem".to_string(),
+            rigid_body_motion: false,
+            rigid_contact: false,
+            contact_diagnostics: false,
+            signed_distance_query: false,
+        }
     }
     fn continue_from_checkpoint(&mut self, _checkpoint: Arc<SystemCheckpoint>) {
         unimplemented!("not exercised by this test")

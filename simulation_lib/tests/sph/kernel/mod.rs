@@ -6,7 +6,6 @@
 mod cubic_spline;
 
 use nalgebra::Vector3;
-
 use simulation_lib::sph::kernel::KernelFn;
 
 /// A deliberately non-physical dummy kernel (it doesn't vanish at compact

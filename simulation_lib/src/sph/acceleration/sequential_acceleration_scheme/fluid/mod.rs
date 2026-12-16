@@ -6,7 +6,7 @@ mod sesph_with_splitting;
 
 use serde::Deserialize;
 
-pub use iisph::IISPH;
+pub use iisph::{IISPH, TerminationCondition};
 pub use iisph_optimized_source_term::IISPHwOST;
 pub use lcpsph::LCPSPH;
 pub use sesph::SESPH;

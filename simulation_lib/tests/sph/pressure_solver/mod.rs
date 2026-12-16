@@ -1,6 +1,6 @@
-//! Integration tests for `pressure_solver`'s public API: the
-//! `PressureSolverVariant` enum, the `PressureSolver` trait's default
-//! `measurement_info` method, and `SolverMeasurementInfo`.
+//! Integration tests for the acceleration-scheme public API: the
+//! `AccelerationSchemeVariant` enum, the `AccelerationScheme` trait's
+//! default `measurement_info` method, and `SolverMeasurementInfo`.
 //!
 //! The concrete solvers (`IISPH`, `IISPHwOST`, `SESPH`, `SESPHwSplitting`)
 //! are only checked here for actually implementing the `PressureSolver`
@@ -14,18 +14,21 @@ mod sesph_with_splitting;
 
 use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::de::{Deserialize, IntoDeserializer};
-
-use simulation_lib::neighbor_search::NeighborList;
-use simulation_lib::sph::CurrentSystemProperties;
-use simulation_lib::sph::SystemParameters;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactLcpSolver;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactSolverVariant;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::fluid::{
+    FluidSolver, FluidSolverVariant, IISPH, IISPHwOST, SESPH, SESPHwSplitting,
+};
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::SequentialAccelerationScheme;
+use simulation_lib::sph::acceleration::{
+    AccelerationScheme, AccelerationSchemeVariant, MonolithicLCPSPH, SolverMeasurementInfo,
+};
 use simulation_lib::sph::boundary_handling::BoundaryHandling;
 use simulation_lib::sph::fluid::Fluid;
 use simulation_lib::sph::kernel::KernelFn;
-use simulation_lib::sph::pressure_solver::{
-    IISPH, IISPHwOST, PressureSolver, PressureSolverVariant, SESPH, SESPHwSplitting,
-    SolverMeasurementInfo,
-};
 use simulation_lib::sph::setup::input::Parameters;
+use simulation_lib::sph::CurrentSystemProperties;
+use simulation_lib::sph::SystemParameters;
 
 // ─── SolverMeasurementInfo ─────────────────────────────────────────────
 
@@ -41,33 +44,43 @@ fn solver_measurement_info_default_is_all_zero() {
 
 // ─── PressureSolverVariant: Deserialize contract ───────────────────────
 
-fn deserialize_variant(name: &str) -> Result<PressureSolverVariant, ValueError> {
+fn deserialize_variant(name: &str) -> Result<AccelerationSchemeVariant, ValueError> {
     let de: StrDeserializer<'_, ValueError> = name.into_deserializer();
-    PressureSolverVariant::deserialize(de)
+    AccelerationSchemeVariant::deserialize(de)
 }
 
 #[test]
-fn pressure_solver_variant_deserializes_every_documented_name() {
+fn acceleration_scheme_variant_deserializes_the_documented_unit_variant_name() {
     assert!(matches!(
-        deserialize_variant("SESPH"),
-        Ok(PressureSolverVariant::SESPH)
-    ));
-    assert!(matches!(
-        deserialize_variant("SESPHwSplitting"),
-        Ok(PressureSolverVariant::SESPHwSplitting)
-    ));
-    assert!(matches!(
-        deserialize_variant("IISPH"),
-        Ok(PressureSolverVariant::IISPH)
-    ));
-    assert!(matches!(
-        deserialize_variant("IISPHwOST"),
-        Ok(PressureSolverVariant::IISPHwOST)
+        deserialize_variant("MonolithicLCPSPH"),
+        Ok(AccelerationSchemeVariant::MonolithicLCPSPH)
     ));
 }
 
 #[test]
-fn pressure_solver_variant_rejects_an_unknown_name() {
+fn acceleration_scheme_variant_deserializes_the_sequential_table_form() {
+    // The `[procedures.acceleration_scheme.Sequential]` form accepted in
+    // the parameter file (see params.toml) is the externally-tagged enum
+    // table; parse exactly that fragment.
+    let variant: AccelerationSchemeVariant = toml::from_str(
+        r#"Sequential = { fluid_solver = "IISPH", boundary_contact_solver = "BoundaryContactLcpSolver" }"#,
+    )
+    .expect("expected the Sequential table form to deserialize");
+    assert!(matches!(
+        variant,
+        AccelerationSchemeVariant::Sequential {
+            fluid_solver: FluidSolverVariant::IISPH,
+            boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+        }
+    ));
+}
+
+#[test]
+fn pressure_solver_variant_rejects_legacy_and_unknown_names() {
+    // The pre-rename flat names are no longer variants of the scheme enum;
+    // they must be rejected, exactly like any unknown name.
+    assert!(deserialize_variant("SESPH").is_err());
+    assert!(deserialize_variant("IISPHwOST").is_err());
     assert!(deserialize_variant("NotARealSolver").is_err());
 }
 
@@ -79,16 +92,15 @@ fn pressure_solver_variant_rejects_an_unknown_name() {
 #[derive(Clone)]
 struct NoOpSolver;
 
-impl PressureSolver for NoOpSolver {
+impl AccelerationScheme for NoOpSolver {
     fn new(_params: &Parameters) -> Self {
         NoOpSolver
     }
 
-    fn solve_and_add_acceleration<K: KernelFn>(
+    fn set_acceleration<K: KernelFn>(
         &mut self,
         _fluid: &mut Fluid,
         _boundary: &mut impl BoundaryHandling,
-        _neighbors: &NeighborList,
         _params: &SystemParameters,
         _properties: &mut CurrentSystemProperties,
     ) {
@@ -116,14 +128,20 @@ fn pressure_solver_default_measurement_info_matches_solver_measurement_info_defa
 // ─── Concrete solvers actually implement the trait (compile-time smoke
 // tests) ─────────────────────────────────────────────────────────────────
 
-fn assert_implements_pressure_solver<T: PressureSolver>() {}
+fn assert_implements_fluid_solver<T: FluidSolver>() {}
+fn assert_implements_acceleration_scheme<T: AccelerationScheme>() {}
 
 #[test]
-fn concrete_solvers_implement_pressure_solver_and_its_supertraits() {
-    // `PressureSolver: Send + Sync + Clone` — this also transitively
-    // confirms those bounds hold for each concrete type.
-    assert_implements_pressure_solver::<IISPH>();
-    assert_implements_pressure_solver::<IISPHwOST>();
-    assert_implements_pressure_solver::<SESPH>();
-    assert_implements_pressure_solver::<SESPHwSplitting>();
+fn concrete_solvers_and_composites_implement_their_traits() {
+    // `FluidSolver: Send + Sync + Clone` for the four fluid solvers;
+    // `AccelerationScheme: Send + Sync + Clone` for the sequential
+    // composite and the monolithic scheme.
+    assert_implements_fluid_solver::<IISPH>();
+    assert_implements_fluid_solver::<IISPHwOST>();
+    assert_implements_fluid_solver::<SESPH>();
+    assert_implements_fluid_solver::<SESPHwSplitting>();
+    assert_implements_acceleration_scheme::<
+        SequentialAccelerationScheme<IISPH, BoundaryContactLcpSolver>,
+    >();
+    assert_implements_acceleration_scheme::<MonolithicLCPSPH>();
 }

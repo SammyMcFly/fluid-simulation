@@ -9,7 +9,17 @@ mod input;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use simulation_lib::lcp_solver::LcpSolverVariant;
 use simulation_lib::neighbor_search::{NeighborSearchVariant, SpatialHashing};
+use simulation_lib::sph::SerSystemCheckpoint;
+use simulation_lib::sph::acceleration::AccelerationSchemeVariant;
+use simulation_lib::sph::acceleration::helpers::gravity::GravityMode;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::SequentialAccelerationScheme;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactLcpSolver;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactSolverVariant;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::fluid::{
+    FluidSolverVariant, IISPHwOST, SESPH,
+};
 use simulation_lib::sph::boundary_handling::{
     BoundaryHandling, BoundaryHandlingVariant, SerBoundaryCheckpoint, VolumeMapBoundary,
 };
@@ -18,12 +28,10 @@ use simulation_lib::sph::integration_schemes::{
     EulerCromer, IntegrationSchemeVariant, TakePredicted,
 };
 use simulation_lib::sph::kernel::{CubicBSpline3D, KernelFnVariant};
-use simulation_lib::sph::pressure_solver::{PressureSolverVariant, SESPH};
 use simulation_lib::sph::setup::input::{
-    BoundaryDefs, Fluid as FluidPhase, FluidDef, Light, Parameters, Procedures, Scene,
+    BoundaryDefs, FluidDef, FluidProperties as FluidPhase, Light, Parameters, Procedures, Scene,
 };
 use simulation_lib::sph::setup::{SetupError, SystemConstructor, new_boxed_system3d};
-use simulation_lib::sph::{GravityMode, SerSystemCheckpoint};
 
 // ─── Fixtures / helpers ─────────────────────────────────────────────────
 
@@ -84,9 +92,33 @@ fn make_parameters(fluids: Vec<FluidPhase>) -> Parameters {
         boundary_pressure_acceleration_weighting: 1.0,
         boundary_rest_volume_weighting: 1.0,
         stiffness: 500.0,
-        target_density_error: 0.01,
+        target_fluid_volume_error: 0.01,
         relaxation_factor: 0.5,
         min_diagonal_element: 1e-9,
+        boundary_friction_coefficient: 1.5,
+        target_contact_volume_error: 1e-5,
+        target_contact_friction_error: 1e-3,
+
+        // boundary discretization knobs (defaults = old hard-coded values)
+        cubic_serendipity_cell_size: 4.0,
+        gauss_legendre_quadrature_degree: 30,
+        contact_handling_gauss_legendre_quadrature_degree: 4,
+        contact_cell_size_factor: 0.5,
+    }
+}
+
+fn make_procs() -> Procedures {
+    Procedures {
+        kernel_function: KernelFnVariant::CubicBSpline3D,
+        integration_scheme: IntegrationSchemeVariant::EulerCromer,
+        acceleration_scheme: AccelerationSchemeVariant::Sequential {
+            fluid_solver: FluidSolverVariant::LCPSPH,
+            boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+        },
+        neighbor_search: NeighborSearchVariant::SpatialHashing,
+        boundary_handling: BoundaryHandlingVariant::VolumeMapBoundary,
+        contact_solver: LcpSolverVariant::NncgReset,
+        pressure_lcp_solver: LcpSolverVariant::NncgReset,
     }
 }
 
@@ -114,16 +146,17 @@ fn cube_fluid_def(mesh_key: &str, fluid_id: u32) -> FluidDef {
 
 /// Builds a minimal single-cube-fluid scene + matching parameters, ready
 /// to pass to `SystemConstructor::new` / `new_boxed_system3d`.
-fn minimal_fluid_scene(dir: &std::path::Path) -> (Scene, Parameters) {
+fn minimal_fluid_scene(dir: &std::path::Path) -> (Procedures, Scene, Parameters) {
     let cube_path = write_cube_obj(dir, "cube.obj");
     let mut meshes = HashMap::new();
     meshes.insert("cube".to_string(), cube_path.to_str().unwrap().to_string());
+    let procs: Procedures = make_procs();
     let scene = make_scene(meshes, vec![cube_fluid_def("cube", 0)]);
     let params = make_parameters(vec![FluidPhase {
         id: 0,
         rest_density: 1000.0,
     }]);
-    (scene, params)
+    (procs, scene, params)
 }
 
 // ─── SystemConstructor::new: success paths ─────────────────────────────
@@ -131,15 +164,15 @@ fn minimal_fluid_scene(dir: &std::path::Path) -> (Scene, Parameters) {
 #[test]
 fn system_constructor_builds_from_a_simple_fluid_only_scene() {
     let dir = unique_temp_dir();
-    let (scene, params) = minimal_fluid_scene(&dir);
+    let (procs, scene, params) = minimal_fluid_scene(&dir);
 
     let constructor = SystemConstructor::<
         CubicBSpline3D,
         EulerCromer,
-        SESPH,
+        SequentialAccelerationScheme<SESPH, BoundaryContactLcpSolver>,
         SpatialHashing,
         VolumeMapBoundary,
-    >::new(&params, &scene, None, None)
+    >::new(&procs, &params, &scene, None, None)
     .expect("expected system construction to succeed");
 
     assert!(!constructor.fluid.is_empty());
@@ -153,16 +186,17 @@ fn system_constructor_builds_from_a_simple_fluid_only_scene() {
 #[test]
 fn system_constructor_with_an_empty_scene_still_succeeds() {
     let dir = unique_temp_dir();
+    let procs: Procedures = make_procs();
     let scene = make_scene(HashMap::new(), vec![]);
     let params = make_parameters(vec![]);
 
     let constructor = SystemConstructor::<
         CubicBSpline3D,
         EulerCromer,
-        SESPH,
+        SequentialAccelerationScheme<SESPH, BoundaryContactLcpSolver>,
         SpatialHashing,
         VolumeMapBoundary,
-    >::new(&params, &scene, None, None)
+    >::new(&procs, &params, &scene, None, None)
     .expect("expected an empty scene to still succeed (just with warnings)");
 
     assert!(constructor.fluid.is_empty());
@@ -176,6 +210,7 @@ fn system_constructor_with_an_empty_scene_still_succeeds() {
 #[test]
 fn system_constructor_fails_for_an_unknown_mesh_reference() {
     let dir = unique_temp_dir();
+    let procs: Procedures = make_procs();
     let scene = make_scene(HashMap::new(), vec![cube_fluid_def("cube", 0)]);
     let params = make_parameters(vec![FluidPhase {
         id: 0,
@@ -185,10 +220,10 @@ fn system_constructor_fails_for_an_unknown_mesh_reference() {
     let result = SystemConstructor::<
         CubicBSpline3D,
         EulerCromer,
-        SESPH,
+        SequentialAccelerationScheme<SESPH, BoundaryContactLcpSolver>,
         SpatialHashing,
         VolumeMapBoundary,
-    >::new(&params, &scene, None, None);
+    >::new(&procs, &params, &scene, None, None);
 
     let err = match result {
         Err(e) => e,
@@ -209,16 +244,17 @@ fn system_constructor_fails_for_an_undefined_fluid_id() {
     let cube_path = write_cube_obj(&dir, "cube.obj");
     let mut meshes = HashMap::new();
     meshes.insert("cube".to_string(), cube_path.to_str().unwrap().to_string());
+    let procs: Procedures = make_procs();
     let scene = make_scene(meshes, vec![cube_fluid_def("cube", 7)]);
     let params = make_parameters(vec![]);
 
     let result = SystemConstructor::<
         CubicBSpline3D,
         EulerCromer,
-        SESPH,
+        SequentialAccelerationScheme<SESPH, BoundaryContactLcpSolver>,
         SpatialHashing,
         VolumeMapBoundary,
-    >::new(&params, &scene, None, None);
+    >::new(&procs, &params, &scene, None, None);
 
     let err = match result {
         Err(e) => e,
@@ -236,15 +272,16 @@ fn system_constructor_fails_for_an_undefined_fluid_id() {
 #[test]
 fn system_constructor_propagates_an_error_for_a_missing_state_file() {
     let dir = unique_temp_dir();
-    let (scene, params) = minimal_fluid_scene(&dir);
+    let (procs, scene, params) = minimal_fluid_scene(&dir);
 
     let result = SystemConstructor::<
         CubicBSpline3D,
         EulerCromer,
-        SESPH,
+        SequentialAccelerationScheme<SESPH, BoundaryContactLcpSolver>,
         SpatialHashing,
         VolumeMapBoundary,
     >::new(
+        &procs,
         &params,
         &scene,
         Some("/definitely/does/not/exist/state.ron"),
@@ -259,7 +296,7 @@ fn system_constructor_propagates_an_error_for_a_missing_state_file() {
 #[test]
 fn system_constructor_propagates_an_error_for_a_malformed_state_file() {
     let dir = unique_temp_dir();
-    let (scene, params) = minimal_fluid_scene(&dir);
+    let (procs, scene, params) = minimal_fluid_scene(&dir);
 
     let bad_state_path = dir.join("bad_state.ron");
     std::fs::write(&bad_state_path, "this is not valid RON {{{").unwrap();
@@ -267,10 +304,11 @@ fn system_constructor_propagates_an_error_for_a_malformed_state_file() {
     let result = SystemConstructor::<
         CubicBSpline3D,
         EulerCromer,
-        SESPH,
+        SequentialAccelerationScheme<SESPH, BoundaryContactLcpSolver>,
         SpatialHashing,
         VolumeMapBoundary,
     >::new(
+        &procs,
         &params,
         &scene,
         Some(bad_state_path.to_str().unwrap()),
@@ -284,7 +322,6 @@ fn system_constructor_propagates_an_error_for_a_malformed_state_file() {
 
 #[test]
 fn system_constructor_rejects_iisphwost_with_a_dynamic_boundary() {
-    use simulation_lib::sph::pressure_solver::IISPHwOST;
     use simulation_lib::sph::setup::input::{
         BoundaryDefs, DynamicBoundaryDef, VertexNormalRenderOption,
     };
@@ -294,6 +331,7 @@ fn system_constructor_rejects_iisphwost_with_a_dynamic_boundary() {
     let mut meshes = HashMap::new();
     meshes.insert("cube".to_string(), cube_path.to_str().unwrap().to_string());
 
+    let procs: Procedures = make_procs();
     let mut scene = make_scene(meshes, vec![]);
     scene.boundary = BoundaryDefs {
         statics: vec![],
@@ -315,10 +353,10 @@ fn system_constructor_rejects_iisphwost_with_a_dynamic_boundary() {
     let result = SystemConstructor::<
         CubicBSpline3D,
         TakePredicted,
-        IISPHwOST,
+        SequentialAccelerationScheme<IISPHwOST, BoundaryContactLcpSolver>,
         SpatialHashing,
         VolumeMapBoundary,
-    >::new(&params, &scene, None, None);
+    >::new(&procs, &params, &scene, None, None);
 
     assert!(matches!(
         result,
@@ -338,7 +376,7 @@ fn system_constructor_rejects_iisphwost_with_a_dynamic_boundary() {
 #[test]
 fn system_constructor_resumes_time_bookkeeping_and_fluid_state_from_a_saved_state() {
     let dir = unique_temp_dir();
-    let (scene, params) = minimal_fluid_scene(&dir);
+    let (procs, scene, params) = minimal_fluid_scene(&dir);
 
     let checkpoint = SerSystemCheckpoint {
         time_steps_propagated: 42,
@@ -348,6 +386,7 @@ fn system_constructor_resumes_time_bookkeeping_and_fluid_state_from_a_saved_stat
             position: vec![[0.1, 0.2, 0.3]],
             velocity: vec![[0.0, 0.0, 0.0]],
             mass: vec![1.0],
+            rest_volume: vec![],
             integrator_position_slots: vec![],
             integrator_velocity_slots: vec![],
         },
@@ -362,10 +401,16 @@ fn system_constructor_resumes_time_bookkeeping_and_fluid_state_from_a_saved_stat
     let constructor = SystemConstructor::<
         CubicBSpline3D,
         EulerCromer,
-        SESPH,
+        SequentialAccelerationScheme<SESPH, BoundaryContactLcpSolver>,
         SpatialHashing,
         VolumeMapBoundary,
-    >::new(&params, &scene, Some(state_path.to_str().unwrap()), None)
+    >::new(
+        &procs,
+        &params,
+        &scene,
+        Some(state_path.to_str().unwrap()),
+        None,
+    )
     .expect("expected resuming from a saved state to succeed");
 
     assert_eq!(constructor.initial_time_steps_propagated, 42);
@@ -382,7 +427,7 @@ fn system_constructor_resumes_time_bookkeeping_and_fluid_state_from_a_saved_stat
 #[test]
 fn new_boxed_system3d_builds_and_steps_forward_for_every_pressure_solver() {
     let dir = unique_temp_dir();
-    let (scene, params) = minimal_fluid_scene(&dir);
+    let (_, scene, params) = minimal_fluid_scene(&dir);
 
     // Pairing per `Procedures::integration_scheme`'s doc comment: solvers
     // that write directly into position_pred/velocity_pred (IISPHwOST) are
@@ -390,19 +435,31 @@ fn new_boxed_system3d_builds_and_steps_forward_for_every_pressure_solver() {
     // are paired with `EulerCromer`.
     let combos = [
         (
-            PressureSolverVariant::SESPH,
+            AccelerationSchemeVariant::Sequential {
+                fluid_solver: FluidSolverVariant::SESPH,
+                boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+            },
             IntegrationSchemeVariant::EulerCromer,
         ),
         (
-            PressureSolverVariant::SESPHwSplitting,
+            AccelerationSchemeVariant::Sequential {
+                fluid_solver: FluidSolverVariant::SESPHwSplitting,
+                boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+            },
             IntegrationSchemeVariant::EulerCromer,
         ),
         (
-            PressureSolverVariant::IISPH,
+            AccelerationSchemeVariant::Sequential {
+                fluid_solver: FluidSolverVariant::IISPH,
+                boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+            },
             IntegrationSchemeVariant::EulerCromer,
         ),
         (
-            PressureSolverVariant::IISPHwOST,
+            AccelerationSchemeVariant::Sequential {
+                fluid_solver: FluidSolverVariant::IISPHwOST,
+                boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+            },
             IntegrationSchemeVariant::TakePredicted,
         ),
     ];
@@ -411,9 +468,11 @@ fn new_boxed_system3d_builds_and_steps_forward_for_every_pressure_solver() {
         let procs = Procedures {
             kernel_function: KernelFnVariant::CubicBSpline3D,
             integration_scheme,
-            pressure_solver,
+            acceleration_scheme: pressure_solver,
             neighbor_search: NeighborSearchVariant::SpatialHashing,
             boundary_handling: BoundaryHandlingVariant::VolumeMapBoundary,
+            contact_solver: LcpSolverVariant::NncgReset,
+            pressure_lcp_solver: LcpSolverVariant::NncgReset,
         };
 
         let mut system = new_boxed_system3d(&procs, &params, &scene, None, None)
@@ -434,7 +493,7 @@ fn new_boxed_system3d_builds_and_steps_forward_for_every_pressure_solver() {
 #[test]
 fn new_boxed_system3d_builds_for_both_boundary_handling_variants_with_no_boundary_geometry() {
     let dir = unique_temp_dir();
-    let (scene, params) = minimal_fluid_scene(&dir);
+    let (_procs, scene, params) = minimal_fluid_scene(&dir);
 
     for boundary_handling in [
         BoundaryHandlingVariant::VolumeMapBoundary,
@@ -445,9 +504,14 @@ fn new_boxed_system3d_builds_for_both_boundary_handling_variants_with_no_boundar
         let procs = Procedures {
             kernel_function: KernelFnVariant::CubicBSpline3D,
             integration_scheme: IntegrationSchemeVariant::EulerCromer,
-            pressure_solver: PressureSolverVariant::SESPH,
+            acceleration_scheme: AccelerationSchemeVariant::Sequential {
+                fluid_solver: FluidSolverVariant::SESPH,
+                boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+            },
             neighbor_search: NeighborSearchVariant::SpatialHashing,
             boundary_handling,
+            contact_solver: LcpSolverVariant::NncgReset,
+            pressure_lcp_solver: LcpSolverVariant::NncgReset,
         };
 
         let mut system = new_boxed_system3d(&procs, &params, &scene, None, None)
@@ -499,9 +563,14 @@ fn new_boxed_system3d_builds_with_an_actual_static_boundary_mesh() {
     let procs = Procedures {
         kernel_function: KernelFnVariant::CubicBSpline3D,
         integration_scheme: IntegrationSchemeVariant::EulerCromer,
-        pressure_solver: PressureSolverVariant::SESPH,
+        acceleration_scheme: AccelerationSchemeVariant::Sequential {
+            fluid_solver: FluidSolverVariant::SESPH,
+            boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+        },
         neighbor_search: NeighborSearchVariant::SpatialHashing,
         boundary_handling: BoundaryHandlingVariant::VolumeMapBoundary,
+        contact_solver: LcpSolverVariant::NncgReset,
+        pressure_lcp_solver: LcpSolverVariant::NncgReset,
     };
 
     let system = new_boxed_system3d(&procs, &params, &scene, None, None)

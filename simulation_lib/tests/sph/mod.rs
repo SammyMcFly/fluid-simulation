@@ -11,25 +11,29 @@ mod pressure_solver;
 mod setup;
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nalgebra::Vector3;
-
+use simulation_lib::lcp_solver::LcpSolverVariant;
 use simulation_lib::neighbor_search::NeighborSearchVariant;
 use simulation_lib::render_info::{
-    BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization, ScalarQuantity,
+    BoundaryMeshColoring, BoundarySampleColoring, BoundaryVisualization, ScalarFluidQuantity,
+    ScalarSensorPlaneQuantity,
 };
+use simulation_lib::sph::acceleration::AccelerationSchemeVariant;
+use simulation_lib::sph::acceleration::helpers::gravity::GravityMode;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactSolverVariant;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::fluid::FluidSolverVariant;
 use simulation_lib::sph::boundary_handling::BoundaryHandlingVariant;
 use simulation_lib::sph::integration_schemes::IntegrationSchemeVariant;
 use simulation_lib::sph::kernel::KernelFnVariant;
-use simulation_lib::sph::pressure_solver::PressureSolverVariant;
 use simulation_lib::sph::setup::input::{
-    Fluid as FluidPhase, FluidDef, Light, Parameters, Procedures, Scene,
+    FluidDef, FluidProperties as FluidPhase, Light, Parameters, Procedures, Scene,
 };
 use simulation_lib::sph::setup::new_boxed_system3d;
-use simulation_lib::sph::{GravityMode, Outer, SPHSystem, SystemCheckpoint};
+use simulation_lib::sph::{SPHSystem, SystemCheckpoint};
+use simulation_lib::utilities::Outer;
 
 // ─── Fixtures / helpers (mirrors `tests/setup.rs`) ──────────────────────
 
@@ -88,9 +92,18 @@ fn make_parameters(fluids: Vec<FluidPhase>) -> Parameters {
         boundary_pressure_acceleration_weighting: 1.0,
         boundary_rest_volume_weighting: 1.0,
         stiffness: 500.0,
-        target_density_error: 0.01,
+        target_fluid_volume_error: 0.01,
         relaxation_factor: 0.5,
         min_diagonal_element: 1e-9,
+        boundary_friction_coefficient: 1.5,
+        target_contact_volume_error: 1e-5,
+        target_contact_friction_error: 1e-3,
+
+        // boundary discretization knobs (defaults = old hard-coded values)
+        cubic_serendipity_cell_size: 4.0,
+        gauss_legendre_quadrature_degree: 30,
+        contact_handling_gauss_legendre_quadrature_degree: 4,
+        contact_cell_size_factor: 0.5,
     }
 }
 
@@ -132,9 +145,18 @@ fn default_procedures() -> Procedures {
     Procedures {
         kernel_function: KernelFnVariant::CubicBSpline3D,
         integration_scheme: IntegrationSchemeVariant::EulerCromer,
-        pressure_solver: PressureSolverVariant::SESPH,
+        // SESPH: the historical default of this fixture (the pre-refactor
+        // `PressureSolverVariant::SESPH`). `take_measurement`'s stiffness
+        // passthrough depends on it — only state-equation solvers are
+        // stiffness-governed.
+        acceleration_scheme: AccelerationSchemeVariant::Sequential {
+            fluid_solver: FluidSolverVariant::SESPH,
+            boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+        },
         neighbor_search: NeighborSearchVariant::SpatialHashing,
         boundary_handling: BoundaryHandlingVariant::VolumeMapBoundary,
+        contact_solver: LcpSolverVariant::NncgReset,
+        pressure_lcp_solver: LcpSolverVariant::NncgReset,
     }
 }
 
@@ -321,12 +343,12 @@ fn get_quantity_of_fluid_samples_returns_one_value_per_particle_for_every_varian
     let n = system.get_fluid_ids().len();
 
     for quantity in [
-        ScalarQuantity::Speed,
-        ScalarQuantity::Volume,
-        ScalarQuantity::Density,
-        ScalarQuantity::DensityError,
-        ScalarQuantity::Pressure,
-        ScalarQuantity::KineticEnergy,
+        ScalarFluidQuantity::Speed,
+        ScalarFluidQuantity::Volume,
+        ScalarFluidQuantity::Density,
+        ScalarFluidQuantity::DensityError,
+        ScalarFluidQuantity::Pressure,
+        ScalarFluidQuantity::KineticEnergy,
     ] {
         let values = system.get_quantity_of_fluid_samples(&quantity);
         assert_eq!(values.len(), n, "length mismatch for {quantity:?}");
@@ -348,8 +370,8 @@ fn a_freshly_sampled_fluid_starts_at_rest_with_zero_speed_and_kinetic_energy() {
     let (scene, params) = minimal_fluid_scene(&dir);
     let system = build_system(&scene, &params);
 
-    let speed = system.get_quantity_of_fluid_samples(&ScalarQuantity::Speed);
-    let kinetic_energy = system.get_quantity_of_fluid_samples(&ScalarQuantity::KineticEnergy);
+    let speed = system.get_quantity_of_fluid_samples(&ScalarFluidQuantity::Speed);
+    let kinetic_energy = system.get_quantity_of_fluid_samples(&ScalarFluidQuantity::KineticEnergy);
     assert!(speed.iter().all(|&v| v == 0.0));
     assert!(kinetic_energy.iter().all(|&v| v == 0.0));
 
@@ -366,7 +388,7 @@ fn volume_of_a_freshly_constructed_system_is_positive() {
     let (scene, params) = minimal_fluid_scene(&dir);
     let system = build_system(&scene, &params);
 
-    let volume = system.get_quantity_of_fluid_samples(&ScalarQuantity::Volume);
+    let volume = system.get_quantity_of_fluid_samples(&ScalarFluidQuantity::Volume);
     assert!(volume.iter().all(|&v| v > 0.0));
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -384,11 +406,11 @@ fn get_quantity_at_positions_returns_finite_values_of_matching_length() {
     assert!(!query_positions.is_empty());
     let subset = &query_positions[0..1];
 
-    let volume = system.get_quantity_at_positions(&ScalarQuantity::Volume, subset);
+    let volume = system.get_quantity_at_positions(&ScalarSensorPlaneQuantity::Volume, subset);
     assert_eq!(volume.len(), 1);
     assert!(volume[0].is_finite() && volume[0] > 0.0);
 
-    let speed = system.get_quantity_at_positions(&ScalarQuantity::Speed, subset);
+    let speed = system.get_quantity_at_positions(&ScalarSensorPlaneQuantity::Speed, subset);
     assert_eq!(speed.len(), 1);
     assert!(speed[0].is_finite());
 
@@ -401,7 +423,7 @@ fn get_quantity_at_positions_on_an_empty_position_slice_returns_empty() {
     let (scene, params) = minimal_fluid_scene(&dir);
     let mut system = build_system(&scene, &params);
 
-    let result = system.get_quantity_at_positions(&ScalarQuantity::Volume, &[]);
+    let result = system.get_quantity_at_positions(&ScalarSensorPlaneQuantity::Volume, &[]);
     assert!(result.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);

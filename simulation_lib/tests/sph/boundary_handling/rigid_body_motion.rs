@@ -1,8 +1,9 @@
+use std::f64::consts::FRAC_PI_2;
+
 use nalgebra::{Matrix3, Point3, Unit, UnitQuaternion, Vector3};
 use simulation_lib::sph::boundary_handling::{
     ForceOntoBoundary, RigidBodyMotion, RigidBodyMotionCheckpoint,
 };
-use std::f64::consts::FRAC_PI_2;
 
 fn assert_scalar_close(a: f64, b: f64, eps: f64) {
     assert!((a - b).abs() < eps, "expected {b:?}, got {a:?}");
@@ -154,7 +155,7 @@ fn velocity_at_point_matches_rigid_body_formula() {
     );
 
     assert_vec_close(
-        motion.velocity_at_point(&Point3::new(1., 0., 0.)),
+        motion.velocity_at(&Point3::new(1., 0., 0.)),
         Vector3::new(1., 2., 0.),
         1e-12,
     );
@@ -176,7 +177,7 @@ fn velocity_at_point_uses_com_as_pivot_not_world_origin() {
     );
 
     assert_vec_close(
-        motion.velocity_at_point(&Point3::new(6., 0., 0.)),
+        motion.velocity_at(&Point3::new(6., 0., 0.)),
         Vector3::new(0., 1., 0.),
         1e-12,
     );
@@ -196,8 +197,8 @@ fn velocity_at_point_reduces_to_linear_velocity_at_the_com() {
         Vector3::new(0.3, -0.7, 1.1),
     );
 
-    assert_vec_close(motion.velocity_at_point(&com), v_lin, 1e-12);
-    assert_vec_close(motion.velocity_at_point(&motion.center_of_mass()), v_lin, 1e-12);
+    assert_vec_close(motion.velocity_at(&com), v_lin, 1e-12);
+    assert_vec_close(motion.velocity_at(&motion.center_of_mass()), v_lin, 1e-12);
 }
 
 #[test]
@@ -212,7 +213,7 @@ fn velocity_at_point_superposes_translation_and_rotation_off_origin() {
 
     // (0,0,2) + (0,0,1) x (1,0,0) = (0,0,2) + (0,1,0)
     assert_vec_close(
-        motion.velocity_at_point(&Point3::new(6., 0., 0.)),
+        motion.velocity_at(&Point3::new(6., 0., 0.)),
         Vector3::new(0., 1., 2.),
         1e-12,
     );
@@ -232,8 +233,8 @@ fn velocity_at_point_is_antisymmetric_in_the_lever_arm() {
     );
 
     let r = Vector3::new(2., 0.5, -1.5);
-    let v_plus = motion.velocity_at_point(&(com + r));
-    let v_minus = motion.velocity_at_point(&(com - r));
+    let v_plus = motion.velocity_at(&(com + r));
+    let v_minus = motion.velocity_at(&(com - r));
 
     assert_vec_close(0.5 * (v_plus + v_minus), motion.velocity_at_cm(), 1e-12);
 }
@@ -245,10 +246,16 @@ fn velocity_at_point_is_unaffected_along_the_rotation_axis() {
     // elsewhere would not be caught by the magnitude-only checks above.
     let com = Point3::new(-3., 2., 7.);
     let omega = Vector3::new(0., 0., 2.5);
-    let motion = isotropic(1.0, com, UnitQuaternion::identity(), Vector3::zeros(), omega);
+    let motion = isotropic(
+        1.0,
+        com,
+        UnitQuaternion::identity(),
+        Vector3::zeros(),
+        omega,
+    );
 
     assert_vec_close(
-        motion.velocity_at_point(&(com + omega * 3.)),
+        motion.velocity_at(&(com + omega * 3.)),
         Vector3::zeros(),
         1e-12,
     );
@@ -270,7 +277,7 @@ fn velocity_field_satisfies_the_rigidity_constraint() {
 
     let a = Point3::new(4., 0., -2.);
     let b = Point3::new(-1., 3.5, 1.);
-    let relative_velocity = motion.velocity_at_point(&a) - motion.velocity_at_point(&b);
+    let relative_velocity = motion.velocity_at(&a) - motion.velocity_at(&b);
 
     assert_scalar_close(relative_velocity.dot(&(a - b)), 0., 1e-11);
 }
@@ -306,7 +313,7 @@ fn velocity_at_point_crosses_world_frame_angular_velocity() {
     let omega = motion.angular_velocity();
     let probe = motion.center_of_mass() + Vector3::new(1., 0., 0.);
     assert_vec_close(
-        motion.velocity_at_point(&probe),
+        motion.velocity_at(&probe),
         omega.cross(&Vector3::new(1., 0., 0.)),
         1e-12,
     );
@@ -327,12 +334,12 @@ fn add_force_accumulates_force_and_torque() {
         Vector3::zeros(),
     );
 
-    motion.add_force(ForceOntoBoundary {
+    motion.add_force(&ForceOntoBoundary {
         id: 0,
         force: Vector3::new(1., 0., 0.),
         force_location: Point3::new(1., 0., 0.),
     });
-    motion.add_force(ForceOntoBoundary {
+    motion.add_force(&ForceOntoBoundary {
         id: 0,
         force: Vector3::new(0., 1., 0.),
         force_location: Point3::new(1., 0., 0.),
@@ -352,7 +359,7 @@ fn reset_forces_clears_pending_force_and_torque() {
         Vector3::zeros(),
         Vector3::zeros(),
     );
-    motion.add_force(ForceOntoBoundary {
+    motion.add_force(&ForceOntoBoundary {
         id: 0,
         force: Vector3::new(1., 0., 0.),
         force_location: Point3::new(1., 0., 0.),
@@ -377,7 +384,7 @@ fn get_checkpoint_captures_pending_force_before_step() {
         Vector3::zeros(),
         Vector3::zeros(),
     );
-    motion.add_force(ForceOntoBoundary {
+    motion.add_force(&ForceOntoBoundary {
         id: 0,
         force: Vector3::new(4., 0., 0.),
         force_location: Point3::origin(),
@@ -401,7 +408,7 @@ fn step_forward_in_time_integrates_linear_motion_semi_implicitly() {
         Vector3::zeros(),
         Vector3::zeros(),
     );
-    motion.add_force(ForceOntoBoundary {
+    motion.add_force(&ForceOntoBoundary {
         id: 0,
         force: Vector3::new(4., 0., 0.),
         force_location: Point3::origin(),
@@ -426,7 +433,7 @@ fn step_forward_in_time_resets_forces() {
         Vector3::zeros(),
         Vector3::zeros(),
     );
-    motion.add_force(ForceOntoBoundary {
+    motion.add_force(&ForceOntoBoundary {
         id: 0,
         force: Vector3::new(1., 0., 0.),
         force_location: Point3::origin(),
@@ -495,11 +502,7 @@ fn velocity_field_pivot_tracks_the_com_across_steps() {
         motion.step_forward_in_time(0.01);
 
         let probe = motion.center_of_mass() + Vector3::new(1., 0., 0.);
-        assert_vec_close(
-            motion.velocity_at_point(&probe),
-            Vector3::new(1., 1., 0.),
-            1e-10,
-        );
+        assert_vec_close(motion.velocity_at(&probe), Vector3::new(1., 1., 0.), 1e-10);
     }
 
     // Sanity: the body actually travelled, so the loop above was not
@@ -557,7 +560,7 @@ fn checkpoint_roundtrip_preserves_full_state() {
         Vector3::new(0.1, 0.2, 0.3),
         Vector3::new(0.4, 0.5, 0.6),
     );
-    a.add_force(ForceOntoBoundary {
+    a.add_force(&ForceOntoBoundary {
         id: 0,
         force: Vector3::new(1., 0., 0.),
         force_location: Point3::new(1., 2., 3.),

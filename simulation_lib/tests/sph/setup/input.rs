@@ -5,10 +5,10 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use simulation_lib::sph::acceleration::AccelerationSchemeVariant;
 use simulation_lib::sph::kernel::KernelFnVariant;
-use simulation_lib::sph::pressure_solver::PressureSolverVariant;
 use simulation_lib::sph::setup::input::{
-    BoundaryDefs, ConfigError, DynamicBoundaryDef, Fluid, FluidDef, Light, ParameterFile,
+    BoundaryDefs, ConfigError, DynamicBoundaryDef, FluidDef, FluidProperties, Light, ParameterFile,
     Parameters, Procedures, Scene, StaticBoundaryDef, VertexNormalRenderOption,
 };
 
@@ -29,7 +29,7 @@ fn time_step_toml() -> &'static str {
 }
 #[cfg(feature = "cfl_time_step")]
 fn time_step_toml() -> &'static str {
-    "max_time_increment = 0.001\ncfl_number = 0.4\n"
+    "max_time_increment = 0.001\ncfl_number = 0.4\ncfl_number_rigid = 0.4\n"
 }
 
 /// Text of the *other* build's time-step key, used to test
@@ -48,7 +48,7 @@ fn valid_parameter_file_text() -> String {
         "[procedures]\n\
          kernel_function = \"CubicBSpline3D\"\n\
          integration_scheme = \"EulerCromer\"\n\
-         pressure_solver = \"SESPH\"\n\
+         acceleration_scheme = \"MonolithicLCPSPH\"\n\
          neighbor_search = \"SpatialHashing\"\n\
          boundary_handling = \"VolumeMapBoundary\"\n\
          \n\
@@ -57,13 +57,17 @@ fn valid_parameter_file_text() -> String {
          {}\
          rest_density_grid_spacing = 0.05\n\
          kernel_support_radius = 0.1\n\
+         cubic_serendipity_cell_size = 4.0\n\
          disable_particles_below = -100.0\n\
          fluid_viscosity = 0.01\n\
          boundary_viscosity = 0.01\n\
+         boundary_friction_coefficient = 0.5\n\
          boundary_pressure_acceleration_weighting = 1.0\n\
          boundary_rest_volume_weighting = 1.0\n\
          stiffness = 500.0\n\
-         target_density_error = 0.01\n\
+         target_fluid_volume_error = 0.01\n\
+         target_contact_volume_error = 0.001\n\
+         target_contact_friction_error = 1e-3\n\
          relaxation_factor = 0.5\n\
          min_diagonal_element = 1e-9\n\
          fluid = []\n",
@@ -121,8 +125,8 @@ fn parameter_file_parses_a_well_formed_file() {
 
     let file = result.expect("expected a well-formed parameter file to parse");
     assert!(matches!(
-        file.procedures.pressure_solver,
-        PressureSolverVariant::SESPH
+        file.procedures.acceleration_scheme,
+        AccelerationSchemeVariant::MonolithicLCPSPH
     ));
     assert_eq!(file.parameters.buffer_length_limit, 100);
     assert_eq!(file.parameters.stiffness, 500.0);
@@ -370,41 +374,64 @@ struct VertexNormalRenderOptionWrapper {
 
 // ─── Procedures: every documented variant name ─────────────────────────
 
+/// Builds a `[procedures]` document. `acceleration_scheme` is spliced in
+/// verbatim so both documented spellings can be exercised: the unit
+/// variant (`"MonolithicLCPSPH"`, quoted by the caller) and the
+/// externally-tagged inline-table form
+/// `{ Sequential = { fluid_solver = ..., boundary_contact_solver = ... } }`.
 fn make_procedures_text(
     kernel_function: &str,
     integration_scheme: &str,
-    pressure_solver: &str,
+    acceleration_scheme: &str,
     neighbor_search: &str,
     boundary_handling: &str,
+    contact_solver: &str,
+    pressure_lcp_solver: &str,
 ) -> String {
     format!(
         "kernel_function = \"{kernel_function}\"\n\
          integration_scheme = \"{integration_scheme}\"\n\
-         pressure_solver = \"{pressure_solver}\"\n\
+         acceleration_scheme = {acceleration_scheme}\n\
          neighbor_search = \"{neighbor_search}\"\n\
-         boundary_handling = \"{boundary_handling}\"\n"
+         boundary_handling = \"{boundary_handling}\"\n\
+         contact_solver = \"{contact_solver}\"\n\
+         pressure_lcp_solver = \"{pressure_lcp_solver}\"\n"
     )
 }
 
 #[test]
 fn procedures_deserializes_every_documented_variant_name() {
+    const SEQUENTIAL: &str =
+        "{ Sequential = { fluid_solver = \"{solver}\", boundary_contact_solver = \"BoundaryContactLcpSolver\" } }";
+    let acceleration_schemes = [
+        "\"MonolithicLCPSPH\"".to_string(),
+        SEQUENTIAL.replace("{solver}", "SESPH"),
+        SEQUENTIAL.replace("{solver}", "SESPHwSplitting"),
+        SEQUENTIAL.replace("{solver}", "IISPH"),
+        SEQUENTIAL.replace("{solver}", "IISPHwOST"),
+        SEQUENTIAL.replace("{solver}", "LCPSPH"),
+    ];
     for kernel_function in ["CubicBSpline3D"] {
         for integration_scheme in ["ExplicitEuler", "EulerCromer", "Verlet", "TakePredicted"] {
-            for pressure_solver in ["SESPH", "SESPHwSplitting", "IISPH", "IISPHwOST"] {
+            for acceleration_scheme in &acceleration_schemes {
                 for neighbor_search in ["SpatialHashing"] {
                     for boundary_handling in ["StaticSampleBoundary", "VolumeMapBoundary"] {
-                        let text = make_procedures_text(
-                            kernel_function,
-                            integration_scheme,
-                            pressure_solver,
-                            neighbor_search,
-                            boundary_handling,
-                        );
-                        let result: Result<Procedures, _> = toml::from_str(&text);
-                        assert!(
-                            result.is_ok(),
-                            "failed to deserialize combination {text}: {result:?}"
-                        );
+                        for contact_solver in ["ProjectedJacobi", "NncgClamp", "NncgReset"] {
+                            let text = make_procedures_text(
+                                kernel_function,
+                                integration_scheme,
+                                acceleration_scheme,
+                                neighbor_search,
+                                boundary_handling,
+                                contact_solver,
+                                "NncgReset",
+                            );
+                            let result: Result<Procedures, _> = toml::from_str(&text);
+                            assert!(
+                                result.is_ok(),
+                                "failed to deserialize combination {text}: {result:?}"
+                            );
+                        }
                     }
                 }
             }
@@ -413,36 +440,38 @@ fn procedures_deserializes_every_documented_variant_name() {
 }
 
 #[test]
-fn procedures_doc_example_kernel_function_name_is_actually_invalid() {
-    // FLAG: the doc comment on `Procedures` shows
-    //   kernel_function = "CubicBSpline"
-    // as an example, but the real enum variant is
-    // `KernelFnVariant::CubicBSpline3D` — the doc example, taken literally,
-    // does NOT deserialize. This test pins down both halves of that
-    // discrepancy: the documented spelling fails, the actual variant name
-    // succeeds. If the doc comment is ever fixed to say "CubicBSpline3D",
-    // update/remove the first half of this test accordingly.
-    let text_from_docs = make_procedures_text(
-        "CubicBSpline", // as literally written in the doc example
+fn procedures_reject_a_misspelled_kernel_variant_name() {
+    // Originally this suite shadowed the `Procedures` doc example, whose
+    // kernel name was spelled `CubicBSpline` while the real variant is
+    // `KernelFnVariant::CubicBSpline3D`; the doc example, taken literally,
+    // did not deserialize. The docs have since been corrected to the real
+    // name, so this now pins only the rejection side: the misspelling
+    // must not parse, the real name must.
+    let misspelled = make_procedures_text(
+        "CubicBSpline", // the old doc-example spelling
         "EulerCromer",
-        "IISPH",
+        "\"MonolithicLCPSPH\"",
         "SpatialHashing",
         "StaticSampleBoundary",
+        "NncgReset",
+        "NncgReset",
     );
-    let result: Result<Procedures, _> = toml::from_str(&text_from_docs);
+    let result: Result<Procedures, _> = toml::from_str(&misspelled);
     assert!(
         result.is_err(),
-        "expected the doc-example spelling 'CubicBSpline' to be rejected, but it parsed: {result:?}"
+        "expected the misspelled variant name 'CubicBSpline' to be rejected, but it parsed: {result:?}"
     );
 
-    let text_correct = make_procedures_text(
+    let correct = make_procedures_text(
         "CubicBSpline3D", // the actual `KernelFnVariant` variant name
         "EulerCromer",
-        "IISPH",
+        "\"MonolithicLCPSPH\"",
         "SpatialHashing",
         "StaticSampleBoundary",
+        "NncgReset",
+        "NncgReset",
     );
-    let result: Result<Procedures, _> = toml::from_str(&text_correct);
+    let result: Result<Procedures, _> = toml::from_str(&correct);
     assert!(
         result.is_ok(),
         "expected the actual variant name 'CubicBSpline3D' to parse: {result:?}"
@@ -458,9 +487,11 @@ fn procedures_rejects_an_unknown_variant_name() {
     let text = make_procedures_text(
         "NotARealKernel",
         "EulerCromer",
-        "IISPH",
+        "\"MonolithicLCPSPH\"",
         "SpatialHashing",
         "StaticSampleBoundary",
+        "NncgReset",
+        "NncgReset",
     );
     let result: Result<Procedures, _> = toml::from_str(&text);
     assert!(result.is_err());
@@ -470,10 +501,10 @@ fn procedures_rejects_an_unknown_variant_name() {
 
 #[test]
 fn fluid_requires_both_id_and_rest_density() {
-    let good: Result<Fluid, _> = toml::from_str("id = 0\nrest_density = 1000.0\n");
+    let good: Result<FluidProperties, _> = toml::from_str("id = 0\nrest_density = 1000.0\n");
     assert!(good.is_ok());
 
-    let missing_rest_density: Result<Fluid, _> = toml::from_str("id = 0\n");
+    let missing_rest_density: Result<FluidProperties, _> = toml::from_str("id = 0\n");
     assert!(missing_rest_density.is_err());
 }
 

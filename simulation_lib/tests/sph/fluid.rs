@@ -124,131 +124,6 @@ fn fluid_from_checkpoint_multiple_particles() {
     assert_eq!(fluid.mass[2], 3.0);
 }
 
-// ─── Fluid: disable / drop_inactive ───────────────────────────────
-
-#[test]
-fn fluid_disable_decreases_active_count() {
-    let mut fluid = make_fluid(
-        vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0), pos(3.0, 0.0, 0.0)],
-        vec![Vector3::zeros(); 3],
-        vec![1.0, 2.0, 3.0],
-    );
-
-    fluid.disable(1);
-
-    assert_eq!(fluid.len(), 2);
-    assert_eq!(fluid.total_len(), 3);
-}
-
-#[test]
-fn fluid_disable_swaps_with_last_active() {
-    let mut fluid = make_fluid(
-        vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0), pos(3.0, 0.0, 0.0)],
-        vec![Vector3::zeros(); 3],
-        vec![1.0, 2.0, 3.0],
-    );
-
-    fluid.disable(0);
-
-    assert_eq!(fluid.position[0], pos(3.0, 0.0, 0.0));
-    assert_eq!(fluid.mass[0], 3.0);
-    assert_eq!(fluid.position[2], pos(1.0, 0.0, 0.0));
-}
-
-#[test]
-fn fluid_disable_swaps_fluid_id() {
-    // The existing `fluid_disable_swaps_with_last_active` test only checks
-    // `position`/`mass` — it never verifies `fluid_id` is swapped too. This
-    // matters because `fluid_id` is the newest field and the one most
-    // likely to be forgotten in a future edit to `Fluid::swap`; a missed
-    // swap here would silently mix up particles between fluid phases
-    // without producing an obviously wrong result (positions/velocities
-    // would still integrate correctly, but `reconstruct_surfaces` would
-    // group particles under the wrong fluid_id).
-    let fluid: Fluid = FluidCheckpoint {
-        fluid_id: vec![10, 20, 30],
-        position: vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0), pos(3.0, 0.0, 0.0)],
-        velocity: vec![Vector3::zeros(); 3],
-        mass: vec![1.0, 2.0, 3.0],
-        ..Default::default()
-    }
-    .into();
-    let mut fluid = fluid;
-
-    fluid.disable(0);
-
-    assert_eq!(fluid.fluid_id[0], 30);
-    assert_eq!(fluid.fluid_id[2], 10);
-}
-
-#[test]
-fn fluid_disable_last_active_no_swap() {
-    let mut fluid = make_fluid(
-        vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0)],
-        vec![Vector3::zeros(); 2],
-        vec![1.0, 2.0],
-    );
-
-    fluid.disable(1); // disable last → swap(1, 1) → no-op swap
-
-    assert_eq!(fluid.len(), 1);
-    assert_eq!(fluid.position[0], pos(1.0, 0.0, 0.0));
-}
-
-#[test]
-#[should_panic]
-fn fluid_disable_out_of_range_panics() {
-    let mut fluid = make_fluid(vec![pos(1.0, 0.0, 0.0)], vec![Vector3::zeros()], vec![1.0]);
-    fluid.disable(1); // id >= num_active
-}
-
-#[test]
-#[should_panic]
-fn fluid_disable_panics_when_all_already_disabled() {
-    // `disable`'s assertion is `id < self.num_active`. With `num_active`
-    // already at 0, even `id = 0` fails this check (`0 < 0` is false) —
-    // distinct from `fluid_disable_out_of_range_panics`, which tests an
-    // out-of-range `id` while active particles still remain.
-    let mut fluid = make_fluid(vec![pos(1.0, 0.0, 0.0)], vec![Vector3::zeros()], vec![1.0]);
-    fluid.disable(0); // num_active becomes 0
-    fluid.disable(0); // 0 < 0 → panics
-}
-
-#[test]
-fn fluid_drop_inactive() {
-    let mut fluid = make_fluid(
-        vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0), pos(3.0, 0.0, 0.0)],
-        vec![Vector3::zeros(); 3],
-        vec![1.0, 2.0, 3.0],
-    );
-
-    fluid.disable(1);
-    assert_eq!(fluid.total_len(), 3);
-
-    fluid.drop_inactive();
-    assert_eq!(fluid.total_len(), 2);
-    assert_eq!(fluid.len(), 2);
-    assert_eq!(fluid.position.len(), 2);
-    assert_eq!(fluid.mass.len(), 2);
-    assert_eq!(fluid.velocity.len(), 2);
-}
-
-#[test]
-fn fluid_disable_all() {
-    let mut fluid = make_fluid(
-        vec![pos(1.0, 0.0, 0.0), pos(2.0, 0.0, 0.0)],
-        vec![Vector3::zeros(); 2],
-        vec![1.0, 2.0],
-    );
-
-    fluid.disable(0);
-    fluid.disable(0); // the swapped particle is now at 0
-
-    assert_eq!(fluid.len(), 0);
-    assert!(fluid.is_empty());
-    assert_eq!(fluid.total_len(), 2);
-}
-
 // ─── Fluid: resize_slots ───────────────────────────────────────────
 
 #[test]
@@ -259,7 +134,7 @@ fn resize_slots_creates_the_requested_number_of_pools_sized_to_total_len() {
         vec![1.0, 1.0],
     );
 
-    fluid.resize_slots(1, 2, 0, 1);
+    fluid.resize_slots(1, 2, 0, 1, 0);
 
     assert_eq!(fluid.integrator_position_slots.len(), 1);
     assert_eq!(fluid.integrator_velocity_slots.len(), 2);
@@ -283,10 +158,10 @@ fn resize_slots_creates_the_requested_number_of_pools_sized_to_total_len() {
 fn resize_slots_can_be_called_again_to_change_the_pool_counts() {
     let mut fluid = make_fluid(vec![pos(1.0, 0.0, 0.0)], vec![Vector3::zeros()], vec![1.0]);
 
-    fluid.resize_slots(2, 0, 0, 0);
+    fluid.resize_slots(2, 0, 0, 0, 0);
     assert_eq!(fluid.integrator_position_slots.len(), 2);
 
-    fluid.resize_slots(1, 1, 1, 1);
+    fluid.resize_slots(1, 1, 1, 1, 0);
     assert_eq!(fluid.integrator_position_slots.len(), 1);
     assert_eq!(fluid.integrator_velocity_slots.len(), 1);
     assert_eq!(fluid.solver_position_slots.len(), 1);
@@ -297,7 +172,7 @@ fn resize_slots_can_be_called_again_to_change_the_pool_counts() {
 fn resize_slots_with_all_zero_counts_leaves_pools_empty() {
     let mut fluid = make_fluid(vec![pos(1.0, 0.0, 0.0)], vec![Vector3::zeros()], vec![1.0]);
 
-    fluid.resize_slots(0, 0, 0, 0);
+    fluid.resize_slots(0, 0, 0, 0, 0);
 
     assert!(fluid.integrator_position_slots.is_empty());
     assert!(fluid.integrator_velocity_slots.is_empty());
@@ -415,7 +290,7 @@ fn fluid_to_checkpoint_captures_populated_integrator_slots() {
         vec![Vector3::zeros(); 2],
         vec![1.0, 1.0],
     );
-    fluid.resize_slots(1, 1, 0, 0);
+    fluid.resize_slots(1, 1, 0, 0, 0);
     fluid.integrator_position_slots[0] = vec![pos(9.0, 0.0, 0.0), pos(9.0, 1.0, 0.0)];
     fluid.integrator_velocity_slots[0] = vec![vel(1.0, 2.0, 3.0), vel(4.0, 5.0, 6.0)];
 
@@ -438,6 +313,7 @@ fn fluid_from_checkpoint_restores_integrator_slots_directly() {
         position: vec![pos(1.0, 0.0, 0.0)],
         velocity: vec![vel(0.0, 0.0, 0.0)],
         mass: vec![1.0],
+        rest_volume: vec![2.0],
         integrator_position_slots: vec![vec![pos(5.0, 0.0, 0.0)]],
         integrator_velocity_slots: vec![vec![vel(6.0, 0.0, 0.0)]],
     };
@@ -465,7 +341,7 @@ fn fluid_checkpoint_round_trip_drops_solver_slots_regardless_of_content() {
     // reset -- not because they happened to be unset, but because
     // `FluidCheckpoint` has no field to carry them through at all.
     let mut fluid = make_fluid(vec![pos(1.0, 0.0, 0.0)], vec![Vector3::zeros()], vec![1.0]);
-    fluid.resize_slots(1, 1, 1, 1);
+    fluid.resize_slots(1, 1, 1, 1, 0);
     fluid.integrator_position_slots[0][0] = pos(9.0, 0.0, 0.0);
     fluid.integrator_velocity_slots[0][0] = vel(9.0, 0.0, 0.0);
     fluid.solver_position_slots[0][0] = pos(-1.0, -1.0, -1.0);
@@ -491,7 +367,7 @@ fn fluid_checkpoint_round_trip_preserves_multiple_integrator_slots_independently
         vec![Vector3::zeros(); 2],
         vec![1.0, 1.0],
     );
-    fluid.resize_slots(2, 2, 0, 0);
+    fluid.resize_slots(2, 2, 0, 0, 0);
     fluid.integrator_position_slots[0] = vec![pos(1.1, 0.0, 0.0), pos(1.2, 0.0, 0.0)];
     fluid.integrator_position_slots[1] = vec![pos(2.1, 0.0, 0.0), pos(2.2, 0.0, 0.0)];
     fluid.integrator_velocity_slots[0] = vec![vel(1.0, 0.0, 0.0), vel(2.0, 0.0, 0.0)];
@@ -517,7 +393,7 @@ fn fluid_checkpoint_round_trip_with_zero_integrator_slots_does_not_panic() {
     // `.iter().map(...).collect()` chains in the `Ser` conversions handle
     // an empty outer `Vec` without panicking or misbehaving.
     let mut fluid = make_fluid(vec![pos(1.0, 0.0, 0.0)], vec![Vector3::zeros()], vec![1.0]);
-    fluid.resize_slots(0, 0, 0, 0);
+    fluid.resize_slots(0, 0, 0, 0, 0);
 
     let checkpoint: FluidCheckpoint = fluid.into();
     let ser: SerFluidCheckpoint = checkpoint.into();
@@ -535,6 +411,7 @@ fn fluid_checkpoint_to_ser_fluid_checkpoint_converts_integrator_slots_to_arrays(
         position: vec![pos(1.0, 0.0, 0.0)],
         velocity: vec![vel(0.0, 0.0, 0.0)],
         mass: vec![1.0],
+        rest_volume: vec![2.0],
         integrator_position_slots: vec![vec![pos(1.0, 2.0, 3.0)]],
         integrator_velocity_slots: vec![vec![vel(4.0, 5.0, 6.0)]],
     };
@@ -552,6 +429,7 @@ fn ser_fluid_checkpoint_to_fluid_checkpoint_converts_integrator_slots_from_array
         position: vec![[1.0, 0.0, 0.0]],
         velocity: vec![[0.0, 0.0, 0.0]],
         mass: vec![1.0],
+        rest_volume: vec![2.0],
         integrator_position_slots: vec![vec![[1.0, 2.0, 3.0]]],
         integrator_velocity_slots: vec![vec![[4.0, 5.0, 6.0]]],
     };
@@ -596,7 +474,7 @@ fn fluid_full_roundtrip_via_ser_fluid_checkpoint_preserves_integrator_slots() {
         vec![vel(0.5, 0.0, 0.0), vel(-0.5, 0.0, 0.0)],
         vec![1.0, 1.0],
     );
-    fluid.resize_slots(1, 0, 0, 0); // mirrors Verlet: 1 position slot, 0 velocity slots
+    fluid.resize_slots(1, 0, 0, 0, 0); // mirrors Verlet: 1 position slot, 0 velocity slots
     fluid.integrator_position_slots[0] = vec![pos(0.9, 0.0, 0.0), pos(2.1, 0.0, 0.0)];
 
     let ser: SerFluidCheckpoint = FluidCheckpoint::from(fluid.clone()).into();

@@ -1074,7 +1074,7 @@ mod tests {
              {}\
              rest_density_grid_spacing = 0.05\n\
              kernel_support_radius = 0.1\n\
-             discretization_cell_size = 4.0\n\
+             cubic_serendipity_cell_size = 4.0\n\
              disable_particles_below = -100.0\n\
              fluid_viscosity = 0.01\n\
              boundary_viscosity = 0.01\n\

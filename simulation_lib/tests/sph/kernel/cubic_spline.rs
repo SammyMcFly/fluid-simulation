@@ -7,7 +7,6 @@
 //! exactly 1 over its support (the defining property of `ALPHA`).
 
 use nalgebra::{Point3, Vector3};
-
 use simulation_lib::sph::kernel::{CubicBSpline3D, KernelFn};
 use simulation_lib::utilities::discretization::gauss_legendre_integrate_ball;
 

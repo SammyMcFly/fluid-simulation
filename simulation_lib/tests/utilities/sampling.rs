@@ -7,7 +7,6 @@ use nalgebra::Point3;
 use parry3d_f64::math::Vec3;
 use parry3d_f64::query::PointQuery;
 use parry3d_f64::shape::{TriMesh, TriMeshFlags};
-
 use simulation_lib::utilities::sampling::{sample_triangle_mesh_surface, sample_volume_shifted};
 
 /// Axis-aligned cube of side length 2, centered at the origin, outward-facing winding.
