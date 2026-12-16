@@ -1,8 +1,10 @@
 //! Integration tests for `SESPH`, exercising only its public API
 //! (`AccelerationScheme::new`, `set_acceleration`,
 //! `measurement_info`). The private `stiffness` field is never accessed
-//! directly — its value is observed exclusively through
-//! `measurement_info()`, which is the intended public way to inspect it.
+//! directly — its configuration is verified through the state-equation
+//! behavior tests below (and, end-to-end, through the parameter echo in
+//! `Measurement`), since `measurement_info()` by design carries per-step
+//! diagnostics only.
 
 use nalgebra::{Point3, Vector3};
 use parry3d_f64::math::Vec3;
@@ -38,6 +40,8 @@ fn make_solver_params(stiffness: f64) -> Parameters {
         max_time_increment: 0.001,
         #[cfg(feature = "cfl_time_step")]
         cfl_number: 0.4,
+        #[cfg(feature = "cfl_time_step")]
+        cfl_number_rigid: 0.4,
         fluid: vec![],
         rest_density_grid_spacing: 0.3,
         kernel_support_radius: 1.0,
@@ -416,20 +420,21 @@ impl RigidBodyMotionHandling for MockBoundary {
 // ─── new / measurement_info ─────────────────────────────────────────────
 
 #[test]
-fn new_captures_the_configured_stiffness() {
+fn measurement_info_is_all_zero_after_construction() {
+    // The state equation is solved directly (not iteratively) and reports
+    // no residual, so a fresh SESPH surfaces the default (all-zero)
+    // diagnostics. Its `stiffness` is configuration, not a per-step
+    // diagnostic — it is echoed into measurements by
+    // `MeasurementParameters`, and its effect on the solver is covered
+    // by the state-equation tests below.
     let solver = SESPH::new(&make_solver_params(500.0));
     let info = solver.measurement_info();
-    assert_eq!(info.stiffness, 500.0);
-}
-
-#[test]
-fn measurement_info_reports_default_for_every_other_field() {
-    let solver = SESPH::new(&make_solver_params(123.0));
-    let info = solver.measurement_info();
-    assert_eq!(info.target_density_error, 0.0);
-    assert_eq!(info.solver_iterations, 0);
-    assert_eq!(info.relaxation_factor, 0.0);
-    assert_eq!(info.predicted_density_error, 0.0);
+    assert_eq!(info.total_solver_iterations, 0);
+    assert_eq!(info.fluid_solver_iterations, 0);
+    assert_eq!(info.rigid_body_contact_solver_iterations, 0);
+    assert_eq!(info.fluid_predicted_volume_error, 0.0);
+    assert_eq!(info.contact_volume_error, 0.0);
+    assert_eq!(info.contact_friction_error, 0.0);
 }
 
 // ─── State equation: pressure computation ───────────────────────────────
@@ -783,5 +788,8 @@ fn sesph_implements_fluid_solver_and_is_cloneable() {
     assert_implements_fluid_solver::<SESPH>();
     let solver = SESPH::new(&make_solver_params(100.0));
     let cloned = solver.clone();
-    assert_eq!(cloned.measurement_info().stiffness, 100.0);
+    assert_eq!(
+        cloned.measurement_info().fluid_predicted_volume_error,
+        solver.measurement_info().fluid_predicted_volume_error
+    );
 }

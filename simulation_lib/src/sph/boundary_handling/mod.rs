@@ -61,6 +61,16 @@ pub enum BoundaryHandlingVariant {
     VolumeMapBoundary,
 }
 
+impl std::fmt::Display for BoundaryHandlingVariant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Variant names match the `boundary_handling` TOML key verbatim.
+        match self {
+            Self::StaticSampleBoundary => write!(f, "StaticSampleBoundary"),
+            Self::VolumeMapBoundary => write!(f, "VolumeMapBoundary"),
+        }
+    }
+}
+
 pub trait BoundaryHandling: Send + Sync + Clone {
     const NAME: &'static str;
 

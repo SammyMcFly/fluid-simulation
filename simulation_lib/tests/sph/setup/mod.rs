@@ -83,6 +83,8 @@ fn make_parameters(fluids: Vec<FluidPhase>) -> Parameters {
         max_time_increment: 0.001,
         #[cfg(feature = "cfl_time_step")]
         cfl_number: 0.4,
+        #[cfg(feature = "cfl_time_step")]
+        cfl_number_rigid: 0.4,
         fluid: fluids,
         rest_density_grid_spacing: 0.5,
         kernel_support_radius: 1.0,

@@ -11,6 +11,15 @@ pub enum KernelFnVariant {
     CubicBSpline3D,
 }
 
+impl std::fmt::Display for KernelFnVariant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Variant names match the `kernel_function` TOML key verbatim.
+        match self {
+            Self::CubicBSpline3D => write!(f, "CubicBSpline3D"),
+        }
+    }
+}
+
 /// Kernel function trait according to 'Boundary Handling and Neighbor Search in Iterative Incompressible SPH' by Stefan Band
 ///
 /// `r_vec` = r_i - r_j (from neighbor towards evaluated position)

@@ -15,6 +15,7 @@ mod sesph_with_splitting;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::de::{Deserialize, IntoDeserializer};
 use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactLcpSolver;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactSolver;
 use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactSolverVariant;
 use simulation_lib::sph::acceleration::sequential_acceleration_scheme::fluid::{
     FluidSolver, FluidSolverVariant, IISPH, IISPHwOST, SESPH, SESPHwSplitting,
@@ -35,11 +36,12 @@ use simulation_lib::sph::SystemParameters;
 #[test]
 fn solver_measurement_info_default_is_all_zero() {
     let info = SolverMeasurementInfo::default();
-    assert_eq!(info.stiffness, 0.0);
-    assert_eq!(info.target_density_error, 0.0);
-    assert_eq!(info.solver_iterations, 0);
-    assert_eq!(info.relaxation_factor, 0.0);
-    assert_eq!(info.predicted_density_error, 0.0);
+    assert_eq!(info.total_solver_iterations, 0);
+    assert_eq!(info.fluid_solver_iterations, 0);
+    assert_eq!(info.rigid_body_contact_solver_iterations, 0);
+    assert_eq!(info.fluid_predicted_volume_error, 0.0);
+    assert_eq!(info.contact_volume_error, 0.0);
+    assert_eq!(info.contact_friction_error, 0.0);
 }
 
 // ─── PressureSolverVariant: Deserialize contract ───────────────────────
@@ -115,13 +117,26 @@ fn pressure_solver_default_measurement_info_matches_solver_measurement_info_defa
     let info = solver.measurement_info();
     let default_info = SolverMeasurementInfo::default();
 
-    assert_eq!(info.stiffness, default_info.stiffness);
-    assert_eq!(info.target_density_error, default_info.target_density_error);
-    assert_eq!(info.solver_iterations, default_info.solver_iterations);
-    assert_eq!(info.relaxation_factor, default_info.relaxation_factor);
     assert_eq!(
-        info.predicted_density_error,
-        default_info.predicted_density_error
+        info.total_solver_iterations,
+        default_info.total_solver_iterations
+    );
+    assert_eq!(
+        info.fluid_solver_iterations,
+        default_info.fluid_solver_iterations
+    );
+    assert_eq!(
+        info.rigid_body_contact_solver_iterations,
+        default_info.rigid_body_contact_solver_iterations
+    );
+    assert_eq!(
+        info.fluid_predicted_volume_error,
+        default_info.fluid_predicted_volume_error
+    );
+    assert_eq!(info.contact_volume_error, default_info.contact_volume_error);
+    assert_eq!(
+        info.contact_friction_error,
+        default_info.contact_friction_error
     );
 }
 
@@ -144,4 +159,78 @@ fn concrete_solvers_and_composites_implement_their_traits() {
         SequentialAccelerationScheme<IISPH, BoundaryContactLcpSolver>,
     >();
     assert_implements_acceleration_scheme::<MonolithicLCPSPH>();
+}
+
+// ─── Sequential scheme: measurement_info merge ───────────────────────────
+
+/// Minimal fluid stage with fixed diagnostics, used to pin how the
+/// sequential scheme merges the two stages' `measurement_info`s.
+#[derive(Clone, Default)]
+struct FixedFluidStage;
+
+impl FluidSolver for FixedFluidStage {
+    fn new(_params: &Parameters) -> Self {
+        FixedFluidStage
+    }
+
+    fn set_acceleration<K: KernelFn>(
+        &mut self,
+        _fluid: &mut Fluid,
+        _boundary: &mut impl BoundaryHandling,
+        _params: &SystemParameters,
+        _properties: &mut CurrentSystemProperties,
+    ) {
+    }
+
+    fn measurement_info(&self) -> SolverMeasurementInfo {
+        SolverMeasurementInfo {
+            fluid_solver_iterations: 3,
+            fluid_predicted_volume_error: 2.5,
+            ..Default::default()
+        }
+    }
+}
+
+/// Minimal contact stage with fixed diagnostics, see
+/// [`FixedFluidStage`].
+#[derive(Clone, Default)]
+struct FixedContactStage;
+
+impl BoundaryContactSolver for FixedContactStage {
+    fn new(_params: &Parameters) -> Self {
+        FixedContactStage
+    }
+
+    fn set_acceleration<K: KernelFn>(
+        &mut self,
+        _boundary: &mut impl BoundaryHandling,
+        _params: &SystemParameters,
+        _properties: &mut CurrentSystemProperties,
+    ) {
+    }
+
+    fn measurement_info(&self) -> SolverMeasurementInfo {
+        SolverMeasurementInfo {
+            rigid_body_contact_solver_iterations: 4,
+            contact_volume_error: 1.25,
+            contact_friction_error: 0.5,
+            ..Default::default()
+        }
+    }
+}
+
+#[test]
+fn sequential_scheme_measurement_info_merges_both_stages() {
+    let scheme = SequentialAccelerationScheme::<FixedFluidStage, FixedContactStage>::default();
+    let info = scheme.measurement_info();
+
+    // Each diagnostic comes from its own stage ...
+    assert_eq!(info.fluid_solver_iterations, 3);
+    assert_eq!(info.rigid_body_contact_solver_iterations, 4);
+    assert_eq!(info.fluid_predicted_volume_error, 2.5);
+    assert_eq!(info.contact_volume_error, 1.25);
+    assert_eq!(info.contact_friction_error, 0.5);
+    // ... and the total is the *sum* of both stages — unlike the
+    // monolithic scheme, which reports its shared coupled-loop count.
+    assert_eq!(info.total_solver_iterations, 7);
 }

@@ -17,6 +17,15 @@ pub enum BoundaryContactSolverVariant {
     BoundaryContactLcpSolver,
 }
 
+impl std::fmt::Display for BoundaryContactSolverVariant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Variant names match the `boundary_contact_solver` TOML key verbatim.
+        match self {
+            Self::BoundaryContactLcpSolver => write!(f, "BoundaryContactLcpSolver"),
+        }
+    }
+}
+
 pub trait BoundaryContactSolver: Send + Sync + Clone {
     fn new(params: &Parameters) -> Self;
 

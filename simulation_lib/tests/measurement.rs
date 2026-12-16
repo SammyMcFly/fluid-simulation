@@ -21,43 +21,127 @@ fn unique_temp_dir() -> std::path::PathBuf {
 fn sample_measurement(time: f64) -> Measurement {
     Measurement {
         time,
-        density: 998.2,
-        density_error: 0.5,
-        kinetic_energy: 12.3,
+        number_of_fluid_particles: 1200,
+        fluid_density: 998.2,
+        fluid_density_error: 0.5,
+        fluid_volume_error: 0.4,
+        fluid_kinetic_energy: 12.3,
+        fluid_depth: 3.0,
+        fluid_predicted_volume_error: 0.09,
+        contact_volume_error: 0.02,
+        contact_friction_error: 0.001,
+        total_solver_iterations: 9,
+        fluid_solver_iterations: 7,
+        rigid_body_contact_solver_iterations: 2,
+        time_step_wall_clock_time: 0.003,
         stiffness: 500.0,
+        relaxation_factor: 0.5,
+        boundary_friction_coefficient: 0.9,
+        target_fluid_volume_error: 0.1,
+        target_contact_volume_error: 0.025,
+        target_contact_friction_error: 1e-3,
         fluid_viscosity: 0.01,
         boundary_viscosity: 0.02,
-        fluid_depth: 3.0,
         rest_density_grid_spacing: 0.025,
         kernel_support_radius: 0.05,
+        cubic_serendipity_cell_size: 4.0,
+        gauss_legendre_quadrature_degree: 30,
+        contact_handling_gauss_legendre_quadrature_degree: 4,
+        contact_cell_size_factor: 0.5,
         time_increment: 0.001,
-        target_density_error: 0.1,
-        solver_iterations: 7,
-        relaxation_factor: 0.5,
-        time_step_wall_clock_time: 0.003,
-        predicted_density_error: 0.09,
+        acceleration_scheme: "MonolithicLCPSPH".to_string(),
+        pressure_lcp_solver: "NncgClamp".to_string(),
+        contact_solver: "NncgClamp".to_string(),
+        boundary_handling: "VolumeMapBoundary".to_string(),
+        kernel_function: "CubicBSpline3D".to_string(),
+        integration_scheme: "EulerCromer".to_string(),
     }
 }
 
 /// `Measurement` derives neither `PartialEq` nor `Copy`, so comparisons are
-/// done field-by-field.
+/// done field-by-field. Every field of the struct is covered, so a new
+/// field forces this helper (and with it the round-trip tests) to grow.
 fn assert_measurement_eq(actual: &Measurement, expected: &Measurement) {
     assert!((actual.time - expected.time).abs() < 1e-12);
-    assert!((actual.density - expected.density).abs() < 1e-12);
-    assert!((actual.density_error - expected.density_error).abs() < 1e-12);
-    assert!((actual.kinetic_energy - expected.kinetic_energy).abs() < 1e-12);
+    assert_eq!(
+        actual.number_of_fluid_particles, expected.number_of_fluid_particles,
+        "number_of_fluid_particles"
+    );
+    assert!((actual.fluid_density - expected.fluid_density).abs() < 1e-12);
+    assert!((actual.fluid_density_error - expected.fluid_density_error).abs() < 1e-12);
+    assert!((actual.fluid_volume_error - expected.fluid_volume_error).abs() < 1e-12);
+    assert!((actual.fluid_kinetic_energy - expected.fluid_kinetic_energy).abs() < 1e-12);
+    assert!((actual.fluid_depth - expected.fluid_depth).abs() < 1e-12);
+    assert!(
+        (actual.fluid_predicted_volume_error - expected.fluid_predicted_volume_error).abs() < 1e-12
+    );
+    assert!((actual.contact_volume_error - expected.contact_volume_error).abs() < 1e-12);
+    assert!((actual.contact_friction_error - expected.contact_friction_error).abs() < 1e-12);
+    assert_eq!(
+        actual.total_solver_iterations, expected.total_solver_iterations,
+        "total_solver_iterations"
+    );
+    assert_eq!(
+        actual.fluid_solver_iterations, expected.fluid_solver_iterations,
+        "fluid_solver_iterations"
+    );
+    assert_eq!(
+        actual.rigid_body_contact_solver_iterations, expected.rigid_body_contact_solver_iterations,
+        "rigid_body_contact_solver_iterations"
+    );
+    assert!(
+        (actual.time_step_wall_clock_time - expected.time_step_wall_clock_time).abs() < 1e-12,
+        "time_step_wall_clock_time"
+    );
     assert!((actual.stiffness - expected.stiffness).abs() < 1e-12);
+    assert!((actual.relaxation_factor - expected.relaxation_factor).abs() < 1e-12);
+    assert!(
+        (actual.boundary_friction_coefficient - expected.boundary_friction_coefficient).abs()
+            < 1e-12,
+        "boundary_friction_coefficient"
+    );
+    assert!((actual.target_fluid_volume_error - expected.target_fluid_volume_error).abs() < 1e-12);
+    assert!(
+        (actual.target_contact_volume_error - expected.target_contact_volume_error).abs() < 1e-12,
+        "target_contact_volume_error"
+    );
+    assert!(
+        (actual.target_contact_friction_error - expected.target_contact_friction_error).abs()
+            < 1e-12,
+        "target_contact_friction_error"
+    );
     assert!((actual.fluid_viscosity - expected.fluid_viscosity).abs() < 1e-12);
     assert!((actual.boundary_viscosity - expected.boundary_viscosity).abs() < 1e-12);
     assert!((actual.fluid_depth - expected.fluid_depth).abs() < 1e-12);
-    assert!((actual.rest_density_grid_spacing - expected.rest_density_grid_spacing).abs() < 1e-12);
+    assert!(
+        (actual.rest_density_grid_spacing - expected.rest_density_grid_spacing).abs() < 1e-12,
+        "rest_density_grid_spacing"
+    );
     assert!((actual.kernel_support_radius - expected.kernel_support_radius).abs() < 1e-12);
+    assert!(
+        (actual.cubic_serendipity_cell_size - expected.cubic_serendipity_cell_size).abs() < 1e-12,
+        "cubic_serendipity_cell_size"
+    );
+    assert_eq!(
+        actual.gauss_legendre_quadrature_degree, expected.gauss_legendre_quadrature_degree,
+        "gauss_legendre_quadrature_degree"
+    );
+    assert_eq!(
+        actual.contact_handling_gauss_legendre_quadrature_degree,
+        expected.contact_handling_gauss_legendre_quadrature_degree,
+        "contact_handling_gauss_legendre_quadrature_degree"
+    );
+    assert!(
+        (actual.contact_cell_size_factor - expected.contact_cell_size_factor).abs() < 1e-12,
+        "contact_cell_size_factor"
+    );
     assert!((actual.time_increment - expected.time_increment).abs() < 1e-12);
-    assert!((actual.target_density_error - expected.target_density_error).abs() < 1e-12);
-    assert_eq!(actual.solver_iterations, expected.solver_iterations);
-    assert!((actual.relaxation_factor - expected.relaxation_factor).abs() < 1e-12);
-    assert!((actual.time_step_wall_clock_time - expected.time_step_wall_clock_time).abs() < 1e-12);
-    assert!((actual.predicted_density_error - expected.predicted_density_error).abs() < 1e-12);
+    assert_eq!(actual.acceleration_scheme, expected.acceleration_scheme);
+    assert_eq!(actual.pressure_lcp_solver, expected.pressure_lcp_solver);
+    assert_eq!(actual.contact_solver, expected.contact_solver);
+    assert_eq!(actual.boundary_handling, expected.boundary_handling);
+    assert_eq!(actual.kernel_function, expected.kernel_function);
+    assert_eq!(actual.integration_scheme, expected.integration_scheme);
 }
 
 // ─── RecordingStatus ────────────────────────────────────────────────────
@@ -122,21 +206,40 @@ fn recording_status_is_finished_is_true_only_for_finished() {
 fn measurement_default_has_all_zero_fields() {
     let m = Measurement::default();
     assert_eq!(m.time, 0.0);
-    assert_eq!(m.density, 0.0);
-    assert_eq!(m.density_error, 0.0);
-    assert_eq!(m.kinetic_energy, 0.0);
+    assert_eq!(m.number_of_fluid_particles, 0);
+    assert_eq!(m.fluid_density, 0.0);
+    assert_eq!(m.fluid_density_error, 0.0);
+    assert_eq!(m.fluid_volume_error, 0.0);
+    assert_eq!(m.fluid_kinetic_energy, 0.0);
+    assert_eq!(m.fluid_depth, 0.0);
+    assert_eq!(m.fluid_predicted_volume_error, 0.0);
+    assert_eq!(m.contact_volume_error, 0.0);
+    assert_eq!(m.contact_friction_error, 0.0);
+    assert_eq!(m.total_solver_iterations, 0);
+    assert_eq!(m.fluid_solver_iterations, 0);
+    assert_eq!(m.rigid_body_contact_solver_iterations, 0);
+    assert_eq!(m.time_step_wall_clock_time, 0.0);
     assert_eq!(m.stiffness, 0.0);
+    assert_eq!(m.relaxation_factor, 0.0);
+    assert_eq!(m.boundary_friction_coefficient, 0.0);
+    assert_eq!(m.target_fluid_volume_error, 0.0);
+    assert_eq!(m.target_contact_volume_error, 0.0);
+    assert_eq!(m.target_contact_friction_error, 0.0);
     assert_eq!(m.fluid_viscosity, 0.0);
     assert_eq!(m.boundary_viscosity, 0.0);
-    assert_eq!(m.fluid_depth, 0.0);
     assert_eq!(m.rest_density_grid_spacing, 0.0);
     assert_eq!(m.kernel_support_radius, 0.0);
+    assert_eq!(m.cubic_serendipity_cell_size, 0.0);
+    assert_eq!(m.gauss_legendre_quadrature_degree, 0);
+    assert_eq!(m.contact_handling_gauss_legendre_quadrature_degree, 0);
+    assert_eq!(m.contact_cell_size_factor, 0.0);
     assert_eq!(m.time_increment, 0.0);
-    assert_eq!(m.target_density_error, 0.0);
-    assert_eq!(m.solver_iterations, 0);
-    assert_eq!(m.relaxation_factor, 0.0);
-    assert_eq!(m.time_step_wall_clock_time, 0.0);
-    assert_eq!(m.predicted_density_error, 0.0);
+    assert_eq!(m.acceleration_scheme, "");
+    assert_eq!(m.pressure_lcp_solver, "");
+    assert_eq!(m.contact_solver, "");
+    assert_eq!(m.boundary_handling, "");
+    assert_eq!(m.kernel_function, "");
+    assert_eq!(m.integration_scheme, "");
 }
 
 #[test]

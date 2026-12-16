@@ -89,7 +89,7 @@ impl Inspector {
         if let Some(info) = info {
             self.info.time = info.measurement.time as f32;
             self.info.time_increment = info.measurement.time_increment as f32;
-            self.info.density_error = info.measurement.density_error as f32;
+            self.info.density_error = info.measurement.fluid_density_error as f32;
         } else {
             self.info.density_error = f32::default();
         }

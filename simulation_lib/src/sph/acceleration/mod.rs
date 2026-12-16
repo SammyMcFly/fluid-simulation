@@ -62,6 +62,21 @@ pub enum AccelerationSchemeVariant {
     MonolithicLCPSPH,
 }
 
+impl std::fmt::Display for AccelerationSchemeVariant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // The nested stage names are part of the string so that merged
+            // sweep data distinguishes sequential sub-variants:
+            // `Sequential(LCPSPH, BoundaryContactLcpSolver)`.
+            Self::Sequential {
+                fluid_solver,
+                boundary_contact_solver,
+            } => write!(f, "Sequential({fluid_solver}, {boundary_contact_solver})"),
+            Self::MonolithicLCPSPH => write!(f, "MonolithicLCPSPH"),
+        }
+    }
+}
+
 pub trait AccelerationScheme: Send + Sync + Clone {
     fn new(params: &Parameters) -> Self;
 
@@ -106,15 +121,38 @@ pub trait AccelerationScheme: Send + Sync + Clone {
     }
 }
 
+/// Solver diagnostics of the most recent solve, surfaced into
+/// [`Measurement`](crate::measurement::Measurement) rows.
+///
+/// Static configuration (stiffness, relaxation factor, targets, ...) is no
+/// longer reported by the solvers — it is echoed verbatim from the parameter
+/// file via [`MeasurementParameters`](crate::measurement::MeasurementParameters)
+/// and therefore available for *every* scheme, not just the ones that happen
+/// to store the value. Only quantities that genuinely change per time step
+/// live here.
 #[derive(Debug, Clone, Default)]
 pub struct SolverMeasurementInfo {
-    pub stiffness: f64,
-    /// Target density error in percent of the rest density, not a fraction.
-    pub target_density_error: f64,
-    pub solver_iterations: u32,
-    pub relaxation_factor: f64,
-    /// Predicted density error in percent of the rest density, not a fraction.
-    pub predicted_density_error: f64,
+    /// Total number of solver iterations of the last solve. For the
+    /// monolithic scheme this is the shared count of the coupled fluid +
+    /// contact loop; for sequential schemes it is the sum of both stages.
+    pub total_solver_iterations: u32,
+    /// Iterations spent on the fluid pressure solve.
+    pub fluid_solver_iterations: u32,
+    /// Iterations spent on the rigid-body contact solve.
+    pub rigid_body_contact_solver_iterations: u32,
+    /// Final volume-error merit of the fluid pressure solve, in percent of a
+    /// fluid sample's rest volume (LCP family) resp. a density residual
+    /// (IISPH family) — directly comparable against
+    /// [`MeasurementParameters::target_fluid_volume_error`].
+    pub fluid_predicted_volume_error: f64,
+    /// Final volume-error merit of the rigid-body contact solve, in percent
+    /// of a fluid sample's rest volume — directly comparable against
+    /// [`MeasurementParameters::target_contact_volume_error`].
+    pub contact_volume_error: f64,
+    /// Final friction merit of the rigid-body contact solve, in units of
+    /// velocity — directly comparable against
+    /// [`MeasurementParameters::target_contact_friction_error`].
+    pub contact_friction_error: f64,
 }
 
 #[cfg(test)]

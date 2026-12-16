@@ -53,6 +53,19 @@ pub enum FluidSolverVariant {
     LCPSPH,
 }
 
+impl std::fmt::Display for FluidSolverVariant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Variant names match the `fluid_solver` TOML key verbatim.
+        match self {
+            Self::SESPH => write!(f, "SESPH"),
+            Self::SESPHwSplitting => write!(f, "SESPHwSplitting"),
+            Self::IISPH => write!(f, "IISPH"),
+            Self::IISPHwOST => write!(f, "IISPHwOST"),
+            Self::LCPSPH => write!(f, "LCPSPH"),
+        }
+    }
+}
+
 pub trait FluidSolver: Send + Sync + Clone {
     fn new(params: &Parameters) -> Self;
 

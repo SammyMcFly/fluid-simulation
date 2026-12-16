@@ -42,6 +42,8 @@ fn make_solver_params(
         max_time_increment: 0.001,
         #[cfg(feature = "cfl_time_step")]
         cfl_number: 0.4,
+        #[cfg(feature = "cfl_time_step")]
+        cfl_number_rigid: 0.4,
         fluid: vec![],
         rest_density_grid_spacing: 0.3,
         kernel_support_radius: 1.0,
@@ -422,13 +424,18 @@ fn measurement_info_reflects_current_solver_state() {
     solver.predicted_density_error = 0.03;
 
     let info = solver.measurement_info();
-    // `SolverMeasurementInfo` reports density errors in *percent* of the
-    // rest density (the struct's own fields store fractions).
-    assert_eq!(info.target_density_error, 0.05);
-    assert_eq!(info.relaxation_factor, 0.6);
-    assert_eq!(info.solver_iterations, 7);
-    assert_eq!(info.predicted_density_error, 3.0);
-    assert_eq!(info.stiffness, 0.0); // not used by IISPH -> default
+    // `SolverMeasurementInfo` carries *diagnostics* only — iterations and
+    // the final residual (reported in *percent* of the rest density; the
+    // solver's own fields store fractions). A fluid solver without a
+    // contact stage reports zeros for the contact columns, and
+    // configuration like the target/relaxation factor is no longer
+    // surfaced here (it is echoed by `MeasurementParameters`).
+    assert_eq!(info.fluid_solver_iterations, 7);
+    assert_eq!(info.total_solver_iterations, 0);
+    assert_eq!(info.rigid_body_contact_solver_iterations, 0);
+    assert_eq!(info.fluid_predicted_volume_error, 3.0);
+    assert_eq!(info.contact_volume_error, 0.0);
+    assert_eq!(info.contact_friction_error, 0.0);
 }
 
 // ─── resize_scratch: publicly observable via pressure_acc_f ─────────────

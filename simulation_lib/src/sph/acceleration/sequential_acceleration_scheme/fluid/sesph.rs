@@ -5,7 +5,6 @@ use rayon::iter::ParallelIterator;
 use crate::iteration::FeatureIterMut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
-use crate::sph::acceleration::SolverMeasurementInfo;
 use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
 use crate::sph::acceleration::helpers::reset_acceleration;
 use crate::sph::acceleration::helpers::sph_pressure_acceleration::add_pressure_acceleration;
@@ -98,10 +97,8 @@ impl FluidSolver for SESPH {
         }
     }
 
-    fn measurement_info(&self) -> SolverMeasurementInfo {
-        SolverMeasurementInfo {
-            stiffness: self.stiffness,
-            ..Default::default()
-        }
-    }
+    // `measurement_info` stays at the trait default (all-zero): the state
+    // equation is not iterative and its `stiffness` is configuration, echoed
+    // into measurements by `MeasurementParameters` instead of per-step
+    // diagnostics.
 }

@@ -264,12 +264,16 @@ impl FluidSolver for IISPHwOST {
         );
     }
 
+    /// Return solver-specific measurement data.
+    ///
+    /// The reported merit is the inner IISPH density residual (not a volume
+    /// error): within `Measurement` it shares the LCP family's
+    /// `fluid_predicted_volume_error` column, which over-commits slightly for
+    /// IISPH but keeps the CSV schema uniform across schemes.
     fn measurement_info(&self) -> SolverMeasurementInfo {
         SolverMeasurementInfo {
-            target_density_error: self.inner.target_density_error * 100.,
-            solver_iterations: self.inner.last_solver_iterations,
-            relaxation_factor: self.inner.relaxation_factor,
-            predicted_density_error: self.inner.predicted_density_error * 100.,
+            fluid_solver_iterations: self.inner.last_solver_iterations,
+            fluid_predicted_volume_error: self.inner.predicted_density_error * 100.,
             ..Default::default()
         }
     }
@@ -668,11 +672,15 @@ mod tests {
         solver.inner.predicted_density_error = 0.03;
 
         let info = solver.measurement_info();
-        assert_eq!(info.target_density_error, 0.02); // percent -> fraction -> percent
-        assert_eq!(info.relaxation_factor, 0.6);
-        assert_eq!(info.solver_iterations, 4);
-        assert!((info.predicted_density_error - 3.0).abs() < 1e-12); // 0.03 fraction -> 3 percent
-        assert_eq!(info.stiffness, 0.0); // not used by this solver -> default
+        // Diagnostics only: configuration (target, relaxation factor) is
+        // no longer surfaced here — it is echoed from the parameter file
+        // by `MeasurementParameters`.
+        assert_eq!(info.fluid_solver_iterations, 4);
+        assert_eq!(info.total_solver_iterations, 0);
+        assert_eq!(info.rigid_body_contact_solver_iterations, 0);
+        assert!((info.fluid_predicted_volume_error - 3.0).abs() < 1e-12); // 0.03 fraction -> 3 percent
+        assert_eq!(info.contact_volume_error, 0.0);
+        assert_eq!(info.contact_friction_error, 0.0);
     }
 
     // ─── Fully deterministic end-to-end trace: an isolated particle ─────

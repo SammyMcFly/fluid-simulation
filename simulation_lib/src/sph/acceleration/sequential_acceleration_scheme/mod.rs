@@ -77,9 +77,24 @@ impl<F: FluidSolver, C: BoundaryContactSolver> AccelerationScheme
             .set_acceleration::<K>(boundary, params, properties);
     }
 
-    /// Return solver-specific measurement data
+    /// Return solver-specific measurement data.
+    ///
+    /// Merges the diagnostics of both stages: the fluid stage contributes
+    /// fluid iterations and the fluid merit, the contact stage the contact
+    /// iterations and merits. The total is the sum of both stage counts —
+    /// unlike the monolithic scheme, which reports its shared coupled-loop
+    /// count for all three.
     fn measurement_info(&self) -> SolverMeasurementInfo {
-        self.fluid_solver.measurement_info()
-        // todo
+        let fluid = self.fluid_solver.measurement_info();
+        let contact = self.boundary_contact_solver.measurement_info();
+        SolverMeasurementInfo {
+            total_solver_iterations: fluid.fluid_solver_iterations
+                + contact.rigid_body_contact_solver_iterations,
+            fluid_solver_iterations: fluid.fluid_solver_iterations,
+            rigid_body_contact_solver_iterations: contact.rigid_body_contact_solver_iterations,
+            fluid_predicted_volume_error: fluid.fluid_predicted_volume_error,
+            contact_volume_error: contact.contact_volume_error,
+            contact_friction_error: contact.contact_friction_error,
+        }
     }
 }

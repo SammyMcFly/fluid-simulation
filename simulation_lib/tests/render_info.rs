@@ -38,6 +38,8 @@ fn make_parameters(rest_density_grid_spacing: f64, buffer_length_limit: usize) -
         max_time_increment: 0.001,
         #[cfg(feature = "cfl_time_step")]
         cfl_number: 0.4,
+        #[cfg(feature = "cfl_time_step")]
+        cfl_number_rigid: 0.4,
         fluid: vec![],
         rest_density_grid_spacing,
         kernel_support_radius: 1.0,
@@ -80,21 +82,40 @@ fn make_procedures(boundary_handling: BoundaryHandlingVariant) -> Procedures {
 fn sample_measurement() -> Measurement {
     Measurement {
         time: 1.0,
-        density: 998.0,
-        density_error: 0.1,
-        kinetic_energy: 2.0,
+        number_of_fluid_particles: 64,
+        fluid_density: 998.0,
+        fluid_density_error: 0.1,
+        fluid_volume_error: 0.05,
+        fluid_kinetic_energy: 2.0,
+        fluid_depth: 3.0,
+        fluid_predicted_volume_error: 0.02,
+        contact_volume_error: 0.01,
+        contact_friction_error: 0.001,
+        total_solver_iterations: 5,
+        fluid_solver_iterations: 5,
+        rigid_body_contact_solver_iterations: 0,
+        time_step_wall_clock_time: 0.002,
         stiffness: 500.0,
+        relaxation_factor: 0.5,
+        boundary_friction_coefficient: 0.5,
+        target_fluid_volume_error: 0.01,
+        target_contact_volume_error: 0.01,
+        target_contact_friction_error: 1e-3,
         fluid_viscosity: 0.01,
         boundary_viscosity: 0.01,
-        fluid_depth: 3.0,
         rest_density_grid_spacing: 0.05,
         kernel_support_radius: 0.1,
+        cubic_serendipity_cell_size: 4.0,
+        gauss_legendre_quadrature_degree: 30,
+        contact_handling_gauss_legendre_quadrature_degree: 4,
+        contact_cell_size_factor: 0.5,
         time_increment: 0.001,
-        target_density_error: 0.01,
-        solver_iterations: 5,
-        relaxation_factor: 0.5,
-        time_step_wall_clock_time: 0.002,
-        predicted_density_error: 0.02,
+        acceleration_scheme: "Sequential(IISPH, BoundaryContactLcpSolver)".to_string(),
+        pressure_lcp_solver: "NncgReset".to_string(),
+        contact_solver: "NncgReset".to_string(),
+        boundary_handling: "VolumeMapBoundary".to_string(),
+        kernel_function: "CubicBSpline3D".to_string(),
+        integration_scheme: "EulerCromer".to_string(),
     }
 }
 
@@ -186,7 +207,10 @@ fn time_step_info_round_trips_through_bincode_bytes() {
 
     assert_eq!(restored.time_step_number, info.time_step_number);
     assert_eq!(restored.measurement.time, info.measurement.time);
-    assert_eq!(restored.measurement.density, info.measurement.density);
+    assert_eq!(
+        restored.measurement.fluid_density,
+        info.measurement.fluid_density
+    );
     assert_eq!(restored.fluid, info.fluid);
     assert_eq!(restored.boundary, info.boundary);
 }

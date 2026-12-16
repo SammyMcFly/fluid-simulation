@@ -128,10 +128,8 @@ impl FluidSolver for LCPSPH {
 
     fn measurement_info(&self) -> SolverMeasurementInfo {
         SolverMeasurementInfo {
-            target_density_error: self.target_fluid_volume_error * 100.,
-            solver_iterations: self.last_solver_iterations,
-            relaxation_factor: self.relaxation_factor,
-            predicted_density_error: self.predicted_density_error * 100.,
+            fluid_solver_iterations: self.last_solver_iterations,
+            fluid_predicted_volume_error: self.predicted_density_error * 100.,
             ..Default::default()
         }
     }

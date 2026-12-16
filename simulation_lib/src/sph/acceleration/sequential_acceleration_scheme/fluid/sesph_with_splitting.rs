@@ -5,7 +5,6 @@ use rayon::iter::ParallelIterator;
 use crate::iteration::FeatureIterMut;
 use crate::sph::CurrentSystemProperties;
 use crate::sph::SystemParameters;
-use crate::sph::acceleration::SolverMeasurementInfo;
 use crate::sph::acceleration::helpers::gravity::add_gravity_acceleration;
 use crate::sph::acceleration::helpers::reset_acceleration;
 use crate::sph::acceleration::helpers::set_pred_vel_by_applying_acc;
@@ -112,12 +111,10 @@ impl FluidSolver for SESPHwSplitting {
         }
     }
 
-    fn measurement_info(&self) -> SolverMeasurementInfo {
-        SolverMeasurementInfo {
-            stiffness: self.stiffness,
-            ..Default::default()
-        }
-    }
+    // `measurement_info` stays at the trait default (all-zero): the state
+    // equation is not iterative and its `stiffness` is configuration, echoed
+    // into measurements by `MeasurementParameters` instead of per-step
+    // diagnostics.
 }
 
 impl SESPHwSplitting {
@@ -510,14 +507,19 @@ mod tests {
     }
 
     #[test]
-    fn measurement_info_reports_only_stiffness() {
+    fn measurement_info_is_all_zero_after_construction() {
+        // `stiffness` is configuration, not a per-step diagnostic (it is
+        // echoed into measurements by `MeasurementParameters`); a fresh
+        // non-iterative state-equation solver reports all-zero
+        // diagnostics.
         let solver = make_solver(250.0);
         let info = solver.measurement_info();
-        assert_eq!(info.stiffness, 250.0);
-        assert_eq!(info.target_density_error, 0.0);
-        assert_eq!(info.solver_iterations, 0);
-        assert_eq!(info.relaxation_factor, 0.0);
-        assert_eq!(info.predicted_density_error, 0.0);
+        assert_eq!(info.total_solver_iterations, 0);
+        assert_eq!(info.fluid_solver_iterations, 0);
+        assert_eq!(info.rigid_body_contact_solver_iterations, 0);
+        assert_eq!(info.fluid_predicted_volume_error, 0.0);
+        assert_eq!(info.contact_volume_error, 0.0);
+        assert_eq!(info.contact_friction_error, 0.0);
     }
 
     // ─── resize_scratch ─────────────────────────────────────────────────

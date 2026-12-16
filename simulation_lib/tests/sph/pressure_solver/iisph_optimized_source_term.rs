@@ -31,6 +31,8 @@ fn make_solver_params(
         max_time_increment: 0.001,
         #[cfg(feature = "cfl_time_step")]
         cfl_number: 0.4,
+        #[cfg(feature = "cfl_time_step")]
+        cfl_number_rigid: 0.4,
         fluid: vec![],
         rest_density_grid_spacing: 0.3,
         kernel_support_radius: 1.0,
@@ -58,15 +60,18 @@ fn make_solver_params(
 // ─── measurement_info ─────────────────────────────────────────────────
 
 #[test]
-fn measurement_info_surfaces_target_density_error_and_relaxation_factor() {
+fn measurement_info_surfaces_diagnostics_of_a_fresh_unsolved_solver() {
     let solver = IISPHwOST::new(&make_solver_params(0.02, 0.6, 1e-7));
     let info = solver.measurement_info();
-    assert_eq!(info.target_density_error, 0.02);
-    assert_eq!(info.relaxation_factor, 0.6);
-    // Freshly constructed -> no solve yet -> defaults for the rest.
-    assert_eq!(info.solver_iterations, 0);
-    assert_eq!(info.predicted_density_error, 0.0);
-    assert_eq!(info.stiffness, 0.0);
+    // Freshly constructed -> no solve yet -> all-zero diagnostics.
+    // Configuration (target, relaxation factor) is not surfaced here; it
+    // is echoed from the parameter file by `MeasurementParameters`.
+    assert_eq!(info.total_solver_iterations, 0);
+    assert_eq!(info.fluid_solver_iterations, 0);
+    assert_eq!(info.rigid_body_contact_solver_iterations, 0);
+    assert_eq!(info.fluid_predicted_volume_error, 0.0);
+    assert_eq!(info.contact_volume_error, 0.0);
+    assert_eq!(info.contact_friction_error, 0.0);
 }
 
 // ─── Trait bounds / basic usability ─────────────────────────────────
@@ -79,7 +84,7 @@ fn iisph_wost_implements_fluid_solver_and_is_cloneable() {
     let solver = IISPHwOST::new(&make_solver_params(0.02, 0.5, 1e-9));
     let cloned = solver.clone();
     assert_eq!(
-        cloned.measurement_info().target_density_error,
-        solver.measurement_info().target_density_error
+        cloned.measurement_info().fluid_predicted_volume_error,
+        solver.measurement_info().fluid_predicted_volume_error
     );
 }

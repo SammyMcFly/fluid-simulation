@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use input::{FluidDepthDef, Parameters, Procedures, Scene, StaticBoundaryDef};
 
+use crate::measurement::MeasurementParameters;
 use crate::neighbor_search::NeighborSearch;
 use crate::neighbor_search::*;
 use crate::sph::acceleration::AccelerationScheme;
@@ -224,6 +225,9 @@ pub struct SystemConstructor<
     pub fluid: Fluid,
     pub boundary: B,
     pub system_parameters: SystemParameters,
+    /// Static parameter echo from the parameter file, threaded into every
+    /// measured row as run provenance.
+    pub measurement_parameters: MeasurementParameters,
     /// Time step counter to resume from when loading a saved `--state` file;
     /// `0` when sampling fresh fluid/boundary geometry from the scene.
     pub initial_time_steps_propagated: u64,
@@ -523,10 +527,14 @@ impl<
             gravity_mode: scene.gravity_mode,
         };
 
+        // init measurement provenance
+        let measurement_parameters = MeasurementParameters::new(procs, params);
+
         let constructor = Self {
             fluid,
             boundary,
             system_parameters,
+            measurement_parameters,
             initial_time_steps_propagated,
             initial_current_time,
             _kernel_fn: std::marker::PhantomData,
@@ -780,6 +788,13 @@ mod tests {
 
         let params = make_solver_params();
         let system_parameters = make_system_params(&params);
+        let procs = make_procs(
+            AccelerationSchemeVariant::Sequential {
+                fluid_solver: FluidSolverVariant::IISPH,
+                boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+            },
+            BoundaryHandlingVariant::VolumeMapBoundary,
+        );
 
         let constructor = SystemConstructor::<
             CubicBSpline3D,
@@ -791,6 +806,7 @@ mod tests {
             fluid,
             boundary: VolumeMapBoundary::new(),
             system_parameters,
+            measurement_parameters: MeasurementParameters::new(&procs, &params),
             initial_time_steps_propagated: 0,
             initial_current_time: 0.0,
             _kernel_fn: std::marker::PhantomData,

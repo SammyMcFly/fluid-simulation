@@ -25,6 +25,14 @@ pub struct BoundaryContactLcpSolver {
     relaxation_factor: f64,
 
     boundary_contact_iterate: ContactIterate,
+
+    /// Iterations of the last contact solve.
+    last_solver_iterations: u32,
+    /// Final contact volume-error merit of the last solve, as a fraction of a
+    /// fluid sample's rest volume (not percent).
+    last_contact_volume_error: f64,
+    /// Final contact friction merit of the last solve, in units of velocity.
+    last_contact_friction_error: f64,
 }
 
 impl BoundaryContactSolver for BoundaryContactLcpSolver {
@@ -72,9 +80,16 @@ impl BoundaryContactSolver for BoundaryContactLcpSolver {
         );
     }
 
-    /// Return solver-specific measurement data
+    /// Return solver-specific measurement data: the diagnostics of this
+    /// stage's last contact solve. A stage that skipped (no rigid-contact
+    /// capability, or no contact cells) reports zeros.
     fn measurement_info(&self) -> SolverMeasurementInfo {
-        unimplemented!()
+        SolverMeasurementInfo {
+            rigid_body_contact_solver_iterations: self.last_solver_iterations,
+            contact_volume_error: self.last_contact_volume_error * 100.,
+            contact_friction_error: self.last_contact_friction_error,
+            ..Default::default()
+        }
     }
 }
 
@@ -96,6 +111,13 @@ impl BoundaryContactLcpSolver {
         termination_condition_contact_pressure: TerminationCondition,
         termination_condition_contact_friction: TerminationCondition,
     ) {
+        // Reset the diagnostics of the previous step before touching the
+        // contact problem: an empty or skipped solve reports zeros, not the
+        // stale merits of the step before.
+        self.last_solver_iterations = 0;
+        self.last_contact_volume_error = 0.;
+        self.last_contact_friction_error = 0.;
+
         // This stage solves nothing but rigid-rigid contact, so a
         // handling without the rigid-contact capability leaves it with
         // literally nothing to do — skip the stage. (The monolithic
@@ -247,6 +269,16 @@ impl BoundaryContactLcpSolver {
             solver_iteration += 1;
         }
 
+        self.last_solver_iterations = solver_iteration;
+        // `contact_merits` always holds the merits of the final iterate —
+        // they are evaluated before the loop for the convergence check and
+        // re-evaluated at the end of every loop body. The volume merit is
+        // scaled from absolute volume to a fraction of a fluid sample's rest
+        // volume (`rest_density_grid_spacing^3`), matching the scale of the
+        // stored `target_contact_volume_error`.
+        self.last_contact_volume_error = bound_it.contact_merits.pressure * contact_volume_scale;
+        self.last_contact_friction_error = bound_it.contact_merits.friction;
+
         // #[cfg(feature = "logging")]
         // for (i, b) in boundary.iter().enumerate() {
         //     if let Some(m) = b.motion() {
@@ -358,5 +390,38 @@ mod tests {
                 .pressure
                 .is_empty()
         );
+
+        // A skipped stage reports an empty contact solve: all-zero
+        // diagnostics, never stale values from an earlier step.
+        let info = solver.measurement_info();
+        assert_eq!(info.rigid_body_contact_solver_iterations, 0);
+        assert_eq!(info.contact_volume_error, 0.0);
+        assert_eq!(info.contact_friction_error, 0.0);
+    }
+
+    /// A contact-capable handling without contact cells (an empty
+    /// `VolumeMapBoundary`, zero bodies added) exits through the `n == 0`
+    /// check — and, like the capability skip above, must leave the
+    /// diagnostics at zero.
+    #[test]
+    fn solve_reports_zeros_for_a_contact_capable_boundary_without_cells() {
+        use crate::collision_detection::BvhBroadPhase;
+        use crate::sph::boundary_handling::VolumeMapBoundary;
+
+        let mut solver = BoundaryContactLcpSolver::new(&make_params());
+        let mut boundary = VolumeMapBoundary::<BvhBroadPhase>::new();
+
+        solver.solve(
+            &mut boundary,
+            0.001,
+            0.5,
+            TerminationCondition::WithFBTolerance(1e-3),
+            TerminationCondition::WithFBTolerance(1e-3),
+        );
+
+        let info = solver.measurement_info();
+        assert_eq!(info.rigid_body_contact_solver_iterations, 0);
+        assert_eq!(info.contact_volume_error, 0.0);
+        assert_eq!(info.contact_friction_error, 0.0);
     }
 }

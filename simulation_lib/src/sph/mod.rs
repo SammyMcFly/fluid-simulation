@@ -24,7 +24,7 @@ use quantities::get_volume;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::measurement::Measurement;
+use crate::measurement::{Measurement, MeasurementParameters};
 use crate::neighbor_search::{NeighborList, NeighborSearch};
 use crate::render_info::{
     BoundaryCapabilities, BoundaryVisualization, ScalarFluidQuantity, ScalarSensorPlaneQuantity,
@@ -92,6 +92,9 @@ pub struct System<
     /// Properties of the system
     parameters: SystemParameters,
     properties: CurrentSystemProperties,
+    /// Static parameter echo from the parameter file, threaded into every
+    /// [`Measurement`] row as run provenance.
+    measurement_parameters: MeasurementParameters,
     /// Collection of all fluid samples
     fluid: Fluid,
     /// Collection of all boundary (not moving) samples
@@ -169,24 +172,50 @@ impl<
         // }
 
         let solver_info = self.acceleration_scheme.measurement_info();
+        // Static provenance: the parameter file echo, constant over the run.
+        let mp = &self.measurement_parameters;
 
         Measurement {
+            // ── physical quantities (per time step) ──
             time: self.time(),
-            density: self.properties.average_density,
-            density_error: self.calc_average_mass_density_error(),
-            kinetic_energy: self.calc_average_kinetic_energy(),
-            stiffness: solver_info.stiffness,
+            number_of_fluid_particles: self.fluid.len() as u32,
+            fluid_density: self.properties.average_density,
+            fluid_density_error: self.calc_average_mass_density_error(),
+            fluid_volume_error: self.calc_average_volume_error(),
+            fluid_kinetic_energy: self.calc_average_kinetic_energy(),
+            fluid_depth: self.properties.fluid_depth,
+            // ── solver diagnostics (last step) ──
+            fluid_predicted_volume_error: solver_info.fluid_predicted_volume_error,
+            contact_volume_error: solver_info.contact_volume_error,
+            contact_friction_error: solver_info.contact_friction_error,
+            total_solver_iterations: solver_info.total_solver_iterations,
+            fluid_solver_iterations: solver_info.fluid_solver_iterations,
+            rigid_body_contact_solver_iterations: solver_info
+                .rigid_body_contact_solver_iterations,
+            time_step_wall_clock_time: self.properties.time_step_wall_clock_time,
+            // ── static configuration echo ──
+            stiffness: mp.stiffness,
+            relaxation_factor: mp.relaxation_factor,
+            boundary_friction_coefficient: mp.boundary_friction_coefficient,
+            target_fluid_volume_error: mp.target_fluid_volume_error,
+            target_contact_volume_error: mp.target_contact_volume_error,
+            target_contact_friction_error: mp.target_contact_friction_error,
             fluid_viscosity: self.parameters.fluid_viscosity,
             boundary_viscosity: self.parameters.boundary_viscosity,
-            fluid_depth: self.properties.fluid_depth,
             rest_density_grid_spacing: self.parameters.rest_density_grid_spacing,
             kernel_support_radius: self.parameters.kernel_support_radius,
+            cubic_serendipity_cell_size: mp.cubic_serendipity_cell_size,
+            gauss_legendre_quadrature_degree: mp.gauss_legendre_quadrature_degree,
+            contact_handling_gauss_legendre_quadrature_degree: mp
+                .contact_handling_gauss_legendre_quadrature_degree,
+            contact_cell_size_factor: mp.contact_cell_size_factor,
             time_increment: self.parameters.time_increment,
-            target_density_error: solver_info.target_density_error,
-            solver_iterations: solver_info.solver_iterations,
-            relaxation_factor: solver_info.relaxation_factor,
-            time_step_wall_clock_time: self.properties.time_step_wall_clock_time,
-            predicted_density_error: solver_info.predicted_density_error,
+            acceleration_scheme: mp.acceleration_scheme.clone(),
+            pressure_lcp_solver: mp.pressure_lcp_solver.clone(),
+            contact_solver: mp.contact_solver.clone(),
+            boundary_handling: mp.boundary_handling.clone(),
+            kernel_function: mp.kernel_function.clone(),
+            integration_scheme: mp.integration_scheme.clone(),
         }
     }
 
@@ -474,6 +503,7 @@ impl<
             time_steps_propagated: constructor.initial_time_steps_propagated,
             parameters: constructor.system_parameters,
             properties: CurrentSystemProperties::default(),
+            measurement_parameters: constructor.measurement_parameters,
             _kernel_fn: std::marker::PhantomData,
             integrator: constructor.integrator,
             acceleration_scheme: constructor.acceleration_scheme,
@@ -645,6 +675,14 @@ impl<
         } else {
             0.0
         }
+    }
+
+    /// Calculate the average one-sided volume compression error of all fluid
+    /// particles, in percent of their rest volume: like the pressure LCP,
+    /// only compression violates the incompressibility constraint, so
+    /// expanded samples contribute nothing.
+    fn calc_average_volume_error(&self) -> f64 {
+        mean_compression_volume_error(&self.fluid.volume, &self.fluid.rest_volume)
     }
 
     // fn save_pressure_profile(&self) -> Result<(), Box<dyn Error>> {
@@ -897,9 +935,10 @@ impl SystemParameters {
     #[cfg(feature = "cfl_time_step")]
     fn set_cfl_time_step(&mut self, v_fluid: f64, v_body_1: f64, v_body_2: f64) {
         let dt_fluid = self.cfl_number * self.rest_density_grid_spacing / (v_fluid + v_body_1);
-        let dt_rigid =
-            self.cfl_number_rigid * self.discretizaton_cell_size * self.rest_density_grid_spacing
-                / (v_body_1 + v_body_2);
+        let dt_rigid = self.cfl_number_rigid
+            * self.cubic_serendipity_cell_size
+            * self.rest_density_grid_spacing
+            / (v_body_1 + v_body_2);
         self.time_increment = self.max_time_increment.min(dt_fluid).min(dt_rigid);
     }
 }
@@ -986,6 +1025,44 @@ impl From<SerSystemCheckpoint> for SystemCheckpoint {
             fluid: ser.fluid.into(),
             boundary: ser.boundary.into(),
         }
+    }
+}
+
+/// Mean of the per-sample one-sided volume compression error
+/// `100 · (rest_volume − volume)/rest_volume` clamped at zero, in percent.
+///
+/// Expanded samples (`volume ≥ rest_volume`) contribute nothing — like the
+/// pressure LCP's violation measure, only compression counts as an error. An
+/// empty input yields `0`.
+fn mean_compression_volume_error(volume: &[f64], rest_volume: &[f64]) -> f64 {
+    debug_assert_eq!(volume.len(), rest_volume.len());
+    #[cfg(not(feature = "parallel"))]
+    let (total_error, count) = {
+        volume
+            .iter()
+            .zip(rest_volume)
+            .fold((0.0_f64, 0_u64), |(sum, cnt), (vol, rest_vol)| {
+                (sum + (100. * (rest_vol - vol) / rest_vol).max(0.), cnt + 1)
+            })
+    };
+    #[cfg(feature = "parallel")]
+    let (total_error, count) = volume
+        .par_iter()
+        .zip(rest_volume)
+        .fold(
+            || (0.0_f64, 0_u64),
+            |(sum, cnt), (vol, rest_vol)| {
+                (sum + (100. * (rest_vol - vol) / rest_vol).max(0.), cnt + 1)
+            },
+        )
+        .reduce(
+            || (0.0, 0),
+            |(sum_a, cnt_a), (sum_b, cnt_b)| (sum_a + sum_b, cnt_a + cnt_b),
+        );
+    if count > 0 {
+        total_error / count as f64
+    } else {
+        0.0
     }
 }
 
@@ -1204,5 +1281,45 @@ mod tests {
 
     fn checkpoint_positions() -> Vec<Point3<f64>> {
         vec![Point3::new(1.0, 2.0, 3.0), Point3::new(4.0, 5.0, 6.0)]
+    }
+
+    // ─── mean_compression_volume_error ──────────────────────────────────
+
+    #[test]
+    fn mean_compression_volume_error_is_zero_for_uncompressed_samples() {
+        let rest = [1.0, 2.0, 4.0];
+        let at_rest = rest;
+        let expanded = [1.5, 2.5, 8.0];
+
+        assert_eq!(mean_compression_volume_error(&at_rest, &rest), 0.);
+        // Expansion does not contribute, like the LCP violation measure.
+        assert_eq!(mean_compression_volume_error(&expanded, &rest), 0.);
+    }
+
+    #[test]
+    fn mean_compression_volume_error_averages_compression_in_percent() {
+        let rest = [2.0, 2.0];
+        // One sample compressed to half its rest volume (-100 %), one at
+        // rest: the mean spreads over *all* samples.
+        let volumes = [1.0, 2.0];
+
+        assert!(
+            (mean_compression_volume_error(&volumes, &rest) - 25.).abs() < 1e-12,
+            "mean must average over all samples, compressed or not"
+        );
+
+        // All samples compressed by the same relative amount: the error is
+        // relative to each sample's *own* rest volume.
+        let differently_sized = [1.9, 3.8];
+        let rest_differently_sized = [2.0, 4.0];
+        assert!(
+            (mean_compression_volume_error(&differently_sized, &rest_differently_sized) - 5.).abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn mean_compression_volume_error_is_zero_on_empty_input() {
+        assert_eq!(mean_compression_volume_error(&[], &[]), 0.);
     }
 }

@@ -27,6 +27,18 @@ pub enum LcpSolverVariant {
     NncgReset,
 }
 
+impl std::fmt::Display for LcpSolverVariant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Variant names match the `contact_solver`/`pressure_lcp_solver`
+        // TOML keys verbatim.
+        match self {
+            Self::ProjectedJacobi => write!(f, "ProjectedJacobi"),
+            Self::NncgClamp => write!(f, "NncgClamp"),
+            Self::NncgReset => write!(f, "NncgReset"),
+        }
+    }
+}
+
 pub trait LcpSolver<T: BlockValue>: Debug + Clone + Default {
     fn reset(&mut self, len: usize);
     /// Erster Schritt: reiner Jacobi-Schritt, initialisiert den Zustand.

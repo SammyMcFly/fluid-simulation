@@ -83,6 +83,8 @@ fn make_parameters(fluids: Vec<FluidPhase>) -> Parameters {
         max_time_increment: 0.001,
         #[cfg(feature = "cfl_time_step")]
         cfl_number: 0.4,
+        #[cfg(feature = "cfl_time_step")]
+        cfl_number_rigid: 0.4,
         fluid: fluids,
         rest_density_grid_spacing: 0.5,
         kernel_support_radius: 1.0,
@@ -146,9 +148,7 @@ fn default_procedures() -> Procedures {
         kernel_function: KernelFnVariant::CubicBSpline3D,
         integration_scheme: IntegrationSchemeVariant::EulerCromer,
         // SESPH: the historical default of this fixture (the pre-refactor
-        // `PressureSolverVariant::SESPH`). `take_measurement`'s stiffness
-        // passthrough depends on it — only state-equation solvers are
-        // stiffness-governed.
+        // `PressureSolverVariant::SESPH`).
         acceleration_scheme: AccelerationSchemeVariant::Sequential {
             fluid_solver: FluidSolverVariant::SESPH,
             boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
@@ -242,6 +242,8 @@ fn take_measurement_reflects_the_configured_parameters() {
     let system = build_system(&scene, &params);
 
     let measurement = system.take_measurement();
+
+    // ── fields carried by `SystemParameters` ──
     assert_eq!(measurement.fluid_viscosity, params.fluid_viscosity);
     assert_eq!(measurement.boundary_viscosity, params.boundary_viscosity);
     assert_eq!(
@@ -252,7 +254,99 @@ fn take_measurement_reflects_the_configured_parameters() {
         measurement.kernel_support_radius,
         params.kernel_support_radius
     );
-    assert_eq!(measurement.stiffness, params.stiffness); // SESPH passes stiffness through verbatim
+
+    // ── static echo from `MeasurementParameters` ──
+    // The echo is scheme-independent: the configured value is reported
+    // verbatim whether or not the selected solver consumes it.
+    assert_eq!(measurement.stiffness, params.stiffness);
+    assert_eq!(measurement.relaxation_factor, params.relaxation_factor);
+    assert_eq!(
+        measurement.boundary_friction_coefficient,
+        params.boundary_friction_coefficient
+    );
+    assert_eq!(
+        measurement.target_fluid_volume_error,
+        params.target_fluid_volume_error
+    );
+    assert_eq!(
+        measurement.target_contact_volume_error,
+        params.target_contact_volume_error
+    );
+    assert_eq!(
+        measurement.target_contact_friction_error,
+        params.target_contact_friction_error
+    );
+    assert_eq!(
+        measurement.cubic_serendipity_cell_size,
+        params.cubic_serendipity_cell_size
+    );
+    assert_eq!(
+        measurement.gauss_legendre_quadrature_degree,
+        params.gauss_legendre_quadrature_degree
+    );
+    assert_eq!(
+        measurement.contact_handling_gauss_legendre_quadrature_degree,
+        params.contact_handling_gauss_legendre_quadrature_degree
+    );
+    assert_eq!(
+        measurement.contact_cell_size_factor,
+        params.contact_cell_size_factor
+    );
+
+    // ── procedure echo ──
+    assert_eq!(measurement.kernel_function, "CubicBSpline3D");
+    assert_eq!(measurement.integration_scheme, "EulerCromer");
+    assert_eq!(
+        measurement.acceleration_scheme,
+        "Sequential(SESPH, BoundaryContactLcpSolver)"
+    );
+    assert_eq!(measurement.boundary_handling, "VolumeMapBoundary");
+    assert_eq!(measurement.contact_solver, "NncgReset");
+    assert_eq!(measurement.pressure_lcp_solver, "NncgReset");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn take_measurement_reports_fluid_quantity_diagnostics_and_echo_defaults() {
+    let dir = unique_temp_dir();
+    let (scene, params) = minimal_fluid_scene(&dir);
+    let system = build_system(&scene, &params);
+
+    let measurement = system.take_measurement();
+
+    // No step has been propagated yet, so the solver diagnostics of the
+    // "last step" are all zero — SESPH is not iterative and this scene
+    // (single static-cube fluid, no boundary bodies producing contact
+    // pairs) has no contact stage contributing iterations either.
+    assert_eq!(measurement.total_solver_iterations, 0);
+    assert_eq!(measurement.fluid_solver_iterations, 0);
+    assert_eq!(measurement.rigid_body_contact_solver_iterations, 0);
+    assert_eq!(measurement.fluid_predicted_volume_error, 0.0);
+    assert_eq!(measurement.contact_volume_error, 0.0);
+    assert_eq!(measurement.contact_friction_error, 0.0);
+    assert_eq!(measurement.time_step_wall_clock_time, 0.0);
+
+    // The fluid was sampled from the cube mesh: at least one particle
+    // must be reported as active. The scene contains no boundary, so
+    // no `fluid_depth` definition exists and the depth stays unknown.
+    assert!(
+        measurement.number_of_fluid_particles > 0,
+        "expected sampled fluid particles to be counted"
+    );
+    assert_eq!(measurement.fluid_depth, 0.0);
+
+    // Realized fluid errors of the freshly sampled (rest) lattice: both
+    // metrics are one-sided and non-negative by construction (compression
+    // only, in percent of the rest volume resp. rest density). Their exact
+    // values are not pinned here because surface particles of the
+    // sampled cube deviate slightly from their rest volume, so the
+    // metrics already read a small positive baseline at rest.
+    assert!(measurement.fluid_volume_error >= 0.0);
+    assert!(measurement.fluid_volume_error < 5.0);
+    assert!(measurement.fluid_density_error >= 0.0);
+    assert!(measurement.fluid_density_error < 5.0);
+    assert!(measurement.time >= 0.0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

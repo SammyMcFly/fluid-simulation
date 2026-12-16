@@ -20,6 +20,18 @@ pub enum IntegrationSchemeVariant {
     TakePredicted,
 }
 
+impl std::fmt::Display for IntegrationSchemeVariant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Variant names match the `integration_scheme` TOML key verbatim.
+        match self {
+            Self::ExplicitEuler => write!(f, "ExplicitEuler"),
+            Self::EulerCromer => write!(f, "EulerCromer"),
+            Self::Verlet => write!(f, "Verlet"),
+            Self::TakePredicted => write!(f, "TakePredicted"),
+        }
+    }
+}
+
 pub trait IntegrationScheme: Send + Sync + Default + Clone {
     /// Number of `Fluid::integrator_position_slots` this scheme requires.
     const POSITION_SLOTS: usize = 0;

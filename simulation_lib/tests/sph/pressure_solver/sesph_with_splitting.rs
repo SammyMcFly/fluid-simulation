@@ -38,6 +38,8 @@ fn make_solver_params(stiffness: f64) -> Parameters {
         max_time_increment: 0.001,
         #[cfg(feature = "cfl_time_step")]
         cfl_number: 0.4,
+        #[cfg(feature = "cfl_time_step")]
+        cfl_number_rigid: 0.4,
         fluid: vec![],
         rest_density_grid_spacing: 0.3,
         kernel_support_radius: 1.0,
@@ -402,20 +404,20 @@ impl RigidBodyMotionHandling for MockBoundary {
 // ─── new / measurement_info ─────────────────────────────────────────────
 
 #[test]
-fn new_captures_the_configured_stiffness() {
+fn measurement_info_is_all_zero_after_construction() {
+    // The state equation is solved directly (not iteratively) and reports
+    // no residual, so a fresh SESPHwSplitting surfaces the default
+    // (all-zero) diagnostics. Its `stiffness` is configuration, not a
+    // per-step diagnostic — it is echoed into measurements by
+    // `MeasurementParameters`.
     let solver = SESPHwSplitting::new(&make_solver_params(500.0));
     let info = solver.measurement_info();
-    assert_eq!(info.stiffness, 500.0);
-}
-
-#[test]
-fn measurement_info_reports_default_for_every_other_field() {
-    let solver = SESPHwSplitting::new(&make_solver_params(123.0));
-    let info = solver.measurement_info();
-    assert_eq!(info.target_density_error, 0.0);
-    assert_eq!(info.solver_iterations, 0);
-    assert_eq!(info.relaxation_factor, 0.0);
-    assert_eq!(info.predicted_density_error, 0.0);
+    assert_eq!(info.total_solver_iterations, 0);
+    assert_eq!(info.fluid_solver_iterations, 0);
+    assert_eq!(info.rigid_body_contact_solver_iterations, 0);
+    assert_eq!(info.fluid_predicted_volume_error, 0.0);
+    assert_eq!(info.contact_volume_error, 0.0);
+    assert_eq!(info.contact_friction_error, 0.0);
 }
 
 // ─── resize_scratch ─────────────────────────────────────────────────────
@@ -520,5 +522,8 @@ fn sesph_with_splitting_implements_fluid_solver_and_is_cloneable() {
     assert_implements_fluid_solver::<SESPHwSplitting>();
     let solver = SESPHwSplitting::new(&make_solver_params(100.0));
     let cloned = solver.clone();
-    assert_eq!(cloned.measurement_info().stiffness, 100.0);
+    assert_eq!(
+        cloned.measurement_info().fluid_predicted_volume_error,
+        solver.measurement_info().fluid_predicted_volume_error
+    );
 }

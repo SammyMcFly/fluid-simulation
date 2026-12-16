@@ -45,6 +45,12 @@ pub struct MonolithicLCPSPH {
     pub last_solver_iterations: u32,
     /// Predicted density error as fraction of the rest density, not percent.
     pub predicted_density_error: f64,
+    /// Final contact volume-error merit of the last coupled solve, as a
+    /// fraction of a fluid sample's rest volume (not percent).
+    pub last_contact_volume_error: f64,
+    /// Final contact friction merit of the last coupled solve, in units of
+    /// velocity.
+    pub last_contact_friction_error: f64,
 }
 
 impl MonolithicLCPSPH {
@@ -146,13 +152,19 @@ impl AccelerationScheme for MonolithicLCPSPH {
         }
     }
 
+    /// Return solver-specific measurement data.
+    ///
+    /// The monolithic scheme iterates fluid and contact unknowns in one
+    /// coupled loop, so all three iteration counts coincide; the sequential
+    /// scheme is the only one where they differ.
     fn measurement_info(&self) -> SolverMeasurementInfo {
         SolverMeasurementInfo {
-            target_density_error: self.target_fluid_volume_error * 100.,
-            solver_iterations: self.last_solver_iterations,
-            relaxation_factor: self.relaxation_factor,
-            predicted_density_error: self.predicted_density_error * 100.,
-            ..Default::default()
+            total_solver_iterations: self.last_solver_iterations,
+            fluid_solver_iterations: self.last_solver_iterations,
+            rigid_body_contact_solver_iterations: self.last_solver_iterations,
+            fluid_predicted_volume_error: self.predicted_density_error * 100.,
+            contact_volume_error: self.last_contact_volume_error * 100.,
+            contact_friction_error: self.last_contact_friction_error,
         }
     }
 }
@@ -217,6 +229,12 @@ impl MonolithicLCPSPH {
         let n_b = Self::contact_side(boundary, &mut empty).contact_count();
         let n_f = fluid.len();
         if n_f == 0 && n_b == 0 {
+            // Nothing was solved this step: report an empty solve instead of
+            // the previous step's stale diagnostics.
+            self.last_solver_iterations = 0;
+            self.predicted_density_error = 0.;
+            self.last_contact_volume_error = 0.;
+            self.last_contact_friction_error = 0.;
             return;
         }
         self.fluid_lcp
@@ -407,6 +425,14 @@ impl MonolithicLCPSPH {
 
         self.last_solver_iterations = solver_iteration;
         self.predicted_density_error = fluid_it.fb_pressure(fluid_pr, &fluid.pressure);
+        // `contact_merits` always holds the merits of the final iterate —
+        // they are evaluated before the loop for the convergence check and
+        // re-evaluated at the end of every loop body. The volume merit is
+        // scaled from absolute volume to a fraction of a fluid sample's rest
+        // volume (`rest_density_grid_spacing^3`), matching the scale of
+        // the stored `target_contact_volume_error`.
+        self.last_contact_volume_error = bound_it.contact_merits.pressure * contact_volume_scale;
+        self.last_contact_friction_error = bound_it.contact_merits.friction;
     }
 }
 
@@ -765,7 +791,7 @@ mod tests {
         // far away from everything else (their kernels see only each
         // other), with head-on velocities so the predicted configuration
         // is compressed — negative volume error, and hence positive
-        /// pressure after the first Jacobi candidate.
+        // pressure after the first Jacobi candidate.
         let mut fluid = fluid_cube_with_solver_slots();
         fluid.position[0] = Point3::new(8., 8., 8.);
         fluid.position[1] = Point3::new(8.5, 8., 8.);
@@ -809,5 +835,56 @@ mod tests {
                 .all(|a| a.norm().is_finite())
         );
         assert!(solver.predicted_density_error.is_finite());
+
+        // The degenerated solve reports its diagnostics through
+        // `measurement_info`: the fluid half ran (iterations and a finite
+        // fluid merit), the empty contact half contributes exactly zeros
+        // — no contact cells, hence no contact volume error or friction.
+        let info = solver.measurement_info();
+        assert!(info.total_solver_iterations >= 3);
+        assert_eq!(info.fluid_solver_iterations, info.total_solver_iterations);
+        assert_eq!(
+            info.rigid_body_contact_solver_iterations,
+            info.total_solver_iterations
+        );
+        assert!(info.fluid_predicted_volume_error.is_finite());
+        assert_eq!(info.contact_volume_error, 0.0);
+        assert_eq!(info.contact_friction_error, 0.0);
+    }
+
+    /// The both-sides-empty early return must not leak the diagnostics of
+    /// an earlier step into the next measurement row: an empty system
+    /// reports an empty solve (all zeros).
+    #[test]
+    fn solve_lcp_reports_zeros_when_fluid_and_contact_sides_are_both_empty() {
+        let params = make_solver_params();
+        let mut solver = MonolithicLCPSPH::new(&params);
+        let system_params = make_system_params(0.001);
+
+        // Seed the diagnostics with the non-zero values a previous step
+        // with a non-empty problem could have left behind.
+        solver.last_solver_iterations = 12;
+        solver.predicted_density_error = 0.042;
+        solver.last_contact_volume_error = 0.042;
+        solver.last_contact_friction_error = 0.042;
+
+        // Neither side has any unknown: no fluid particles, and a
+        // boundary handling whose contact side `contact_count()`s empty.
+        let mut empty_fluid = Fluid::new();
+        let mut boundary = MotionOnlyBoundary::default();
+
+        solver.solve_lcp::<CubicBSpline3D>(
+            &mut empty_fluid,
+            &mut boundary,
+            &system_params,
+            TerminationCondition::WithFBTolerance(1e-3),
+            TerminationCondition::WithFBTolerance(1e-3),
+            TerminationCondition::WithFBTolerance(1e-3),
+        );
+
+        assert_eq!(solver.last_solver_iterations, 0);
+        assert_eq!(solver.predicted_density_error, 0.);
+        assert_eq!(solver.last_contact_volume_error, 0.);
+        assert_eq!(solver.last_contact_friction_error, 0.);
     }
 }
