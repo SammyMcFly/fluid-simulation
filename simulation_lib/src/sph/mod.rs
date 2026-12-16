@@ -841,7 +841,7 @@ pub struct SystemParameters {
     pub rest_density_grid_spacing: f64,
     /// Kernel support radius
     pub kernel_support_radius: f64,
-    pub discretizaton_cell_size: f64,
+    pub cubic_serendipity_cell_size: f64,
     pub fluid_viscosity: f64,
     pub boundary_viscosity: f64,
     pub boundary_pressure_acceleration_weighting: f64,
@@ -886,7 +886,7 @@ impl SystemParameters {
             kernel_support_radius,
             disable_particles_below,
             rest_density_grid_spacing,
-            discretizaton_cell_size,
+            cubic_serendipity_cell_size: discretizaton_cell_size,
             fluid_viscosity,
             boundary_viscosity,
             boundary_pressure_acceleration_weighting,

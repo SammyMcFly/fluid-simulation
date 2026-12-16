@@ -49,7 +49,7 @@ const BOUNDARY_SIGNED_DISTANCE_MARGIN: f64 = 3.1;
 pub struct VmParameters {
     /// Cell size of cubic serendipity field discretization of
     /// signed distance field and volume map.
-    pub discretization_cell_size: f64,
+    pub cubic_serendipity_cell_size: f64,
 
     /// Degree of the Gauss–Legendre quadrature rule used to build volume
     /// maps and signed-distance fields (`VolumeMapBoundary`).
@@ -76,7 +76,7 @@ pub struct VmParameters {
 impl Default for VmParameters {
     fn default() -> Self {
         Self {
-            discretization_cell_size: 4.0,
+            cubic_serendipity_cell_size: 4.0,
             volume_map_quadrature_degree: 30,
             contact_quadrature_degree: 4,
             contact_cell_size_factor: 0.5,
@@ -240,7 +240,7 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                  one-sided slab; expect leaks"
             );
         }
-        let dx = rest_density_grid_spacing * self.numerics.discretization_cell_size;
+        let dx = rest_density_grid_spacing * self.numerics.cubic_serendipity_cell_size;
         let fields = DiscretizedBoundaryFields::new(
             trimesh,
             dx,
@@ -656,7 +656,7 @@ impl<B: BroadPhaseCD> RigidBodyMotionHandling for VolumeMapBoundary<B> {
         let global_center_of_mass = Point3::from(Vector3::from(boundary.translation))
             + orientation.transform_vector(&local_com_vec);
         // discretize the mesh
-        let dx = rest_density_grid_spacing * self.numerics.discretization_cell_size;
+        let dx = rest_density_grid_spacing * self.numerics.cubic_serendipity_cell_size;
         let fields = DiscretizedBoundaryFields::new(
             trimesh,
             dx,
@@ -2263,7 +2263,7 @@ mod tests {
     #[test]
     fn configure_stores_the_numerics() {
         let numerics = VmParameters {
-            discretization_cell_size: 4.0,
+            cubic_serendipity_cell_size: 4.0,
             volume_map_quadrature_degree: 12,
             contact_quadrature_degree: 2,
             contact_cell_size_factor: 0.25,

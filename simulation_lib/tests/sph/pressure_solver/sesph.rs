@@ -73,7 +73,7 @@ fn make_system_params(
             0.001,
             rest_density_grid_spacing,
             kernel_support_radius,
-            4.0, // discretizaton_cell_size
+            4.0, // cubic_serendipity_cell_size
             -1e9,
             0.0,
             0.0,
@@ -89,7 +89,7 @@ fn make_system_params(
             0.4, // cfl_number_rigid
             rest_density_grid_spacing,
             kernel_support_radius,
-            4.0, // discretizaton_cell_size
+            4.0, // cubic_serendipity_cell_size
             -1e9,
             0.0,
             0.0,

@@ -330,7 +330,7 @@ impl<
         let mut boundary = {
             let mut boundary = B::new();
             boundary.configure(&VmParameters {
-                discretization_cell_size: params.cubic_serendipity_cell_size,
+                cubic_serendipity_cell_size: params.cubic_serendipity_cell_size,
                 volume_map_quadrature_degree: params.gauss_legendre_quadrature_degree,
                 contact_quadrature_degree: params.contact_handling_gauss_legendre_quadrature_degree,
                 contact_cell_size_factor: params.contact_cell_size_factor,
@@ -514,7 +514,7 @@ impl<
             cfl_number_rigid: params.cfl_number_rigid,
             rest_density_grid_spacing: params.rest_density_grid_spacing,
             kernel_support_radius: params.kernel_support_radius,
-            discretizaton_cell_size: params.cubic_serendipity_cell_size,
+            cubic_serendipity_cell_size: params.cubic_serendipity_cell_size,
             fluid_viscosity: params.fluid_viscosity,
             boundary_viscosity: params.boundary_viscosity,
             boundary_pressure_acceleration_weighting: params
