@@ -574,7 +574,8 @@ mod tests {
     fn fluid_cube_with_solver_slots() -> Fluid {
         let mesh = cube_trimesh(2.0);
         let mut fluid = Fluid::new();
-        fluid.add_samples(&mesh, 0, 1000.0, 0.5);
+        fluid.add_samples(&mesh, 0, 1000.0, 0.5)
+            .expect("fixture samples a volume");
         // `add_samples` leaves `volume` at 0 (live values are established
         // from kernel sums by the system each step); give every sample
         // its rest volume so `1 - rest/volume` starts at exactly 0.

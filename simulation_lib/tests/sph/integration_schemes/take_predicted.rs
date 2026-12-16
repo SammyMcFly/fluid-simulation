@@ -56,7 +56,8 @@ fn cube_trimesh(side: f64) -> TriMesh {
 fn fluid_with_at_least(min_n: usize) -> Fluid {
     let mesh = cube_trimesh(4.0);
     let mut fluid = Fluid::new();
-    fluid.add_samples(&mesh, 0, 1000.0, 0.5);
+    fluid.add_samples(&mesh, 0, 1000.0, 0.5)
+        .expect("fixture samples a volume");
     assert!(
         fluid.len() >= min_n,
         "expected at least {min_n} sampled particles, got {}",

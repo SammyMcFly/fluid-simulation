@@ -43,6 +43,12 @@ pub enum SetupError {
     #[error(transparent)]
     Mesh(#[from] crate::utilities::triangle_mesh::MeshError),
 
+    /// A [[fluid]] region could not be volume-sampled: its mesh was
+    /// built without pseudo-normal data, or no grid node of
+    /// `rest_density_grid_spacing` fell inside it.
+    #[error(transparent)]
+    Sampling(#[from] crate::utilities::sampling::SamplingError),
+
     /// A `mesh` key in `[[fluid]]`, `[[boundary.static]]` or
     /// `[[boundary.dynamic]]` does not match any key in `Scene::meshes`.
     #[error("mesh '{0}' is referenced but not defined in [meshes]")]
@@ -307,7 +313,7 @@ impl<
                         .get(&f.fluid_id)
                         .ok_or(SetupError::UndefinedFluidId(f.fluid_id))?,
                     params.rest_density_grid_spacing,
-                );
+                )?;
             }
             if fluid.is_empty() {
                 tracing::warn!("No fluid is present in simulation.");
@@ -791,7 +797,8 @@ mod tests {
     fn continue_from_checkpoint_resizes_slots_before_first_update() {
         let mesh = cube_trimesh(4.0);
         let mut fluid = Fluid::new();
-        fluid.add_samples(&mesh, 0, 1000.0, 0.5);
+        fluid.add_samples(&mesh, 0, 1000.0, 0.5)
+            .expect("fixture samples a volume");
         assert!(
             !fluid.is_empty(),
             "fixture must sample at least one particle"

@@ -5,7 +5,42 @@ use parry3d_f64::math::Vec3;
 use parry3d_f64::query::PointQuery;
 use parry3d_f64::shape::TriMesh;
 
-pub fn sample_volume_shifted(mesh: &TriMesh, spacing: f64) -> Vec<Point3<f64>> {
+/// Errors of [`sample_volume_shifted`]: volume sampling is only
+/// meaningful for closed, oriented meshes and silently returns boundary
+/// points or nothing otherwise.
+#[derive(Debug, thiserror::Error)]
+pub enum SamplingError {
+    /// The mesh carries no pseudo-normal data. parry's
+    /// `TriMesh::contains_local_point` then degenerates to an
+    /// on-surface epsilon test: only grid nodes lying *exactly* on the
+    /// boundary would be accepted — and for spacings that are not
+    /// exactly representable in binary, not a single one is.
+    #[error("mesh has no pseudo-normal data; build it with the production TriMeshFlags (cf. MeshContainer::try_trimesh)")]
+    MeshWithoutPseudoNormals,
+
+    /// No grid node fell inside the mesh (e.g. the spacing is coarser
+    /// than the mesh extent).
+    #[error("volume sampling at spacing {spacing} produced zero interior points")]
+    EmptySampledRegion { spacing: f64 },
+}
+
+/// Samples the interior of `mesh` on a regular grid with the given
+/// spacing, half-shifted against the mesh bounds, with every second
+/// z-layer shifted by half a spacing in x for a denser packing.
+///
+/// # Errors
+///
+/// Returns [`SamplingError::MeshWithoutPseudoNormals`] if the mesh was
+/// built without topological flags (see `MeshContainer::try_trimesh`),
+/// and [`SamplingError::EmptySampledRegion`] if no grid node lies
+/// inside the mesh.
+pub fn sample_volume_shifted(
+    mesh: &TriMesh,
+    spacing: f64,
+) -> Result<Vec<Point3<f64>>, SamplingError> {
+    if mesh.pseudo_normals().is_none() {
+        return Err(SamplingError::MeshWithoutPseudoNormals);
+    }
     let aabb = mesh.local_aabb();
     let mut points: Vec<nalgebra::OPoint<f64, nalgebra::Const<3>>> = Vec::new();
 
@@ -29,7 +64,10 @@ pub fn sample_volume_shifted(mesh: &TriMesh, spacing: f64) -> Vec<Point3<f64>> {
         }
         x += spacing;
     }
-    points
+    if points.is_empty() {
+        return Err(SamplingError::EmptySampledRegion { spacing });
+    }
+    Ok(points)
 }
 
 /// Samples the interior of a triangle with an approximately uniform, isotropic grid
@@ -368,5 +406,85 @@ mod tests {
         );
 
         assert_eq!(via_mesh.len(), direct.len());
+    }
+
+    // ─── sample_volume_shifted ───────────────────────────────────────
+
+    fn cube_positions(side: f64) -> Vec<Vec3> {
+        let h = side / 2.0;
+        vec![
+            Vec3::new(h, h, h),
+            Vec3::new(h, h, -h),
+            Vec3::new(h, -h, h),
+            Vec3::new(h, -h, -h),
+            Vec3::new(-h, h, h),
+            Vec3::new(-h, h, -h),
+            Vec3::new(-h, -h, h),
+            Vec3::new(-h, -h, -h),
+        ]
+    }
+
+    fn cube_indices() -> Vec<[u32; 3]> {
+        vec![
+            [4, 2, 0],
+            [2, 7, 3],
+            [6, 5, 7],
+            [1, 7, 5],
+            [0, 3, 1],
+            [4, 1, 5],
+            [4, 6, 2],
+            [2, 6, 7],
+            [6, 4, 5],
+            [1, 3, 7],
+            [0, 2, 3],
+            [4, 0, 1],
+        ]
+    }
+
+    #[test]
+    fn sample_volume_shifted_rejects_meshes_without_pseudo_normals() {
+        // A bare `TriMesh::new` computes no pseudo-normals; without them
+        // parry's contains_local_point only accepts points lying exactly
+        // on the surface, which volume sampling must refuse rather than
+        // silently return boundary points (or nothing at all).
+        let mesh = TriMesh::new(cube_positions(4.0), cube_indices()).expect("valid cube mesh");
+        let result = sample_volume_shifted(&mesh, 0.5);
+        assert!(matches!(
+            result,
+            Err(SamplingError::MeshWithoutPseudoNormals)
+        ));
+
+        let flagged = TriMesh::with_flags(
+            cube_positions(4.0),
+            cube_indices(),
+            parry3d_f64::shape::TriMeshFlags::ORIENTED
+                | parry3d_f64::shape::TriMeshFlags::MERGE_DUPLICATE_VERTICES
+                | parry3d_f64::shape::TriMeshFlags::FIX_INTERNAL_EDGES,
+        )
+        .expect("valid flagged cube mesh");
+        assert!(
+            matches!(sample_volume_shifted(&flagged, 0.5), Ok(points) if !points.is_empty()),
+            "the same cube with production flags must sample its volume"
+        );
+    }
+
+    #[test]
+    fn sample_volume_shifted_rejects_regions_that_contain_no_grid_node() {
+        let mesh = TriMesh::with_flags(
+            cube_positions(4.0),
+            cube_indices(),
+            parry3d_f64::shape::TriMeshFlags::ORIENTED
+                | parry3d_f64::shape::TriMeshFlags::MERGE_DUPLICATE_VERTICES
+                | parry3d_f64::shape::TriMeshFlags::FIX_INTERNAL_EDGES,
+        )
+        .expect("valid flagged cube mesh");
+        // A spacing coarser than the cube: no grid node falls inside.
+        let result = sample_volume_shifted(&mesh, 100.0);
+        match result {
+            Err(SamplingError::EmptySampledRegion { spacing }) => {
+                assert_eq!(spacing, 100.0);
+            }
+            other => panic!("expected EmptySampledRegion, got {other:?}"),
+        }
     }
 }

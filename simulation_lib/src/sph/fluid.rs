@@ -11,7 +11,7 @@ use splashsurf_lib::{SpatialDecomposition, SurfaceReconstruction, reconstruct_su
 
 use crate::neighbor_search::{NeighborList, NeighborSearch};
 use crate::utilities::{
-    sampling::sample_volume_shifted,
+    sampling::{sample_volume_shifted, SamplingError},
     triangle_mesh::{RenderMesh, RenderVertex},
 };
 
@@ -90,14 +90,25 @@ impl Fluid {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Samples the interior of the `fluid` mesh on a grid of
+    /// `rest_density_grid_spacing` and extends `self` with the new
+    /// particles. Each particle's rest volume is the grid spacing cubed
+    /// and its mass `rest_density * rest_volume`.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`SamplingError`] when the mesh carries no
+    /// pseudo-normal data (volume containment not testable) or when no
+    /// grid node lies inside the mesh.
     pub fn add_samples(
         &mut self,
         fluid: &TriMesh,
         fluid_id: u32,
         rest_density: f64,
         rest_density_grid_spacing: f64,
-    ) {
-        let position = sample_volume_shifted(fluid, rest_density_grid_spacing);
+    ) -> Result<(), SamplingError> {
+        let position = sample_volume_shifted(fluid, rest_density_grid_spacing)?;
         let rest_volume = rest_density_grid_spacing.powi(3);
         let mass = rest_density * rest_volume;
         let len = position.len();
@@ -119,6 +130,7 @@ impl Fluid {
             solver_acceleration_slots: Vec::new(),
         };
         self.extend(fluid);
+        Ok(())
     }
 
     /// (Re-)sizes the per-role scratch slot pools to [Self::total_len], according to

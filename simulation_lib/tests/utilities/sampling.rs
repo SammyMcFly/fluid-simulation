@@ -7,7 +7,9 @@ use nalgebra::Point3;
 use parry3d_f64::math::Vec3;
 use parry3d_f64::query::PointQuery;
 use parry3d_f64::shape::{TriMesh, TriMeshFlags};
-use simulation_lib::utilities::sampling::{sample_triangle_mesh_surface, sample_volume_shifted};
+use simulation_lib::utilities::sampling::{
+    sample_triangle_mesh_surface, sample_volume_shifted, SamplingError,
+};
 
 /// Axis-aligned cube of side length 2, centered at the origin, outward-facing winding.
 fn cube_trimesh() -> TriMesh {
@@ -50,13 +52,18 @@ fn cube_trimesh() -> TriMesh {
 #[test]
 fn sample_volume_shifted_returns_nonempty_for_reasonable_spacing() {
     let mesh = cube_trimesh();
-    assert!(!sample_volume_shifted(&mesh, 0.5).is_empty());
+    assert!(
+        !sample_volume_shifted(&mesh, 0.5)
+            .expect("reasonable spacing samples the cube")
+            .is_empty()
+    );
 }
 
 #[test]
 fn sample_volume_shifted_all_points_are_inside_the_mesh() {
     let mesh = cube_trimesh();
-    let points = sample_volume_shifted(&mesh, 0.4);
+    let points =
+        sample_volume_shifted(&mesh, 0.4).expect("reasonable spacing samples the cube");
     assert!(!points.is_empty());
     for p in &points {
         assert!(
@@ -70,7 +77,7 @@ fn sample_volume_shifted_all_points_are_inside_the_mesh() {
 fn sample_volume_shifted_all_points_lie_within_mesh_aabb() {
     let mesh = cube_trimesh();
     let aabb = mesh.local_aabb();
-    for p in sample_volume_shifted(&mesh, 0.3) {
+    for p in sample_volume_shifted(&mesh, 0.3).expect("reasonable spacing samples the cube") {
         assert!(p.x >= aabb.mins.x && p.x <= aabb.maxs.x);
         assert!(p.y >= aabb.mins.y && p.y <= aabb.maxs.y);
         assert!(p.z >= aabb.mins.z && p.z <= aabb.maxs.z);
@@ -80,23 +87,32 @@ fn sample_volume_shifted_all_points_lie_within_mesh_aabb() {
 #[test]
 fn sample_volume_shifted_finer_spacing_yields_more_points() {
     let mesh = cube_trimesh();
-    let coarse = sample_volume_shifted(&mesh, 0.6);
-    let fine = sample_volume_shifted(&mesh, 0.2);
+    let coarse =
+        sample_volume_shifted(&mesh, 0.6).expect("reasonable spacing samples the cube");
+    let fine =
+        sample_volume_shifted(&mesh, 0.2).expect("reasonable spacing samples the cube");
     assert!(fine.len() > coarse.len());
 }
 
 #[test]
-fn sample_volume_shifted_spacing_larger_than_mesh_yields_few_or_no_points() {
+fn sample_volume_shifted_errors_when_no_grid_node_lies_inside() {
     let mesh = cube_trimesh(); // side length 2
-    assert!(sample_volume_shifted(&mesh, 100.0).len() <= 1);
+    // Formerly `spacing_larger_than_mesh_yields_few_or_no_points`,
+    // asserting `len() <= 1`: since volume sampling returns Result, the
+    // empty case is now a hard error instead of a silently empty fluid
+    // (spacing 100 never places any grid node inside the side-2 cube).
+    match sample_volume_shifted(&mesh, 100.0) {
+        Err(SamplingError::EmptySampledRegion { spacing }) => assert_eq!(spacing, 100.0),
+        other => panic!("expected EmptySampledRegion, got {other:?}"),
+    }
 }
 
 #[test]
 fn sample_volume_shifted_is_deterministic() {
     let mesh = cube_trimesh();
     assert_eq!(
-        sample_volume_shifted(&mesh, 0.3),
-        sample_volume_shifted(&mesh, 0.3)
+        sample_volume_shifted(&mesh, 0.3).expect("reasonable spacing samples the cube"),
+        sample_volume_shifted(&mesh, 0.3).expect("reasonable spacing samples the cube")
     );
 }
 
