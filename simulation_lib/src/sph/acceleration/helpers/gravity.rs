@@ -99,7 +99,7 @@ pub fn add_gravity_acceleration<B: BoundaryHandling>(
 mod tests {
     use nalgebra::Point3;
     use parry3d_f64::math::Vec3;
-    use parry3d_f64::shape::TriMesh;
+    use parry3d_f64::shape::{TriMesh, TriMeshFlags};
 
     use super::*;
     use crate::iteration::FeatureIter;
@@ -142,7 +142,18 @@ mod tests {
             [0, 2, 3],
             [4, 0, 1],
         ];
-        TriMesh::new(positions, indices).expect("valid cube mesh")
+        // Production flags (`utilities/triangle_mesh.rs`): they give the
+        // TriMesh pseudo-normals, without which parry's volume containment
+        // degenerates to an on-surface test and `add_samples` would return
+        // boundary points instead of a volume lattice.
+        TriMesh::with_flags(
+            positions,
+            indices,
+            TriMeshFlags::ORIENTED
+                | TriMeshFlags::MERGE_DUPLICATE_VERTICES
+                | TriMeshFlags::FIX_INTERNAL_EDGES,
+        )
+        .expect("valid cube mesh")
     }
 
     /// Builds a `Fluid` with at least `min_n` sampled particles via the
