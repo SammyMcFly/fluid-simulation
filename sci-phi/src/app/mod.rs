@@ -3,6 +3,7 @@ mod inspector;
 mod notifications;
 mod pages;
 mod playback;
+mod playback_profiler;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ use cosmic::{prelude::*, theme};
 use pages::plotting::PlottingSettings;
 use pages::simulation::SimulationSettings;
 use playback::{FrameControl, InstanceStore, PlaybackControls, StagingResult};
+use playback_profiler::PlaybackProfiler;
 use rendering_lib::colormap::Colormap;
 use rendering_lib::cut::CutAxis;
 use rendering_lib::primitive::ScreenshotTarget;
@@ -85,6 +87,11 @@ pub struct AppModel {
     instances: InstanceStore,
     frame: FrameControl,
     playback: PlaybackControls,
+    /// Playback-loop diagnostics (SensorPlane performance analysis):
+    /// staging/rebuild timings and a backlog estimate of the CameraTick
+    /// loop; emits `playback-stats` log lines roughly once a second while
+    /// playback is staging.
+    playback_profiler: PlaybackProfiler,
     last_tick: std::time::Instant,
     // Backend communication
     to_worker: crossbeam::channel::Sender<WorkerCommand>,
@@ -283,6 +290,12 @@ impl cosmic::Application for AppModel {
         let sim_settings = SimulationSettings::from(&with_info);
         let playback = PlaybackControls::new(args.resume, sim_settings.discard_past);
 
+        // Playback-loop diagnostics: the redraw probe in the event
+        // listener must be a non-capturing `fn` (listen_raw takes a fn
+        // pointer), so it counts into a process-wide counter; install
+        // it and hand it to the profiler below.
+        let redraws = playback_profiler::install_redraw_counter();
+
         // Construct the app model with the runtime's core.
         let mut app = AppModel {
             core,
@@ -314,6 +327,11 @@ impl cosmic::Application for AppModel {
             frame: FrameControl::default(),
             instances: InstanceStore::default(),
             playback,
+            playback_profiler: PlaybackProfiler::new(
+                redraws,
+                std::time::Duration::from_secs(1),
+                std::time::Instant::now(),
+            ),
             last_tick: std::time::Instant::now(),
             to_worker: to_worker_tx,
             from_worker: from_worker_rx,
@@ -457,11 +475,24 @@ impl cosmic::Application for AppModel {
     fn subscription(&self) -> Subscription<Self::Message> {
         // Camera tick already polls the worker channel
         Subscription::batch(vec![
-            // `listen_raw` (not `listen_with`) is needed because
-            // `RedrawRequested` events are forwarded as messages, which
-            // `listen_with` filters out. The listener must be a
-            // non-capturing closure (listen_* take fn pointers).
+            // `listen_raw` (not `listen_with`) is needed because the
+            // profiler's redraw probe counts `RedrawRequested` events,
+            // which `listen_with` filters out. The listener must be a
+            // non-capturing closure (listen_* take fn pointers), so the
+            // probe counts into the process-wide counter instead of
+            // captured app state.
             cosmic::iced::event::listen_raw(|event, _status, window_id| {
+                // Playback profiler redraw probe: count rendered frames.
+                // Counted via an atomic (not a Message) so the probe adds
+                // no traffic to the loop it measures.
+                if matches!(
+                    event,
+                    cosmic::iced::event::Event::Window(
+                        cosmic::iced::window::Event::RedrawRequested(_)
+                    )
+                ) {
+                    playback_profiler::record_window_redraw();
+                }
                 match event {
                     cosmic::iced::event::Event::Window(
                         cosmic::iced::window::Event::CloseRequested,
@@ -658,6 +689,12 @@ impl cosmic::Application for AppModel {
             },
 
             Message::CameraTick => {
+                // Playback profiler: record the start of this tick's
+                // handling; the gap to the previous tick shows whether
+                // the loop keeps up with the subscription period.
+                let tick_started = std::time::Instant::now();
+                self.playback_profiler.record_tick(tick_started);
+
                 // Clear screenshot request (was consumed by this frame's draw())
                 // Only clear screenshot request once the pipeline has consumed it
                 if self.simulation_page.is_screenshot_done() {
@@ -718,6 +755,15 @@ impl cosmic::Application for AppModel {
                         .send(WorkerCommand::AddTimeStepsToCompute(discarded));
                 }
 
+                // Playback profiler: close this tick's record and emit the
+                // summary line when the reporting window is due (the stats
+                // go to the log; nothing else consumes them here).
+                self.playback_profiler
+                    .record_tick_handled(tick_started.elapsed());
+                let _ = self
+                    .playback_profiler
+                    .maybe_report(std::time::Instant::now());
+
                 // Return task if one was produced (e.g. window::close)
                 if let Some(t) = task {
                     return t;
@@ -746,12 +792,20 @@ impl cosmic::Application for AppModel {
                         self.playback.is_playing_forward(),
                         self.rendering.as_ref().is_some_and(|r| r.active),
                     );
+                    // Playback profiler: measure this staging call and how
+                    // many timesteps it advanced (catch-up skips included).
+                    let steps_before = self.instances.current_time_step_number();
+                    let staging_started = std::time::Instant::now();
                     let result = self.instances.stage_next(
                         action,
                         self.playback.is_playing_forward(),
                         self.playback.is_looped(),
                         self.playback.discard_past,
                     );
+                    let staging_elapsed = staging_started.elapsed();
+                    let steps_staged = steps_before
+                        .zip(self.instances.current_time_step_number())
+                        .map_or(0, |(before, after)| before.abs_diff(after));
                     match result {
                         StagingResult::Initialized => {
                             self.frame.rendering_new_sim_state_now();
@@ -806,11 +860,23 @@ impl cosmic::Application for AppModel {
                         StagingResult::Uninitialized => {}
                     }
 
+                    // Playback profiler: count only stagings that actually
+                    // staged a timestep (`frame_new` is set by exactly those
+                    // staging results), so paused playback stays silent.
+                    if frame_new {
+                        self.playback_profiler
+                            .record_staging(staging_elapsed, steps_staged);
+                    }
                 }
 
                 // 5. Rebuild scene if new frame
                 if frame_new {
+                    // Playback profiler: one full scene remesh (includes
+                    // the SensorPlane rebuild under measurement).
+                    let rebuild_started = std::time::Instant::now();
                     self.rebuild_scene();
+                    self.playback_profiler
+                        .record_rebuild(rebuild_started.elapsed());
 
                     // In rendering mode: request screenshot for every new frame
                     if let Some(ref mut rendering) = self.rendering

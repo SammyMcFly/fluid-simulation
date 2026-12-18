@@ -238,6 +238,21 @@ impl InstanceStore {
         }
     }
 
+    /// Number of the timestep currently staged for rendering, or `None`
+    /// while playback is inactive.
+    ///
+    /// Measurement helper for the playback profiler: the absolute
+    /// difference of two values taken around `stage_next` gives the
+    /// number of timesteps one staging call advanced (loop wraparounds
+    /// aside).
+    pub fn current_time_step_number(&self) -> Option<u64> {
+        if self.active && !self.info_buffer.is_empty() {
+            Some(self.info_buffer[self.current_index].time_step_number)
+        } else {
+            None
+        }
+    }
+
     pub fn get_time_inc(&self) -> f32 {
         if self.active {
             self.info_buffer[self.current_index]
