@@ -348,7 +348,11 @@ impl InstanceStore {
 
     fn activate(&mut self, discard_past: bool) -> usize {
         self.active = true;
-        if discard_past { self.discard_past() } else { 0 }
+        if discard_past {
+            self.discard_past()
+        } else {
+            0
+        }
     }
 
     /// Determine what to stage next based on playback action.

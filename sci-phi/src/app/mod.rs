@@ -131,6 +131,9 @@ pub enum Message {
     Viewport(ViewportEvent),
     // Camera tick (from subscription)
     CameraTick,
+    // Rendered frame (from subscription); drives playback staging and
+    // the scene rebuild
+    RedrawRequested,
     SetFluidVisualization(usize),
     SetFluidQuantity(usize),
     SetSensorPlaneQuantity(usize),
@@ -454,11 +457,22 @@ impl cosmic::Application for AppModel {
     fn subscription(&self) -> Subscription<Self::Message> {
         // Camera tick already polls the worker channel
         Subscription::batch(vec![
-            cosmic::iced::event::listen_with(|event, _status, window_id| match event {
-                cosmic::iced::event::Event::Window(cosmic::iced::window::Event::CloseRequested) => {
-                    Some(Message::ClosePressed(window_id))
+            // `listen_raw` (not `listen_with`) is needed because
+            // `RedrawRequested` events are forwarded as messages, which
+            // `listen_with` filters out. The listener must be a
+            // non-capturing closure (listen_* take fn pointers).
+            cosmic::iced::event::listen_raw(|event, _status, window_id| {
+                match event {
+                    cosmic::iced::event::Event::Window(
+                        cosmic::iced::window::Event::CloseRequested,
+                    ) => Some(Message::ClosePressed(window_id)),
+                    // One message per rendered frame; the handler stages
+                    // exactly what the upcoming draw will present.
+                    cosmic::iced::event::Event::Window(
+                        cosmic::iced::window::Event::RedrawRequested(_),
+                    ) => Some(Message::RedrawRequested),
+                    _ => None,
                 }
-                _ => None,
             }),
             cosmic::iced::time::every(std::time::Duration::from_millis(16))
                 .map(|_| Message::CameraTick),
@@ -669,14 +683,8 @@ impl cosmic::Application for AppModel {
                     }
                 }
 
-                // 3. Check if rendering mode is waiting for screenshot completion
-                let rendering_blocked = if let Some(ref rendering) = self.rendering {
-                    rendering.active
-                        && rendering.awaiting_capture
-                        && !self.simulation_page.is_screenshot_done()
-                } else {
-                    false
-                };
+                // Staging runs in the `RedrawRequested` handler; this poll
+                // only retires completed screenshot captures.
 
                 // If rendering completed capture, mark ready for next frame
                 if let Some(ref mut rendering) = self.rendering
@@ -696,6 +704,39 @@ impl cosmic::Application for AppModel {
                         }
                     }
                 }
+
+                self.inspector.update_info(
+                    self.instances.get_current_time_step_info(),
+                    self.instances.remaining_buffer_len(),
+                );
+
+                // 6. Request more timesteps when discarding past
+                let discarded = self.frame.get_and_reset_time_steps_discarded();
+                if discarded > 0 {
+                    let _ = self
+                        .to_worker
+                        .send(WorkerCommand::AddTimeStepsToCompute(discarded));
+                }
+
+                // Return task if one was produced (e.g. window::close)
+                if let Some(t) = task {
+                    return t;
+                }
+            }
+            Message::RedrawRequested => {
+                // One message per rendered window frame: whatever is
+                // staged and rebuilt here is what the next draw presents,
+                // so no rebuild goes without a following render.
+                let mut task: Option<Task<cosmic::Action<Message>>> = None;
+
+                // Check if rendering mode is waiting for screenshot completion
+                let rendering_blocked = if let Some(ref rendering) = self.rendering {
+                    rendering.active
+                        && rendering.awaiting_capture
+                        && !self.simulation_page.is_screenshot_done()
+                } else {
+                    false
+                };
 
                 // 4. Playback tick
                 let mut frame_new = false;
@@ -764,6 +805,7 @@ impl cosmic::Application for AppModel {
                         }
                         StagingResult::Uninitialized => {}
                     }
+
                 }
 
                 // 5. Rebuild scene if new frame
@@ -831,20 +873,8 @@ impl cosmic::Application for AppModel {
                     }
                 }
 
-                self.inspector.update_info(
-                    self.instances.get_current_time_step_info(),
-                    self.instances.remaining_buffer_len(),
-                );
-
-                // 6. Request more timesteps when discarding past
-                let discarded = self.frame.get_and_reset_time_steps_discarded();
-                if discarded > 0 {
-                    let _ = self
-                        .to_worker
-                        .send(WorkerCommand::AddTimeStepsToCompute(discarded));
-                }
-
-                // Return task if one was produced (e.g. window::close)
+                // Return task if one was produced (e.g. window::close after
+                // the configured finish time in rendering mode)
                 if let Some(t) = task {
                     return t;
                 }
