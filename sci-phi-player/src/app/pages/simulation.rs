@@ -610,6 +610,8 @@ pub enum SensorPlaneQuantityOption {
     KineticEnergy,
     SignedDistanceToClosestBoundary,
     SignedDistanceGradientNorm,
+    SignedDistanceGradientPolar,
+    SignedDistanceGradientAzimuth,
     BoundaryVolumeContribution,
     RigidBodyIntersectionVolumeDensity,
     ContactCellPressure,
@@ -638,6 +640,10 @@ impl SensorPlaneQuantityOption {
                 fl!("quantity", "signed-distance-to-closest-boundary")
             }
             Self::SignedDistanceGradientNorm => fl!("quantity", "signed-distance-gradient-norm"),
+            Self::SignedDistanceGradientPolar => fl!("quantity", "signed-distance-gradient-polar"),
+            Self::SignedDistanceGradientAzimuth => {
+                fl!("quantity", "signed-distance-gradient-azimuth")
+            }
             Self::BoundaryVolumeContribution => fl!("quantity", "boundary-volume-contribution"),
             Self::RigidBodyIntersectionVolumeDensity => {
                 fl!("quantity", "intersection-volume-density")
@@ -669,6 +675,12 @@ impl SensorPlaneQuantityOption {
             Self::SignedDistanceGradientNorm => {
                 ScalarSensorPlaneQuantity::SignedDistanceGradientNorm
             }
+            Self::SignedDistanceGradientPolar => {
+                ScalarSensorPlaneQuantity::SignedDistanceGradientPolar
+            }
+            Self::SignedDistanceGradientAzimuth => {
+                ScalarSensorPlaneQuantity::SignedDistanceGradientAzimuth
+            }
             Self::BoundaryVolumeContribution => {
                 ScalarSensorPlaneQuantity::BoundaryVolumeContribution
             }
@@ -693,6 +705,12 @@ impl SensorPlaneQuantityOption {
             }
             ScalarSensorPlaneQuantity::SignedDistanceGradientNorm => {
                 Self::SignedDistanceGradientNorm
+            }
+            ScalarSensorPlaneQuantity::SignedDistanceGradientPolar => {
+                Self::SignedDistanceGradientPolar
+            }
+            ScalarSensorPlaneQuantity::SignedDistanceGradientAzimuth => {
+                Self::SignedDistanceGradientAzimuth
             }
             ScalarSensorPlaneQuantity::BoundaryVolumeContribution => {
                 Self::BoundaryVolumeContribution

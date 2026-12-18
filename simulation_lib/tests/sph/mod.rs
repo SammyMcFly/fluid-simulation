@@ -512,6 +512,38 @@ fn get_quantity_at_positions_returns_finite_values_of_matching_length() {
 }
 
 #[test]
+fn signed_distance_gradient_angle_quantities_are_wired_through_the_system_interface() {
+    // Wiring smoke test: `minimal_fluid_scene` defines no boundary
+    // object, hence no SDF-capable one — the closest-boundary selection
+    // in the angle quantities never fires and both yield their initial
+    // 0. That pins the end-to-end dispatch (enum variant -> match arm
+    // -> quantity function -> system trait -> f32) for the new variants;
+    // the angle formulas themselves are unit-tested in `sph::quantities`.
+    let dir = unique_temp_dir();
+    let (scene, params) = minimal_fluid_scene(&dir);
+    let mut system = build_system(&scene, &params);
+
+    let query_positions = system.get_fluid_pos();
+    let subset = &query_positions[0..1];
+
+    for quantity in [
+        ScalarSensorPlaneQuantity::SignedDistanceGradientPolar,
+        ScalarSensorPlaneQuantity::SignedDistanceGradientAzimuth,
+    ] {
+        let angles = system.get_quantity_at_positions(&quantity, subset);
+        assert_eq!(angles.len(), 1, "length mismatch for {quantity:?}");
+        assert!(angles[0].is_finite(), "non-finite value for {quantity:?}");
+        assert!(
+            angles[0] == 0.0,
+            "expected 0 without SDF boundary, got {} for {quantity:?}",
+            angles[0]
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn get_quantity_at_positions_on_an_empty_position_slice_returns_empty() {
     let dir = unique_temp_dir();
     let (scene, params) = minimal_fluid_scene(&dir);

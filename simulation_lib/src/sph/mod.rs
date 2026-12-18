@@ -36,7 +36,8 @@ use crate::sph::boundary_handling::{
 use crate::sph::quantities::{
     get_boundary_volume_contribution, get_contact_cell_friction_norm, get_contact_cell_pressure,
     get_density, get_density_error, get_kinetic_energy, get_pressure,
-    get_rigid_body_intersection_volume_density, get_signed_distance_gradient_norm,
+    get_rigid_body_intersection_volume_density, get_signed_distance_gradient_azimuth,
+    get_signed_distance_gradient_norm, get_signed_distance_gradient_polar,
     get_signed_distance_to_closest_boundary, get_speed,
 };
 use crate::utilities::triangle_mesh::RenderMesh;
@@ -386,6 +387,14 @@ impl<
             ScalarSensorPlaneQuantity::SignedDistanceGradientNorm => {
                 get_signed_distance_gradient_norm(&mut q, positions, &self.boundary);
                 q.iter().map(|speed| *speed as f32).collect()
+            }
+            ScalarSensorPlaneQuantity::SignedDistanceGradientPolar => {
+                get_signed_distance_gradient_polar(&mut q, positions, &self.boundary);
+                q.iter().map(|angle| *angle as f32).collect()
+            }
+            ScalarSensorPlaneQuantity::SignedDistanceGradientAzimuth => {
+                get_signed_distance_gradient_azimuth(&mut q, positions, &self.boundary);
+                q.iter().map(|angle| *angle as f32).collect()
             }
             ScalarSensorPlaneQuantity::BoundaryVolumeContribution => {
                 get_boundary_volume_contribution::<K>(

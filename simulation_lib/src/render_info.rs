@@ -240,6 +240,8 @@ pub enum ScalarSensorPlaneQuantity {
     KineticEnergy,
     SignedDistanceToClosestBoundary,
     SignedDistanceGradientNorm,
+    SignedDistanceGradientPolar,
+    SignedDistanceGradientAzimuth,
     BoundaryVolumeContribution,
     RigidBodyIntersectionVolumeDensity,
     ContactCellPressure,

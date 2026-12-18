@@ -158,7 +158,9 @@ impl SimulationSettings {
     ) -> bool {
         match sensor_plane_quantity_option {
             SensorPlaneQuantityOption::SignedDistanceToClosestBoundary
-            | SensorPlaneQuantityOption::SignedDistanceGradientNorm => {
+            | SensorPlaneQuantityOption::SignedDistanceGradientNorm
+            | SensorPlaneQuantityOption::SignedDistanceGradientPolar
+            | SensorPlaneQuantityOption::SignedDistanceGradientAzimuth => {
                 boundary_capabilities.signed_distance_query
             }
             SensorPlaneQuantityOption::RigidBodyIntersectionVolumeDensity
@@ -842,6 +844,8 @@ pub enum SensorPlaneQuantityOption {
     KineticEnergy,
     SignedDistanceToClosestBoundary,
     SignedDistanceGradientNorm,
+    SignedDistanceGradientPolar,
+    SignedDistanceGradientAzimuth,
     BoundaryVolumeContribution,
     RigidBodyIntersectionVolumeDensity,
     ContactCellPressure,
@@ -849,7 +853,7 @@ pub enum SensorPlaneQuantityOption {
 }
 
 impl SensorPlaneQuantityOption {
-    pub const ALL: [SensorPlaneQuantityOption; 12] = [
+    pub const ALL: [SensorPlaneQuantityOption; 14] = [
         Self::Speed,
         Self::Volume,
         Self::Density,
@@ -858,6 +862,8 @@ impl SensorPlaneQuantityOption {
         Self::KineticEnergy,
         Self::SignedDistanceToClosestBoundary,
         Self::SignedDistanceGradientNorm,
+        Self::SignedDistanceGradientPolar,
+        Self::SignedDistanceGradientAzimuth,
         Self::BoundaryVolumeContribution,
         Self::RigidBodyIntersectionVolumeDensity,
         Self::ContactCellPressure,
@@ -876,6 +882,10 @@ impl SensorPlaneQuantityOption {
                 fl!("quantity", "signed-distance-to-closest-boundary")
             }
             Self::SignedDistanceGradientNorm => fl!("quantity", "signed-distance-gradient-norm"),
+            Self::SignedDistanceGradientPolar => fl!("quantity", "signed-distance-gradient-polar"),
+            Self::SignedDistanceGradientAzimuth => {
+                fl!("quantity", "signed-distance-gradient-azimuth")
+            }
             Self::BoundaryVolumeContribution => fl!("quantity", "boundary-volume-contribution"),
             Self::RigidBodyIntersectionVolumeDensity => {
                 fl!("quantity", "intersection-volume-density")
@@ -907,6 +917,12 @@ impl SensorPlaneQuantityOption {
             Self::SignedDistanceGradientNorm => {
                 ScalarSensorPlaneQuantity::SignedDistanceGradientNorm
             }
+            Self::SignedDistanceGradientPolar => {
+                ScalarSensorPlaneQuantity::SignedDistanceGradientPolar
+            }
+            Self::SignedDistanceGradientAzimuth => {
+                ScalarSensorPlaneQuantity::SignedDistanceGradientAzimuth
+            }
             Self::BoundaryVolumeContribution => {
                 ScalarSensorPlaneQuantity::BoundaryVolumeContribution
             }
@@ -931,6 +947,12 @@ impl SensorPlaneQuantityOption {
             }
             ScalarSensorPlaneQuantity::SignedDistanceGradientNorm => {
                 Self::SignedDistanceGradientNorm
+            }
+            ScalarSensorPlaneQuantity::SignedDistanceGradientPolar => {
+                Self::SignedDistanceGradientPolar
+            }
+            ScalarSensorPlaneQuantity::SignedDistanceGradientAzimuth => {
+                Self::SignedDistanceGradientAzimuth
             }
             ScalarSensorPlaneQuantity::BoundaryVolumeContribution => {
                 Self::BoundaryVolumeContribution

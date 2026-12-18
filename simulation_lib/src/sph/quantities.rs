@@ -405,6 +405,107 @@ pub fn get_signed_distance_gradient_norm(
         });
 }
 
+/// Degenerate-gradient norm below which the gradient's *direction* is
+/// considered undefined. Matches the threshold under which
+/// `volume_map_boundary` refuses to use an SDF gradient entirely
+/// (`DiscardReason::SdfGradientDegenerate`); the direction quantities
+/// yield NaN in exactly that regime instead of an arbitrary angle.
+const SDGRADIENT_DEGENERATE_NORM: f64 = 1e-6;
+
+/// Polar angle (inclination from the world z axis, in radians) of the
+/// signed distance gradient direction. NaN if the gradient is degenerate
+/// (norm below [`SDGRADIENT_DEGENERATE_NORM`]).
+fn signed_distance_gradient_polar_angle(gradient: Vector3<f64>) -> f64 {
+    let norm = gradient.norm();
+    if norm < SDGRADIENT_DEGENERATE_NORM {
+        f64::NAN
+    } else {
+        (gradient.z / norm).clamp(-1., 1.).acos()
+    }
+}
+
+/// Azimuth angle (around the world z axis, in radians, in `[0, 2π)`) of
+/// the signed distance gradient direction. NaN if the gradient is
+/// degenerate (norm below [`SDGRADIENT_DEGENERATE_NORM`]).
+fn signed_distance_gradient_azimuth_angle(gradient: Vector3<f64>) -> f64 {
+    if gradient.norm() < SDGRADIENT_DEGENERATE_NORM {
+        f64::NAN
+    } else {
+        gradient
+            .y
+            .atan2(gradient.x)
+            .rem_euclid(2.0 * std::f64::consts::PI)
+    }
+}
+
+/// Calculate and set the polar angle (inclination from the world z axis,
+/// in radians) of the signed distance gradient direction regarding the
+/// closest SDF-capable boundary for all positions at the current point in
+/// time. Boundary objects without an SDF are skipped instead of panicking.
+pub fn get_signed_distance_gradient_polar(
+    sd_gradient_polar: &mut [f64],
+    position_eval: &[Point3<f64>],
+    boundary: &impl BoundaryHandling,
+) {
+    sd_gradient_polar
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, id_sdgp)| {
+            let mut min_sd: f64 = 10.;
+            let mut sdgp: f64 = 0.;
+            for b in boundary.iter() {
+                let Some(sdf) = b.sdf_query() else {
+                    continue;
+                };
+                let Ok(sd_to_b) = sdf.signed_distance_at(&position_eval[id]) else {
+                    continue;
+                };
+                if sd_to_b < min_sd {
+                    min_sd = sd_to_b;
+                    sdgp = sdf
+                        .signed_distance_gradient_at(&position_eval[id])
+                        .map(signed_distance_gradient_polar_angle)
+                        .unwrap_or(sdgp);
+                }
+            }
+            *id_sdgp = sdgp;
+        });
+}
+
+/// Calculate and set the azimuth angle (around the world z axis, in
+/// radians) of the signed distance gradient direction regarding the
+/// closest SDF-capable boundary for all positions at the current point in
+/// time. Boundary objects without an SDF are skipped instead of panicking.
+pub fn get_signed_distance_gradient_azimuth(
+    sd_gradient_azimuth: &mut [f64],
+    position_eval: &[Point3<f64>],
+    boundary: &impl BoundaryHandling,
+) {
+    sd_gradient_azimuth
+        .feature_iter_mut()
+        .enumerate()
+        .for_each(|(id, id_sdgaz)| {
+            let mut min_sd: f64 = 10.;
+            let mut sdgaz: f64 = 0.;
+            for b in boundary.iter() {
+                let Some(sdf) = b.sdf_query() else {
+                    continue;
+                };
+                let Ok(sd_to_b) = sdf.signed_distance_at(&position_eval[id]) else {
+                    continue;
+                };
+                if sd_to_b < min_sd {
+                    min_sd = sd_to_b;
+                    sdgaz = sdf
+                        .signed_distance_gradient_at(&position_eval[id])
+                        .map(signed_distance_gradient_azimuth_angle)
+                        .unwrap_or(sdgaz);
+                }
+            }
+            *id_sdgaz = sdgaz;
+        });
+}
+
 /// Calculate and set boundary volume contribution
 /// for all positions at the current point in time
 #[allow(clippy::too_many_arguments)]
@@ -498,10 +599,17 @@ pub fn get_contact_cell_friction_norm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::iteration::FeatureIter;
     use crate::neighbor_search::{NeighborSearch, SpatialHashing};
     use crate::sph::GravityMode;
-    use crate::sph::boundary_handling::VolumeMapBoundary;
+    use crate::sph::boundary_handling::{
+        Boundary, BoundaryConstructionError, ForceOntoBoundary, SignedDistanceQueryable,
+        VolumeMapBoundary,
+    };
     use crate::sph::kernel::CubicBSpline3D;
+    use crate::sph::setup::input::StaticBoundaryDef;
+    use crate::utilities::discretization::EvaluationError;
+    use crate::utilities::triangle_mesh::MeshContainer;
 
     // ─── Fixtures / helpers ─────────────────────────────────────────────
 
@@ -969,5 +1077,340 @@ mod tests {
                 .sum();
             assert!((kinetic_energy[id] - expected).abs() < 1e-9, "id={id}");
         }
+    }
+
+    // ─── Mock boundary: SDF probes for the gradient quantities ──────────
+    //
+    // The signed-distance-gradient quantities only consume two bits of
+    // the boundary stack: iteration (`BoundaryHandling::iter`) and the
+    // per-object SDF probes (`Boundary::sdf_query`). Everything else is
+    // unreachable from these tests and therefore `unimplemented!` — the
+    // same mock shape as in `acceleration::helpers`' and
+    // `monolithic_lcpsph`'s test suites.
+
+    /// Field shapes the gradient quantities have to distinguish.
+    #[derive(Clone)]
+    enum MockSdf {
+        /// Analytic sphere SDF: sd = |p - center| - radius, gradient =
+        /// unit vector from the center to p. Exact, so angle assertions
+        /// can be derived from the geometry by hand.
+        Sphere { center: Point3<f64>, radius: f64 },
+        /// Valid signed distance, degenerate zero gradient -> the
+        /// direction quantities must yield NaN.
+        ZeroGradient { signed_distance: f64 },
+        /// Valid signed distance, gradient evaluation fails -> the
+        /// quantities keep the previous value (`unwrap_or`), analog to
+        /// `get_signed_distance_gradient_norm`.
+        FailingGradient { signed_distance: f64 },
+    }
+
+    impl SignedDistanceQueryable for MockSdf {
+        fn signed_distance_at(&self, position: &Point3<f64>) -> Result<f64, EvaluationError> {
+            match self {
+                Self::Sphere { center, radius } => Ok((position - center).norm() - radius),
+                Self::ZeroGradient { signed_distance }
+                | Self::FailingGradient { signed_distance } => Ok(*signed_distance),
+            }
+        }
+
+        fn signed_distance_gradient_at(
+            &self,
+            position: &Point3<f64>,
+        ) -> Result<Vector3<f64>, EvaluationError> {
+            match self {
+                Self::Sphere { center, .. } => {
+                    let offset = position - center;
+                    Ok(offset / offset.norm())
+                }
+                Self::ZeroGradient { .. } => Ok(Vector3::zeros()),
+                Self::FailingGradient { .. } => Err(EvaluationError::OutOfBounds),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct MockSdfBoundaryObject {
+        /// `None` => SDF-less boundary object: must be skipped by the
+        /// gradient quantities without panicking.
+        sdf: Option<MockSdf>,
+    }
+
+    impl Boundary for MockSdfBoundaryObject {
+        fn center_of_mass(&self) -> Option<Point3<f64>> {
+            None
+        }
+        fn mass(&self) -> Option<f64> {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+        fn inv_inertia_world(&self) -> Option<nalgebra::Matrix3<f64>> {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+        fn body_velocity_at(&self, _position: &Point3<f64>) -> Vector3<f64> {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+        fn calculate_predicted_velocities(&mut self, _time_increment: f64) {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+        fn predicted_velocity(&self) -> Vector3<f64> {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+        fn predicted_angular_velocity(&self) -> Vector3<f64> {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+        fn add_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn add_extra_force(&mut self, _force: &ForceOntoBoundary) {}
+        fn reset_extra_force(&mut self) {}
+        fn max_surface_speed(&self) -> f64 {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+        fn get_neighbors(&self, _id: usize, _mode: RequestMode) -> &[usize] {
+            &[]
+        }
+        fn neighbor_position(&self, _id: usize) -> &Point3<f64> {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+        fn neighbor_velocity(&self, _id: usize) -> &Vector3<f64> {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+        fn neighbor_volume(&self, _id: usize) -> f64 {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+        fn neighbor_contribution_gradients(&self, _id: usize) -> &[Vector3<f64>] {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+        fn sdf_query(&self) -> Option<&dyn SignedDistanceQueryable> {
+            self.sdf
+                .as_ref()
+                .map(|sdf| sdf as &dyn SignedDistanceQueryable)
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct MockSdfBoundary {
+        entries: Vec<MockSdfBoundaryObject>,
+    }
+
+    impl BoundaryHandling for MockSdfBoundary {
+        const NAME: &'static str = "MockSdfBoundary";
+
+        fn new() -> Self {
+            Self::default()
+        }
+
+        fn is_empty(&self) -> bool {
+            self.entries.is_empty()
+        }
+
+        // Optional capabilities keep their defaults: `supports` derives
+        // the SDF answer from the per-object probes; the rigid-body
+        // motion and contact probes stay `None`.
+
+        fn add_static_boundary(
+            &mut self,
+            _mesh: &mut MeshContainer,
+            _boundary: &StaticBoundaryDef,
+            _rest_density_grid_spacing: f64,
+            _kernel_support_radius: f64,
+            _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
+        ) -> Result<(), BoundaryConstructionError> {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+
+        fn initialize<K: KernelFn>(
+            &mut self,
+            _neighbor_search: &mut impl NeighborSearch,
+            _kernel_support_radius: f64,
+            _boundary_rest_volume_weighting: f64,
+        ) {
+        }
+
+        fn rebuild_neighbor_list<K: KernelFn>(
+            &mut self,
+            _neighbor_search: &mut impl NeighborSearch,
+            _search_range: f64,
+            _positions: &[Point3<f64>],
+            _kernel_support_radius: f64,
+        ) {
+        }
+
+        fn iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
+            self.entries.iter().map(|b| b as &dyn Boundary)
+        }
+
+        fn iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
+            self.entries.iter_mut().map(|b| b as &mut dyn Boundary)
+        }
+
+        #[cfg(feature = "parallel")]
+        fn feature_iter(&self) -> impl IndexedParallelIterator<Item = &dyn Boundary> + '_ {
+            self.entries.feature_iter().map(|b| b as &dyn Boundary)
+        }
+
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter(&self) -> impl Iterator<Item = &dyn Boundary> + '_ {
+            self.entries.feature_iter().map(|b| b as &dyn Boundary)
+        }
+
+        #[cfg(feature = "parallel")]
+        fn feature_iter_mut(
+            &mut self,
+        ) -> impl IndexedParallelIterator<Item = &mut dyn Boundary> + '_ {
+            self.entries
+                .feature_iter_mut()
+                .map(|b| b as &mut dyn Boundary)
+        }
+
+        #[cfg(not(feature = "parallel"))]
+        fn feature_iter_mut(&mut self) -> impl Iterator<Item = &mut dyn Boundary> + '_ {
+            self.entries
+                .feature_iter_mut()
+                .map(|b| b as &mut dyn Boundary)
+        }
+
+        fn get_visualization(
+            &self,
+            _selector: &crate::render_info::BoundaryVisualization,
+        ) -> crate::render_info::BoundaryVisualization {
+            unimplemented!("not exercised by gradient-quantity tests")
+        }
+    }
+
+    // ─── get_signed_distance_gradient_polar / get_signed_distance_gradient_azimuth ──
+
+    /// Reads both angle quantities at `positions` against `boundary`
+    /// and returns `(polar, azimuth)` per position.
+    fn gradient_angles(
+        positions: &[Point3<f64>],
+        boundary: &MockSdfBoundary,
+    ) -> (Vec<f64>, Vec<f64>) {
+        let mut polar = vec![0.; positions.len()];
+        get_signed_distance_gradient_polar(&mut polar, positions, boundary);
+        let mut azimuth = vec![0.; positions.len()];
+        get_signed_distance_gradient_azimuth(&mut azimuth, positions, boundary);
+        (polar, azimuth)
+    }
+
+    #[test]
+    fn gradient_angles_match_position_directions_for_a_sphere_sdf() {
+        // A sphere's analytic SDF gradient is the unit vector from the
+        // sphere's center to the evaluation point, so both angle
+        // quantities must reproduce that direction — here for an
+        // off-axis center, pinning that the angles are taken from the
+        // gradient (not from the bare position).
+        let center = Point3::new(2., 0., -1.);
+        let boundary = MockSdfBoundary {
+            entries: vec![MockSdfBoundaryObject {
+                sdf: Some(MockSdf::Sphere {
+                    center,
+                    radius: 0.5,
+                }),
+            }],
+        };
+
+        let cases = [
+            // (point, expected polar angle, expected azimuth angle)
+            (Point3::new(4., 0., -1.), std::f64::consts::FRAC_PI_2, 0.),
+            (
+                Point3::new(2., 2., -1.),
+                std::f64::consts::FRAC_PI_2,
+                std::f64::consts::FRAC_PI_2,
+            ),
+            (
+                Point3::new(2., 1., 1.),
+                (2.0_f64 / 5.0_f64.sqrt()).acos(),
+                std::f64::consts::FRAC_PI_2,
+            ),
+            (
+                Point3::new(0., -2., -1.),
+                std::f64::consts::FRAC_PI_2,
+                // atan2(-2, -2) = -3π/4, mapped onto [0, 2π) -> 5π/4.
+                1.25 * std::f64::consts::PI,
+            ),
+        ];
+
+        for &(point, expected_polar, expected_azimuth) in &cases {
+            let (polar, azimuth) = gradient_angles(&[point], &boundary);
+            assert!(
+                (polar[0] - expected_polar).abs() < 1e-12,
+                "point {point:?}: polar {} != {expected_polar}",
+                polar[0]
+            );
+            assert!(
+                (azimuth[0] - expected_azimuth).abs() < 1e-12,
+                "point {point:?}: azimuth {} != {expected_azimuth}",
+                azimuth[0]
+            );
+        }
+    }
+
+    #[test]
+    fn gradient_angles_select_the_closest_sdf_boundary_and_skip_sdf_less_boundaries() {
+        // One SDF-less object followed by two sphere SDFs at different
+        // centers: the angles must come from the closest SDF-capable
+        // boundary (sphere B), with the SDF-less object skipped without
+        // panicking.
+        let boundary = MockSdfBoundary {
+            entries: vec![
+                MockSdfBoundaryObject { sdf: None },
+                MockSdfBoundaryObject {
+                    sdf: Some(MockSdf::Sphere {
+                        center: Point3::new(0., 0., 0.),
+                        radius: 1.,
+                    }),
+                },
+                MockSdfBoundaryObject {
+                    sdf: Some(MockSdf::Sphere {
+                        center: Point3::new(5., 0., 0.),
+                        radius: 0.5,
+                    }),
+                },
+            ],
+        };
+
+        // Distance to sphere A's surface: |p| - 1 = sqrt(17) - 1 ≈ 3.12.
+        // Distance to sphere B's surface: |p - (5,0,0)| - 0.5 = sqrt(2) - 0.5 ≈
+        // 0.91 — B is closer, so the angles are those of (p - center_B)
+        // = (-1, 0, 1)/sqrt(2): polar π/4, azimuth π.
+        let point = Point3::new(4., 0., 1.);
+        let (polar, azimuth) = gradient_angles(&[point], &boundary);
+
+        assert!((polar[0] - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
+        assert!((azimuth[0] - std::f64::consts::PI).abs() < 1e-12);
+    }
+
+    #[test]
+    fn gradient_angles_yield_nan_for_degenerate_gradients_and_keep_the_previous_value_on_failure() {
+        let positions = [Point3::new(0., 0., 0.)];
+
+        // Degenerate zero gradient: no direction exists — NaN, in the
+        // same norm regime `volume_map_boundary` discards boundaries as
+        // `SdfGradientDegenerate` — instead of an arbitrary angle.
+        let boundary = MockSdfBoundary {
+            entries: vec![MockSdfBoundaryObject {
+                sdf: Some(MockSdf::ZeroGradient {
+                    signed_distance: 0.25,
+                }),
+            }],
+        };
+        let (polar, azimuth) = gradient_angles(&positions, &boundary);
+        assert!(polar[0].is_nan(), "polar must be NaN, got {}", polar[0]);
+        assert!(
+            azimuth[0].is_nan(),
+            "azimuth must be NaN, got {}",
+            azimuth[0]
+        );
+
+        // Failing gradient evaluation: the previous value is kept
+        // (`unwrap_or`), exactly like `get_signed_distance_gradient_norm`.
+        let boundary = MockSdfBoundary {
+            entries: vec![MockSdfBoundaryObject {
+                sdf: Some(MockSdf::FailingGradient {
+                    signed_distance: 0.25,
+                }),
+            }],
+        };
+        let (polar, azimuth) = gradient_angles(&positions, &boundary);
+        assert_eq!(polar[0], 0.);
+        assert_eq!(azimuth[0], 0.);
     }
 }
