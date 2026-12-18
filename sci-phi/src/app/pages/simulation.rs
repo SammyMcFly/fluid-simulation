@@ -975,12 +975,11 @@ pub enum SensorField {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SensorPlaneConfig {
-    // Als Strings, damit freies Tippen (z. B. "1.") möglich ist.
     pub min: [String; 3],
     pub max: [String; 3],
     pub dx: String,
-    pub step: f32,    // Schrittweite für min/max
-    pub dx_step: f32, // Schrittweite für dx
+    pub step: f32,    // step size for min/max
+    pub dx_step: f32, // step size for dx
     pub min_prev: [String; 3],
     pub max_prev: [String; 3],
     pub dx_prev: String,
@@ -989,14 +988,14 @@ pub struct SensorPlaneConfig {
 impl Default for SensorPlaneConfig {
     fn default() -> Self {
         Self {
-            min: ["0.000".into(), "0.000".into(), "0.000".into()],
+            min: ["-10.000".into(), "-10.000".into(), "-10.000".into()],
             max: ["10.000".into(), "10.000".into(), "10.000".into()],
-            dx: "0.050".into(),
+            dx: "0.100".into(),
             step: 1.0,
             dx_step: 0.01,
-            min_prev: ["0.000".into(), "0.000".into(), "0.000".into()],
+            min_prev: ["-10.000".into(), "-10.000".into(), "-10.000".into()],
             max_prev: ["10.000".into(), "10.000".into(), "10.000".into()],
-            dx_prev: "0.050".into(),
+            dx_prev: "0.100".into(),
         }
     }
 }
