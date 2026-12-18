@@ -124,7 +124,8 @@ column of the offending entry. Typos therefore fail loudly at startup rather tha
 silently changing behaviour.
 
 Which time-stepping keys are expected depends on the `cfl_time_step` feature:
-`time_increment` without it, `max_time_increment` and `cfl_number` with it. Supplying a
+`time_increment` without it, `max_time_increment`, `cfl_number` and
+`cfl_number_rigid` with it. Supplying a
 key for the other configuration produces an error naming the required feature flag
 instead of a generic unknown-field message.
 
@@ -132,15 +133,34 @@ instead of a generic unknown-field message.
 
 ### `[procedures]` — algorithm selection
 
-All five keys are **required**. Values are the exact enum variant names (case-sensitive).
+Five keys are **required**; `contact_ncp_solver` and `fluid_lcp_solver` are optional and
+default to `NncgClamp`. Values are the exact enum variant names (case-sensitive).
 
 | Key | Options |
 |-----|---------|
-| `kernel_function` | `CubicBSpline` |
+| `kernel_function` | `CubicBSpline3D` |
 | `integration_scheme` | `EulerCromer`, `ExplicitEuler`, `Verlet`, `TakePredicted` |
-| `pressure_solver` | `SESPH`, `SESPHwSplitting`, `IISPH`, `IISPHwOST` |
+| `acceleration_scheme` | `MonolithicLCPSPH`, or `Sequential = { fluid_solver = …, boundary_contact_solver = "BoundaryContactLcpSolver" }` |
 | `neighbor_search` | `SpatialHashing` |
 | `boundary_handling` | `StaticSampleBoundary`, `VolumeMapBoundary` |
+| `contact_ncp_solver` (optional) | `ProjectedJacobi`, `NncgClamp`, `NncgReset` |
+| `fluid_lcp_solver` (optional) | `ProjectedJacobi`, `NncgClamp`, `NncgReset` |
+
+`Sequential` selects the staged pipeline; both of its nested keys are required:
+
+| Nested key | Options |
+|-----------|---------|
+| `fluid_solver` | `SESPH`, `SESPHwSplitting`, `IISPH`, `IISPHwOST`, `LCPSPH` |
+| `boundary_contact_solver` | `BoundaryContactLcpSolver` |
+
+Besides the inline form above, `acceleration_scheme` also accepts the equivalent
+section form:
+
+```toml
+[procedures.acceleration_scheme.Sequential]
+fluid_solver            = "IISPH"
+boundary_contact_solver = "BoundaryContactLcpSolver"
+```
 
 `TakePredicted` is meant to be paired with `IISPHwOST`, which already integrates the
 predicted state.
@@ -149,8 +169,8 @@ predicted state.
 
 ### `[parameters]` — numerical parameters
 
-**Every key listed here is required** — there are no `serde` defaults, so omitting one is
-a parse error.
+**Every key listed here without a default is required** — only the boundary discretization
+knobs (see the last table) have `serde` defaults; omitting any other one is a parse error.
 
 #### Time stepping
 
@@ -159,15 +179,16 @@ The available keys depend on the `cfl_time_step` feature flag:
 | Feature state | Required keys |
 |---------------|---------------|
 | `cfl_time_step` **off** (default) | `time_increment` |
-| `cfl_time_step` **on** | `max_time_increment`, `cfl_number` |
+| `cfl_time_step` **on** | `max_time_increment`, `cfl_number`, `cfl_number_rigid` |
 
 | Key | Type | Description |
 |-----|------|-------------|
 | `time_increment` | float | Fixed simulation time step |
 | `max_time_increment` | float | Upper bound for the adaptive step |
-| `cfl_number` | float | CFL safety factor for the adaptive step |
+| `cfl_number` | float | CFL safety factor for the adaptive fluid step |
+| `cfl_number_rigid` | float | CFL safety factor for the rigid-body motion |
 
-Using the wrong pair for your build produces a missing-field error — a common pitfall when
+Using the wrong set for your build produces a missing-field error — a common pitfall when
 switching feature flags.
 
 #### Discretization
@@ -176,6 +197,7 @@ switching feature flags.
 |-----|------|-------------|
 | `kernel_support_radius` | float | Support radius of the smoothing kernel; also drives the neighbor-search cell size |
 | `rest_density_grid_spacing` | float | Grid spacing used when sampling geometry / computing rest volumes |
+| `cubic_serendipity_cell_size` | float | Cell size of the volume-map/SDF discretization, in units of `rest_density_grid_spacing` |
 | `disable_particles_below` | float | Particles falling below this height are deactivated |
 | `buffer_length_limit` | integer | Max number of time steps buffered between worker thread and frontend (backpressure) |
 
@@ -196,48 +218,71 @@ rest densities are set up.
 |-----|------|-------------|
 | `fluid_viscosity` | float | Artificial viscosity for fluid–fluid interaction |
 | `boundary_viscosity` | float | Artificial viscosity for fluid–boundary interaction |
+| `boundary_friction_coefficient` | float | Coulomb friction coefficient between colliding dynamic boundaries |
 | `boundary_pressure_acceleration_weighting` | float | Weighting of the boundary contribution to pressure acceleration |
 | `boundary_rest_volume_weighting` | float | Weighting applied to computed boundary rest volumes |
 
-#### Pressure solver parameters
+#### Solver parameters
 
 | Key | Type | Relevant for |
 |-----|------|--------------|
 | `stiffness` | float | `SESPH`, `SESPHwSplitting` (state equation) |
-| `target_density_error` | float | `IISPH`, `IISPHwOST` (convergence criterion) |
-| `relaxation_factor` | float | `IISPH`, `IISPHwOST` (Jacobi relaxation ω) |
-| `min_diagonal_element` | float | `IISPH`, `IISPHwOST` (guard against near-zero diagonal) |
+| `target_fluid_volume_error` | float | `IISPH`, `IISPHwOST`, `LCPSPH`, `MonolithicLCPSPH` (fluid convergence criterion, in percent of a fluid sample's rest volume) |
+| `target_contact_volume_error` | float | `MonolithicLCPSPH`, `Sequential` with `BoundaryContactLcpSolver` (rigid-contact volume error, in percent) |
+| `target_contact_friction_error` | float | `MonolithicLCPSPH`, `Sequential` with `BoundaryContactLcpSolver` (friction error, in velocity units) |
+| `relaxation_factor` | float | iterative/LCP-based solvers (Jacobi relaxation ω) |
+| `min_diagonal_element` | float | iterative/LCP-based solvers (guard against near-zero diagonal) |
 
-All four must be present regardless of the selected solver; unused ones are simply ignored.
+All of them must be present regardless of the selected acceleration scheme; unused ones are simply ignored.
+
+#### Boundary discretization knobs (optional)
+
+Only consumed by `VolumeMapBoundary` for its volume map, SDF and rigid-contact
+discretization; each defaults to its previous hard-coded value.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `gauss_legendre_quadrature_degree` | integer | `30` | Degree of the volume map / SDF quadrature |
+| `contact_handling_gauss_legendre_quadrature_degree` | integer | `4` | Degree of the rigid-contact cell quadrature |
+| `contact_cell_size_factor` | float | `0.5` | Edge length of contact cells, in units of `kernel_support_radius` |
 
 #### Complete example
 
 ```toml
 [procedures]
-kernel_function     = "CubicBSpline"
+kernel_function     = "CubicBSpline3D"
 integration_scheme  = "EulerCromer"
-pressure_solver     = "IISPH"
+acceleration_scheme = "MonolithicLCPSPH"
 neighbor_search     = "SpatialHashing"
 boundary_handling   = "StaticSampleBoundary"
 
 [parameters]
 buffer_length_limit         = 1000
 time_increment              = 0.006      # replace with max_time_increment + cfl_number
-                                         # when built with `cfl_time_step`
+                                         # + cfl_number_rigid when built with `cfl_time_step`
 kernel_support_radius       = 1.6
 rest_density_grid_spacing   = 0.8
+cubic_serendipity_cell_size = 4.0
 disable_particles_below     = -50.0
 
 fluid_viscosity             = 0.2
 boundary_viscosity          = 0.2
+boundary_friction_coefficient = 0.9
 
 boundary_pressure_acceleration_weighting = 1.0
 boundary_rest_volume_weighting           = 1.0
 
-stiffness                   = 15000000.0
-target_density_error        = 0.1
-relaxation_factor           = 0.5
-min_diagonal_element        = 1e-15
+stiffness                     = 15000000.0
+target_fluid_volume_error     = 0.05
+target_contact_volume_error   = 0.025
+target_contact_friction_error = 1e-3
+relaxation_factor             = 0.5
+min_diagonal_element          = 1e-12
+
+# optional boundary discretization knobs, defaults shown:
+# gauss_legendre_quadrature_degree = 30
+# contact_handling_gauss_legendre_quadrature_degree = 4
+# contact_cell_size_factor = 0.5
 
 [[parameters.fluid]]
 id = 0

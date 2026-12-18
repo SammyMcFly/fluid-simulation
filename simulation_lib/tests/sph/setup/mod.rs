@@ -119,8 +119,8 @@ fn make_procs() -> Procedures {
         },
         neighbor_search: NeighborSearchVariant::SpatialHashing,
         boundary_handling: BoundaryHandlingVariant::VolumeMapBoundary,
-        contact_solver: LcpSolverVariant::NncgReset,
-        pressure_lcp_solver: LcpSolverVariant::NncgReset,
+        contact_ncp_solver: LcpSolverVariant::NncgReset,
+        fluid_lcp_solver: LcpSolverVariant::NncgReset,
     }
 }
 
@@ -424,10 +424,10 @@ fn system_constructor_resumes_time_bookkeeping_and_fluid_state_from_a_saved_stat
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ─── new_boxed_system3d: builds and steps forward for every solver ─────
+// ─── new_boxed_system3d: builds and steps a system per scheme/integrator pair ─
 
 #[test]
-fn new_boxed_system3d_builds_and_steps_forward_for_every_pressure_solver() {
+fn new_boxed_system3d_builds_and_steps_forward_for_each_scheme_integrator_pair() {
     let dir = unique_temp_dir();
     let (_, scene, params) = minimal_fluid_scene(&dir);
 
@@ -466,15 +466,15 @@ fn new_boxed_system3d_builds_and_steps_forward_for_every_pressure_solver() {
         ),
     ];
 
-    for (pressure_solver, integration_scheme) in combos {
+    for (acceleration_scheme, integration_scheme) in combos {
         let procs = Procedures {
             kernel_function: KernelFnVariant::CubicBSpline3D,
             integration_scheme,
-            acceleration_scheme: pressure_solver,
+            acceleration_scheme,
             neighbor_search: NeighborSearchVariant::SpatialHashing,
             boundary_handling: BoundaryHandlingVariant::VolumeMapBoundary,
-            contact_solver: LcpSolverVariant::NncgReset,
-            pressure_lcp_solver: LcpSolverVariant::NncgReset,
+            contact_ncp_solver: LcpSolverVariant::NncgReset,
+            fluid_lcp_solver: LcpSolverVariant::NncgReset,
         };
 
         let mut system = new_boxed_system3d(&procs, &params, &scene, None, None)
@@ -512,8 +512,8 @@ fn new_boxed_system3d_builds_for_both_boundary_handling_variants_with_no_boundar
             },
             neighbor_search: NeighborSearchVariant::SpatialHashing,
             boundary_handling,
-            contact_solver: LcpSolverVariant::NncgReset,
-            pressure_lcp_solver: LcpSolverVariant::NncgReset,
+            contact_ncp_solver: LcpSolverVariant::NncgReset,
+            fluid_lcp_solver: LcpSolverVariant::NncgReset,
         };
 
         let mut system = new_boxed_system3d(&procs, &params, &scene, None, None)
@@ -571,8 +571,8 @@ fn new_boxed_system3d_builds_with_an_actual_static_boundary_mesh() {
         },
         neighbor_search: NeighborSearchVariant::SpatialHashing,
         boundary_handling: BoundaryHandlingVariant::VolumeMapBoundary,
-        contact_solver: LcpSolverVariant::NncgReset,
-        pressure_lcp_solver: LcpSolverVariant::NncgReset,
+        contact_ncp_solver: LcpSolverVariant::NncgReset,
+        fluid_lcp_solver: LcpSolverVariant::NncgReset,
     };
 
     let system = new_boxed_system3d(&procs, &params, &scene, None, None)

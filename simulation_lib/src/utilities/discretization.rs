@@ -5,6 +5,7 @@ use std::f64::consts::PI;
 
 use gauss_quad::GaussLegendre;
 use nalgebra::{Point3, Vector3};
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use thiserror::Error as ThisError;
 

@@ -29,7 +29,7 @@ pub enum LcpSolverVariant {
 
 impl std::fmt::Display for LcpSolverVariant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Variant names match the `contact_solver`/`pressure_lcp_solver`
+        // Variant names match the `contact_ncp_solver`/`fluid_lcp_solver`
         // TOML keys verbatim.
         match self {
             Self::ProjectedJacobi => write!(f, "ProjectedJacobi"),

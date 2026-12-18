@@ -1,6 +1,6 @@
 //! Implicit imcompressible SPH (SESPH) pressure solver with "optimized source term"
 //!
-//! Unlike every other `PressureSolver` in this crate, `solve_and_add_acceleration`
+//! Unlike every other `FluidSolver` in this crate, `solve_and_add_acceleration`
 //! runs TWO separate global pressure solves per call (EQS1, EQS2), each time
 //! pressure is applied via `add_pressure_acceleration` with `custom_target == None`.
 //!
@@ -419,16 +419,17 @@ mod tests {
     fn fluid_with_at_least(min_n: usize) -> Fluid {
         let mesh = cube_trimesh(4.0);
         let mut fluid = Fluid::new();
-        fluid.add_samples(&mesh, 0, 1000.0, 0.5)
+        fluid
+            .add_samples(&mesh, 0, 1000.0, 0.5)
             .expect("fixture samples a volume");
         assert!(fluid.len() >= min_n);
         fluid
     }
 
-    /// Mirrors what `System::new_boxed` does via `PressureSolver::POSITION_SLOTS`/
-    /// `VELOCITY_SLOTS` before any solver method runs on a `Fluid`. `IISPH`
+    /// Mirrors what `System::new_boxed` does via the active fluid solver's `position_slots()`/
+    /// `velocity_slots()` before any solver method runs on a `Fluid`. `IISPH`
     /// declares `POSITION_SLOTS = 1`/`VELOCITY_SLOTS = 1` (see
-    /// `pressure_solver/iisph.rs`), so every test that calls
+    /// `iisph.rs`), so every test that calls
     /// `set_source_term_vp`, `set_diagonal_element`, `resolve_pressure_globally`,
     /// or `solve_and_add_acceleration` needs this — those methods index
     /// `fluid.solver_position_slots[0]`/`solver_velocity_slots[0]`
@@ -706,7 +707,7 @@ mod tests {
     //     calls inside this solver use `overwrite == true` with
     //     `custom_target == None`, discarding whatever was in
     //     `fluid.acceleration` beforehand. This deviates from the
-    //     `PressureSolver::solve_and_add_acceleration` trait's documented
+    //     `FluidSolver::solve_and_add_acceleration` trait's documented
     //     contract ("non-pressure accelerations already accumulated ...")
     //     — apparently intentional here, since the actual position/velocity
     //     update happens via `position_pred`/`velocity_pred`, meant to be

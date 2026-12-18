@@ -74,8 +74,8 @@ fn make_procedures(boundary_handling: BoundaryHandlingVariant) -> Procedures {
         },
         neighbor_search: NeighborSearchVariant::SpatialHashing,
         boundary_handling,
-        contact_solver: LcpSolverVariant::NncgReset,
-        pressure_lcp_solver: LcpSolverVariant::NncgReset,
+        contact_ncp_solver: LcpSolverVariant::NncgReset,
+        fluid_lcp_solver: LcpSolverVariant::NncgReset,
     }
 }
 
@@ -87,6 +87,7 @@ fn sample_measurement() -> Measurement {
         fluid_density_error: 0.1,
         fluid_volume_error: 0.05,
         fluid_kinetic_energy: 2.0,
+        fluid_pressure: 500.0,
         fluid_depth: 3.0,
         fluid_predicted_volume_error: 0.02,
         contact_volume_error: 0.01,
@@ -111,8 +112,8 @@ fn sample_measurement() -> Measurement {
         contact_cell_size_factor: 0.5,
         time_increment: 0.001,
         acceleration_scheme: "Sequential(IISPH, BoundaryContactLcpSolver)".to_string(),
-        pressure_lcp_solver: "NncgReset".to_string(),
-        contact_solver: "NncgReset".to_string(),
+        fluid_lcp_solver: "NncgReset".to_string(),
+        contact_ncp_solver: "NncgReset".to_string(),
         boundary_handling: "VolumeMapBoundary".to_string(),
         kernel_function: "CubicBSpline3D".to_string(),
         integration_scheme: "EulerCromer".to_string(),

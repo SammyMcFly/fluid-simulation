@@ -79,7 +79,7 @@ fn fluid_from_checkpoint_resets_derived_fields() {
     // (`integrator_position_slots`/`integrator_velocity_slots`/
     // `solver_position_slots`/`solver_velocity_slots`), which are left
     // empty here and only sized afterward via `resize_slots` once the
-    // active `IntegrationScheme`/`PressureSolver` are known — see
+    // active `IntegrationScheme`/`AccelerationScheme` are known — see
     // `fluid_from_checkpoint_leaves_slot_pools_empty`.
     let fluid = make_fluid(
         vec![pos(1.0, 2.0, 3.0)],

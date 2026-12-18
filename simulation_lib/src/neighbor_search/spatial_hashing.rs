@@ -1,5 +1,6 @@
 //! Spatial hashing neighbor search algorithm
 use nalgebra::{Point3, Vector3};
+#[cfg(feature = "parallel")]
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use rustc_hash::FxHashMap;
 

@@ -43,17 +43,11 @@ fn inactive_time_step_toml() -> &'static str {
     "time_increment = 0.001\n"
 }
 
-fn valid_parameter_file_text() -> String {
+/// Every required `[parameters]` key, without the section header — for tests
+/// that deserialize `Parameters` directly.
+fn valid_parameters_text() -> String {
     format!(
-        "[procedures]\n\
-         kernel_function = \"CubicBSpline3D\"\n\
-         integration_scheme = \"EulerCromer\"\n\
-         acceleration_scheme = \"MonolithicLCPSPH\"\n\
-         neighbor_search = \"SpatialHashing\"\n\
-         boundary_handling = \"VolumeMapBoundary\"\n\
-         \n\
-         [parameters]\n\
-         buffer_length_limit = 100\n\
+        "buffer_length_limit = 100\n\
          {}\
          rest_density_grid_spacing = 0.05\n\
          kernel_support_radius = 0.1\n\
@@ -72,6 +66,25 @@ fn valid_parameter_file_text() -> String {
          min_diagonal_element = 1e-9\n\
          fluid = []\n",
         time_step_toml()
+    )
+}
+
+/// The `[parameters]` section of a valid parameter file, header included.
+fn valid_parameters_section() -> String {
+    format!("[parameters]\n{}", valid_parameters_text())
+}
+
+fn valid_parameter_file_text() -> String {
+    format!(
+        "[procedures]\n\
+         kernel_function = \"CubicBSpline3D\"\n\
+         integration_scheme = \"EulerCromer\"\n\
+         acceleration_scheme = \"MonolithicLCPSPH\"\n\
+         neighbor_search = \"SpatialHashing\"\n\
+         boundary_handling = \"VolumeMapBoundary\"\n\
+         \n\
+         {}",
+        valid_parameters_section()
     )
 }
 
@@ -148,15 +161,7 @@ fn parameter_file_fails_for_malformed_toml() {
 
 #[test]
 fn parameter_file_fails_when_procedures_section_is_missing() {
-    let text = format!(
-        "[parameters]\nbuffer_length_limit = 1\n{}\
-         rest_density_grid_spacing = 0.05\nkernel_support_radius = 0.1\n\
-         disable_particles_below = -1.0\nfluid_viscosity = 0.0\nboundary_viscosity = 0.0\n\
-         boundary_pressure_acceleration_weighting = 1.0\nboundary_rest_volume_weighting = 1.0\n\
-         stiffness = 1.0\ntarget_density_error = 0.01\nrelaxation_factor = 0.5\n\
-         min_diagonal_element = 1e-9\nfluid = []\n",
-        time_step_toml()
-    );
+    let text = valid_parameters_section();
     let path = write_temp_file(&text);
     let result = ParameterFile::from_file(path.to_str().unwrap());
     let _ = std::fs::remove_file(&path);
@@ -385,8 +390,8 @@ fn make_procedures_text(
     acceleration_scheme: &str,
     neighbor_search: &str,
     boundary_handling: &str,
-    contact_solver: &str,
-    pressure_lcp_solver: &str,
+    contact_ncp_solver: &str,
+    fluid_lcp_solver: &str,
 ) -> String {
     format!(
         "kernel_function = \"{kernel_function}\"\n\
@@ -394,15 +399,14 @@ fn make_procedures_text(
          acceleration_scheme = {acceleration_scheme}\n\
          neighbor_search = \"{neighbor_search}\"\n\
          boundary_handling = \"{boundary_handling}\"\n\
-         contact_solver = \"{contact_solver}\"\n\
-         pressure_lcp_solver = \"{pressure_lcp_solver}\"\n"
+         contact_ncp_solver = \"{contact_ncp_solver}\"\n\
+         fluid_lcp_solver = \"{fluid_lcp_solver}\"\n"
     )
 }
 
 #[test]
 fn procedures_deserializes_every_documented_variant_name() {
-    const SEQUENTIAL: &str =
-        "{ Sequential = { fluid_solver = \"{solver}\", boundary_contact_solver = \"BoundaryContactLcpSolver\" } }";
+    const SEQUENTIAL: &str = "{ Sequential = { fluid_solver = \"{solver}\", boundary_contact_solver = \"BoundaryContactLcpSolver\" } }";
     let acceleration_schemes = [
         "\"MonolithicLCPSPH\"".to_string(),
         SEQUENTIAL.replace("{solver}", "SESPH"),
@@ -416,14 +420,14 @@ fn procedures_deserializes_every_documented_variant_name() {
             for acceleration_scheme in &acceleration_schemes {
                 for neighbor_search in ["SpatialHashing"] {
                     for boundary_handling in ["StaticSampleBoundary", "VolumeMapBoundary"] {
-                        for contact_solver in ["ProjectedJacobi", "NncgClamp", "NncgReset"] {
+                        for contact_ncp_solver in ["ProjectedJacobi", "NncgClamp", "NncgReset"] {
                             let text = make_procedures_text(
                                 kernel_function,
                                 integration_scheme,
                                 acceleration_scheme,
                                 neighbor_search,
                                 boundary_handling,
-                                contact_solver,
+                                contact_ncp_solver,
                                 "NncgReset",
                             );
                             let result: Result<Procedures, _> = toml::from_str(&text);
@@ -510,15 +514,7 @@ fn fluid_requires_both_id_and_rest_density() {
 
 #[test]
 fn parameters_rejects_an_unknown_field() {
-    let text = format!(
-        "buffer_length_limit = 1\n{}\
-         rest_density_grid_spacing = 0.05\nkernel_support_radius = 0.1\n\
-         disable_particles_below = -1.0\nfluid_viscosity = 0.0\nboundary_viscosity = 0.0\n\
-         boundary_pressure_acceleration_weighting = 1.0\nboundary_rest_volume_weighting = 1.0\n\
-         stiffness = 1.0\ntarget_density_error = 0.01\nrelaxation_factor = 0.5\n\
-         min_diagonal_element = 1e-9\nfluid = []\nbogus_field = 1\n",
-        time_step_toml()
-    );
+    let text = format!("{}bogus_field = 1\n", valid_parameters_text());
     let result: Result<Parameters, _> = toml::from_str(&text);
     assert!(result.is_err());
 }

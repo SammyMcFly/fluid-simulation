@@ -1,5 +1,7 @@
 //! State equation SPH (SESPH) or weakly compressible SPH (WCSPH) pressure solver
+#[cfg(feature = "parallel")]
 use rayon::iter::IndexedParallelIterator;
+#[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
 use crate::iteration::FeatureIterMut;

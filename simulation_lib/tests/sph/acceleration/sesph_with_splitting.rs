@@ -169,14 +169,15 @@ fn fluid_with_at_least(min_n: usize) -> Fluid {
     // `make_system_params`. Production pressure computations read
     // `fluid.rest_volume` (set here from this spacing), not the params
     // struct, so the sampling spacing must match `rest_volume_for(0.3)`.
-    fluid.add_samples(&mesh, 0, 1000.0, 0.3)
+    fluid
+        .add_samples(&mesh, 0, 1000.0, 0.3)
         .expect("fixture samples a volume");
     assert!(fluid.len() >= min_n);
     fluid
 }
 
-/// Mirrors what `System::new_boxed` does via `PressureSolver::POSITION_SLOTS`/
-/// `VELOCITY_SLOTS` before any solver method runs on a `Fluid`. `IISPH`
+/// Mirrors what `System::new_boxed` does via the active fluid solver's `position_slots()`/
+/// `velocity_slots()` before any solver method runs on a `Fluid`. `IISPH`
 /// declares `POSITION_SLOTS = 1`/`VELOCITY_SLOTS = 1`, so every test below
 /// that touches `fluid.solver_position_slots`/`solver_velocity_slots`
 /// (directly, or via `set_diagonal_element`/`set_source_term_vde`/

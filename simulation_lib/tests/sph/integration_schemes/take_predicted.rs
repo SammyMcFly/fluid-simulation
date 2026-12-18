@@ -2,7 +2,7 @@
 //!
 //! `TakePredicted` does no numerical integration at all: it simply commits
 //! the already-computed predicted position/velocity (staged by a paired
-//! `PressureSolver`, e.g. `IISPHwOST`, in `Fluid::integrator_position_slots`/
+//! `FluidSolver`, e.g. `IISPHwOST`, in `Fluid::integrator_position_slots`/
 //! `integrator_velocity_slots`) as the new current state, via a plain
 //! `mem::swap` against `fluid.position`/`fluid.velocity`. `dt` is documented
 //! as unused. `POSITION_SLOTS`/`VELOCITY_SLOTS` are both `1`.
@@ -56,7 +56,8 @@ fn cube_trimesh(side: f64) -> TriMesh {
 fn fluid_with_at_least(min_n: usize) -> Fluid {
     let mesh = cube_trimesh(4.0);
     let mut fluid = Fluid::new();
-    fluid.add_samples(&mesh, 0, 1000.0, 0.5)
+    fluid
+        .add_samples(&mesh, 0, 1000.0, 0.5)
         .expect("fixture samples a volume");
     assert!(
         fluid.len() >= min_n,
@@ -107,7 +108,7 @@ fn integrator_slots_hold_the_pre_step_current_state_after_committing() {
     // field anymore -- after committing, `integrator_position_slots[0]`/
     // `integrator_velocity_slots[0]` simply hold whatever `position`/
     // `velocity` were BEFORE this call, ready to be overwritten with a
-    // fresh prediction (by the paired `PressureSolver`) before the next call.
+    // fresh prediction (by the paired `FluidSolver`) before the next call.
     let mut fluid = with_integrator_slots(fluid_with_at_least(1));
     let pos0 = Point3::new(1.0, 2.0, 3.0);
     let vel0 = Vector3::new(0.5, 0.5, 0.5);

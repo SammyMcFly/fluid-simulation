@@ -26,6 +26,7 @@ fn sample_measurement(time: f64) -> Measurement {
         fluid_density_error: 0.5,
         fluid_volume_error: 0.4,
         fluid_kinetic_energy: 12.3,
+        fluid_pressure: 500.0,
         fluid_depth: 3.0,
         fluid_predicted_volume_error: 0.09,
         contact_volume_error: 0.02,
@@ -50,8 +51,8 @@ fn sample_measurement(time: f64) -> Measurement {
         contact_cell_size_factor: 0.5,
         time_increment: 0.001,
         acceleration_scheme: "MonolithicLCPSPH".to_string(),
-        pressure_lcp_solver: "NncgClamp".to_string(),
-        contact_solver: "NncgClamp".to_string(),
+        fluid_lcp_solver: "NncgClamp".to_string(),
+        contact_ncp_solver: "NncgClamp".to_string(),
         boundary_handling: "VolumeMapBoundary".to_string(),
         kernel_function: "CubicBSpline3D".to_string(),
         integration_scheme: "EulerCromer".to_string(),
@@ -137,8 +138,8 @@ fn assert_measurement_eq(actual: &Measurement, expected: &Measurement) {
     );
     assert!((actual.time_increment - expected.time_increment).abs() < 1e-12);
     assert_eq!(actual.acceleration_scheme, expected.acceleration_scheme);
-    assert_eq!(actual.pressure_lcp_solver, expected.pressure_lcp_solver);
-    assert_eq!(actual.contact_solver, expected.contact_solver);
+    assert_eq!(actual.fluid_lcp_solver, expected.fluid_lcp_solver);
+    assert_eq!(actual.contact_ncp_solver, expected.contact_ncp_solver);
     assert_eq!(actual.boundary_handling, expected.boundary_handling);
     assert_eq!(actual.kernel_function, expected.kernel_function);
     assert_eq!(actual.integration_scheme, expected.integration_scheme);
@@ -235,8 +236,8 @@ fn measurement_default_has_all_zero_fields() {
     assert_eq!(m.contact_cell_size_factor, 0.0);
     assert_eq!(m.time_increment, 0.0);
     assert_eq!(m.acceleration_scheme, "");
-    assert_eq!(m.pressure_lcp_solver, "");
-    assert_eq!(m.contact_solver, "");
+    assert_eq!(m.fluid_lcp_solver, "");
+    assert_eq!(m.contact_ncp_solver, "");
     assert_eq!(m.boundary_handling, "");
     assert_eq!(m.kernel_function, "");
     assert_eq!(m.integration_scheme, "");

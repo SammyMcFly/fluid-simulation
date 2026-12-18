@@ -262,8 +262,8 @@ impl<
         progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
     ) -> Result<Self, SetupError> {
         let integrator = I::default();
-        let mut pressure_solver: A = A::new(params);
-        pressure_solver.set_lcp_solver(procs.pressure_lcp_solver);
+        let mut acceleration_scheme: A = A::new(params);
+        acceleration_scheme.set_lcp_solver(procs.fluid_lcp_solver);
         let mut neighbor_search = N::new(params.kernel_support_radius);
 
         // load triangle meshes
@@ -320,6 +320,8 @@ impl<
             };
             fluid
         };
+        #[cfg(feature = "logging")]
+        tracing::info!("Number of fluid samples present: {}", fluid.len());
 
         // Validate the scene's fluid-depth declaration before any boundary
         // mesh work: dynamic-boundary, gravity and uniqueness violations
@@ -545,7 +547,7 @@ impl<
             initial_current_time,
             _kernel_fn: std::marker::PhantomData,
             integrator,
-            acceleration_scheme: pressure_solver,
+            acceleration_scheme,
             neighbor_search,
         };
         // create simulation system
@@ -797,7 +799,8 @@ mod tests {
     fn continue_from_checkpoint_resizes_slots_before_first_update() {
         let mesh = cube_trimesh(4.0);
         let mut fluid = Fluid::new();
-        fluid.add_samples(&mesh, 0, 1000.0, 0.5)
+        fluid
+            .add_samples(&mesh, 0, 1000.0, 0.5)
             .expect("fixture samples a volume");
         assert!(
             !fluid.is_empty(),
@@ -868,8 +871,8 @@ mod tests {
             acceleration_scheme,
             neighbor_search: NeighborSearchVariant::SpatialHashing,
             boundary_handling,
-            contact_solver: LcpSolverVariant::default(),
-            pressure_lcp_solver: LcpSolverVariant::default(),
+            contact_ncp_solver: LcpSolverVariant::default(),
+            fluid_lcp_solver: LcpSolverVariant::default(),
         }
     }
 
@@ -1062,7 +1065,7 @@ mod tests {
     /// and a handling that provides the protocol — even a pair-capable
     /// scene constructs; the gate must not over-block capable pairings.
     /// Uses a deliberately coarse discretization (`dx =
-    /// rest_density_grid_spacing * discretization_cell_size`): unit-test
+    /// rest_density_grid_spacing * cubic_serendipity_cell_size`): unit-test
     /// speed matters more than SDF fidelity here — the gate only inspects
     /// capability probes, not field quality.
     #[test]

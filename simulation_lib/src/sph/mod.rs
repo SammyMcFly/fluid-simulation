@@ -20,8 +20,6 @@ use integration_schemes::IntegrationScheme;
 use kernel::KernelFn;
 use nalgebra::Point3;
 use quantities::get_volume;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::measurement::{Measurement, MeasurementParameters};
@@ -161,7 +159,7 @@ impl<
         //         "{}, {}",
         //         self.properties.average_density, self.properties.rest_density
         //     );
-        //     let max_speed = self.calc_max_speed();
+        //     let max_speed = self.fluid.max_speed();
         //     let cfl_coeff = max_speed * self.properties.time_increment
         //         / self.properties.rest_density_grid_spacing;
         //     tracing::debug!(
@@ -181,9 +179,10 @@ impl<
             time: self.time(),
             number_of_fluid_particles: self.fluid.len() as u32,
             fluid_density: self.properties.average_density,
-            fluid_density_error: self.calc_average_mass_density_error(),
-            fluid_volume_error: self.calc_average_volume_error(),
-            fluid_kinetic_energy: self.calc_average_kinetic_energy(),
+            fluid_density_error: self.fluid.average_mass_density_error(),
+            fluid_volume_error: self.fluid.average_volume_error(),
+            fluid_kinetic_energy: self.fluid.average_kinetic_energy(),
+            fluid_pressure: self.fluid.average_pressure(),
             fluid_depth: self.properties.fluid_depth,
             // ── solver diagnostics (last step) ──
             fluid_predicted_volume_error: solver_info.fluid_predicted_volume_error,
@@ -191,8 +190,7 @@ impl<
             contact_friction_error: solver_info.contact_friction_error,
             total_solver_iterations: solver_info.total_solver_iterations,
             fluid_solver_iterations: solver_info.fluid_solver_iterations,
-            rigid_body_contact_solver_iterations: solver_info
-                .rigid_body_contact_solver_iterations,
+            rigid_body_contact_solver_iterations: solver_info.rigid_body_contact_solver_iterations,
             time_step_wall_clock_time: self.properties.time_step_wall_clock_time,
             // ── static configuration echo ──
             stiffness: mp.stiffness,
@@ -212,8 +210,8 @@ impl<
             contact_cell_size_factor: mp.contact_cell_size_factor,
             time_increment: self.parameters.time_increment,
             acceleration_scheme: mp.acceleration_scheme.clone(),
-            pressure_lcp_solver: mp.pressure_lcp_solver.clone(),
-            contact_solver: mp.contact_solver.clone(),
+            fluid_lcp_solver: mp.fluid_lcp_solver.clone(),
+            contact_ncp_solver: mp.contact_ncp_solver.clone(),
             boundary_handling: mp.boundary_handling.clone(),
             kernel_function: mp.kernel_function.clone(),
             integration_scheme: mp.integration_scheme.clone(),
@@ -539,161 +537,6 @@ impl<
         Box::new(system) as Box<dyn SPHSystem>
     }
 
-    /// Calculate 2-norm of maximum velocity of any particle
-    fn calc_max_speed(&self) -> f64 {
-        #[cfg(not(feature = "parallel"))]
-        {
-            self.fluid
-                .velocity
-                .iter()
-                .map(|vel| vel.norm())
-                .fold(0.0_f64, f64::max)
-        }
-        #[cfg(feature = "parallel")]
-        {
-            self.fluid
-                .velocity
-                .par_iter()
-                .map(|vel| vel.norm())
-                .reduce(|| 0.0_f64, f64::max)
-        }
-    }
-
-    /// Calculate average mass density for all fluid particles
-    fn calc_average_mass_density(&self) -> f64 {
-        #[cfg(not(feature = "parallel"))]
-        let (total_mass_density, count) = {
-            self.fluid
-                .volume
-                .iter()
-                .zip(&self.fluid.mass)
-                .zip(&self.fluid.rest_volume)
-                .map(|((volume, mass), rest_vol)| {
-                    if *volume < *rest_vol {
-                        mass / volume
-                    } else {
-                        mass / rest_vol
-                    }
-                })
-                .fold((0.0_f64, 0_u64), |(sum, cnt), d| (sum + d, cnt + 1))
-        };
-        #[cfg(feature = "parallel")]
-        let (total_mass_density, count) = self
-            .fluid
-            .volume
-            .par_iter()
-            .zip(&self.fluid.mass)
-            .zip(&self.fluid.rest_volume)
-            .map(|((volume, mass), rest_vol)| {
-                if *volume < *rest_vol {
-                    mass / volume
-                } else {
-                    mass / rest_vol
-                }
-            })
-            .fold(
-                || (0.0_f64, 0_u64),
-                |(sum, cnt), mass_density| (sum + mass_density, cnt + 1),
-            )
-            .reduce(
-                || (0.0, 0),
-                |(sum_a, cnt_a), (sum_b, cnt_b)| (sum_a + sum_b, cnt_a + cnt_b),
-            );
-        if count > 0 {
-            total_mass_density / count as f64
-        } else {
-            0.0
-        }
-    }
-
-    /// Calculate average mass density error over all fluid particles
-    fn calc_average_mass_density_error(&self) -> f64 {
-        #[cfg(not(feature = "parallel"))]
-        let (total_mass_density_error, count) = {
-            self.fluid
-                .volume
-                .iter()
-                .zip(&self.fluid.rest_volume)
-                .map(|(volume, rest_vol)| {
-                    if *volume < *rest_vol {
-                        rest_vol / volume
-                    } else {
-                        1.
-                    }
-                })
-                .fold((0.0_f64, 0_u64), |(sum, cnt), d| (sum + d, cnt + 1))
-        };
-        #[cfg(feature = "parallel")]
-        let (total_mass_density_error, count) = self
-            .fluid
-            .volume
-            .par_iter()
-            .zip(&self.fluid.rest_volume)
-            .map(|(volume, rest_vol)| {
-                if *volume < *rest_vol {
-                    rest_vol / volume
-                } else {
-                    1.
-                }
-            })
-            .fold(
-                || (0.0_f64, 0_u64),
-                |(sum, cnt), mass_density_error| (sum + mass_density_error, cnt + 1),
-            )
-            .reduce(
-                || (0.0, 0),
-                |(sum_a, cnt_a), (sum_b, cnt_b)| (sum_a + sum_b, cnt_a + cnt_b),
-            );
-        if count > 0 {
-            100. * (total_mass_density_error / count as f64 - 1.)
-        } else {
-            0.0
-        }
-    }
-
-    /// Calculate average kinetic energy over all fluid particles
-    fn calc_average_kinetic_energy(&self) -> f64 {
-        #[cfg(not(feature = "parallel"))]
-        let (total_energy, count) = {
-            self.fluid
-                .velocity
-                .iter()
-                .zip(self.fluid.mass.iter())
-                .map(|(vel, mass)| 0.5 * mass * vel.norm_squared())
-                .fold((0.0_f64, 0_u64), |(sum, cnt), energy| {
-                    (sum + energy, cnt + 1)
-                })
-        };
-        #[cfg(feature = "parallel")]
-        let (total_energy, count) = self
-            .fluid
-            .velocity
-            .par_iter()
-            .zip(&self.fluid.mass)
-            .map(|(vel, mass)| 0.5 * mass * vel.norm_squared())
-            .fold(
-                || (0.0_f64, 0_u64),
-                |(sum, cnt), energy| (sum + energy, cnt + 1),
-            )
-            .reduce(
-                || (0.0, 0),
-                |(sum_a, cnt_a), (sum_b, cnt_b)| (sum_a + sum_b, cnt_a + cnt_b),
-            );
-        if count > 0 {
-            total_energy / count as f64
-        } else {
-            0.0
-        }
-    }
-
-    /// Calculate the average one-sided volume compression error of all fluid
-    /// particles, in percent of their rest volume: like the pressure LCP,
-    /// only compression violates the incompressibility constraint, so
-    /// expanded samples contribute nothing.
-    fn calc_average_volume_error(&self) -> f64 {
-        mean_compression_volume_error(&self.fluid.volume, &self.fluid.rest_volume)
-    }
-
     // fn save_pressure_profile(&self) -> Result<(), Box<dyn Error>> {
     //     let mut bin_daten: HashMap<i32, (f64, u32)> = HashMap::new();
 
@@ -783,12 +626,12 @@ impl<
                     s2 = s;
                 }
             }
-            let max_fluid_speed = self.calc_max_speed();
+            let max_fluid_speed = self.fluid.max_speed();
             self.parameters.set_cfl_time_step(max_fluid_speed, s1, s2);
         }
         #[cfg(all(feature = "logging", not(feature = "cfl_time_step")))]
         {
-            let max_speed = self.calc_max_speed();
+            let max_speed = self.fluid.max_speed();
             tracing::debug!(
                 "cfl number: {}",
                 self.parameters.time_increment * max_speed
@@ -825,7 +668,7 @@ impl<
         );
         // update properties
         self.properties
-            .set_average_density(self.calc_average_mass_density());
+            .set_average_density(self.fluid.average_mass_density());
         self.properties.set_fluid_depth(
             self.boundary
                 .get_fluid_depth(&self.fluid.rest_volume_by_id()),
@@ -1034,44 +877,6 @@ impl From<SerSystemCheckpoint> for SystemCheckpoint {
             fluid: ser.fluid.into(),
             boundary: ser.boundary.into(),
         }
-    }
-}
-
-/// Mean of the per-sample one-sided volume compression error
-/// `100 · (rest_volume − volume)/rest_volume` clamped at zero, in percent.
-///
-/// Expanded samples (`volume ≥ rest_volume`) contribute nothing — like the
-/// pressure LCP's violation measure, only compression counts as an error. An
-/// empty input yields `0`.
-fn mean_compression_volume_error(volume: &[f64], rest_volume: &[f64]) -> f64 {
-    debug_assert_eq!(volume.len(), rest_volume.len());
-    #[cfg(not(feature = "parallel"))]
-    let (total_error, count) = {
-        volume
-            .iter()
-            .zip(rest_volume)
-            .fold((0.0_f64, 0_u64), |(sum, cnt), (vol, rest_vol)| {
-                (sum + (100. * (rest_vol - vol) / rest_vol).max(0.), cnt + 1)
-            })
-    };
-    #[cfg(feature = "parallel")]
-    let (total_error, count) = volume
-        .par_iter()
-        .zip(rest_volume)
-        .fold(
-            || (0.0_f64, 0_u64),
-            |(sum, cnt), (vol, rest_vol)| {
-                (sum + (100. * (rest_vol - vol) / rest_vol).max(0.), cnt + 1)
-            },
-        )
-        .reduce(
-            || (0.0, 0),
-            |(sum_a, cnt_a), (sum_b, cnt_b)| (sum_a + sum_b, cnt_a + cnt_b),
-        );
-    if count > 0 {
-        total_error / count as f64
-    } else {
-        0.0
     }
 }
 
@@ -1290,45 +1095,5 @@ mod tests {
 
     fn checkpoint_positions() -> Vec<Point3<f64>> {
         vec![Point3::new(1.0, 2.0, 3.0), Point3::new(4.0, 5.0, 6.0)]
-    }
-
-    // ─── mean_compression_volume_error ──────────────────────────────────
-
-    #[test]
-    fn mean_compression_volume_error_is_zero_for_uncompressed_samples() {
-        let rest = [1.0, 2.0, 4.0];
-        let at_rest = rest;
-        let expanded = [1.5, 2.5, 8.0];
-
-        assert_eq!(mean_compression_volume_error(&at_rest, &rest), 0.);
-        // Expansion does not contribute, like the LCP violation measure.
-        assert_eq!(mean_compression_volume_error(&expanded, &rest), 0.);
-    }
-
-    #[test]
-    fn mean_compression_volume_error_averages_compression_in_percent() {
-        let rest = [2.0, 2.0];
-        // One sample compressed to half its rest volume (-100 %), one at
-        // rest: the mean spreads over *all* samples.
-        let volumes = [1.0, 2.0];
-
-        assert!(
-            (mean_compression_volume_error(&volumes, &rest) - 25.).abs() < 1e-12,
-            "mean must average over all samples, compressed or not"
-        );
-
-        // All samples compressed by the same relative amount: the error is
-        // relative to each sample's *own* rest volume.
-        let differently_sized = [1.9, 3.8];
-        let rest_differently_sized = [2.0, 4.0];
-        assert!(
-            (mean_compression_volume_error(&differently_sized, &rest_differently_sized) - 5.).abs()
-                < 1e-12
-        );
-    }
-
-    #[test]
-    fn mean_compression_volume_error_is_zero_on_empty_input() {
-        assert_eq!(mean_compression_volume_error(&[], &[]), 0.);
     }
 }

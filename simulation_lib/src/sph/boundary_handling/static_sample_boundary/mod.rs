@@ -544,10 +544,21 @@ impl Boundary for BoundaryType {
     fn max_surface_speed(&self) -> f64 {
         match self {
             Self::StaticBoundary { .. } => 0.0,
-            Self::DynamicBoundary { velocity, .. } => velocity
-                .feature_iter()
-                .fold(|| 0.0_f64, |max, v| max.max(v.norm()))
-                .reduce(|| 0.0_f64, f64::max),
+            Self::DynamicBoundary { velocity, .. } => {
+                #[cfg(feature = "parallel")]
+                {
+                    velocity
+                        .feature_iter()
+                        .fold(|| 0.0_f64, |max, v| max.max(v.norm()))
+                        .reduce(|| 0.0_f64, f64::max)
+                }
+                #[cfg(not(feature = "parallel"))]
+                {
+                    velocity
+                        .feature_iter()
+                        .fold(0.0_f64, |max, v| max.max(v.norm()))
+                }
+            }
         }
     }
 

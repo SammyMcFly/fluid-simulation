@@ -159,7 +159,7 @@ boundary-contact solvers determine the concrete
 `SequentialAccelerationScheme<F, C>` type. For `MonolithicLCPSPH`, the
 monolithic scheme is selected directly.
 
-The configured `pressure_lcp_solver` is passed to the acceleration scheme.
+The configured `fluid_lcp_solver` is passed to the acceleration scheme.
 The sequential scheme forwards it to both component solvers; solvers that do
 not use an LCP solver ignore it.
 
@@ -340,7 +340,7 @@ cargo test -- --ignored
 | `sph::kernel` | ✅ Kernel contract (default methods) + `CubicBSpline3D` (normalization, monotonicity, compact support) |
 | `sph::boundary_handling` | ✅ Module-level types (traits, checkpoints); `VolumeMapBoundary`, `StaticSampleBoundary` individually |
 | `sph::boundary_handling::rigid_body_motion` | ✅ Cached derived-state consistency (`inertia_tensor_inv_world`, `angular_velocity`) across `new`, `update_derived`, `step_forward_in_time`, `restore_from_checkpoint` |
-| `sph::pressure_solver` | ✅ Shared helpers (`add_pressure_acceleration`, `set_pred_vel_by_applying_acc`) + all four concrete solvers |
+| `sph::acceleration` | ✅ Shared helpers (`add_pressure_acceleration`, `set_pred_vel_by_applying_acc`) + the concrete schemes and fluid solvers |
 | `integration_schemes` | ✅ All schemes (`ExplicitEuler`, `EulerCromer`, `Verlet`, `TakePredicted`) |
 | `neighbor_search` | ✅ `NeighborList`, `SpatialHashing` (hashing, cell lookup, collision-free range) |
 | `sph::non_pressure_accelerations`, `sph::quantities` | ✅ Formula-level checks against independently derived expected values |

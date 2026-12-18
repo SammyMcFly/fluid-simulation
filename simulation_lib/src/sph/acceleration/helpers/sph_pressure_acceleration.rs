@@ -253,7 +253,8 @@ mod tests {
     fn fluid_with_at_least(min_n: usize) -> Fluid {
         let mesh = cube_trimesh(4.0);
         let mut fluid = Fluid::new();
-        fluid.add_samples(&mesh, 0, 1000.0, 0.5)
+        fluid
+            .add_samples(&mesh, 0, 1000.0, 0.5)
             .expect("fixture samples a volume");
         assert!(
             fluid.len() >= min_n,
@@ -263,8 +264,8 @@ mod tests {
         fluid
     }
 
-    /// Mirrors what `System::new_boxed` does via `PressureSolver::POSITION_SLOTS`/
-    /// `VELOCITY_SLOTS` before any solver method runs on a `Fluid`.
+    /// Mirrors what `System::new_boxed` does via the active fluid solver's `position_slots()`/
+    /// `velocity_slots()` before any solver method runs on a `Fluid`.
     fn with_solver_slots(mut fluid: Fluid) -> Fluid {
         fluid.resize_slots(0, 0, 1, 1, 0);
         fluid
@@ -403,7 +404,7 @@ mod tests {
             _kernel_support_radius: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
-            unimplemented!("not exercised by pressure_solver tests")
+            unimplemented!("not exercised by acceleration tests")
         }
         fn initialize<K: KernelFn>(
             &mut self,
@@ -450,7 +451,7 @@ mod tests {
                 .map(|b| b as &mut dyn Boundary)
         }
         fn get_visualization(&self, _selector: &BoundaryVisualization) -> BoundaryVisualization {
-            unimplemented!("not exercised by pressure_solver tests")
+            unimplemented!("not exercised by acceleration tests")
         }
     }
     impl RigidBodyMotionHandling for MockBoundary {
@@ -462,7 +463,7 @@ mod tests {
             _kernel_support_radius: f64,
             _progress_cb: Option<&mut dyn FnMut(f32) -> bool>,
         ) -> Result<(), BoundaryConstructionError> {
-            unimplemented!("not exercised by pressure_solver tests")
+            unimplemented!("not exercised by acceleration tests")
         }
         fn calculate_pred_velocities(&mut self, _time_increment: f64) {
             unimplemented!()

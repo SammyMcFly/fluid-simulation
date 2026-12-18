@@ -3,7 +3,7 @@
 //! default `measurement_info` method, and `SolverMeasurementInfo`.
 //!
 //! The concrete solvers (`IISPH`, `IISPHwOST`, `SESPH`, `SESPHwSplitting`)
-//! are only checked here for actually implementing the `PressureSolver`
+//! are only checked here for actually implementing the `FluidSolver`
 //! trait (a compile-time smoke test) — their internal convergence
 //! behavior is not covered, since their source wasn't available to derive
 //! meaningful behavioral tests from.
@@ -14,13 +14,15 @@ mod sesph_with_splitting;
 
 use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::de::{Deserialize, IntoDeserializer};
+use simulation_lib::sph::CurrentSystemProperties;
+use simulation_lib::sph::SystemParameters;
+use simulation_lib::sph::acceleration::sequential_acceleration_scheme::SequentialAccelerationScheme;
 use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactLcpSolver;
 use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactSolver;
 use simulation_lib::sph::acceleration::sequential_acceleration_scheme::boundary_contact::BoundaryContactSolverVariant;
 use simulation_lib::sph::acceleration::sequential_acceleration_scheme::fluid::{
     FluidSolver, FluidSolverVariant, IISPH, IISPHwOST, SESPH, SESPHwSplitting,
 };
-use simulation_lib::sph::acceleration::sequential_acceleration_scheme::SequentialAccelerationScheme;
 use simulation_lib::sph::acceleration::{
     AccelerationScheme, AccelerationSchemeVariant, MonolithicLCPSPH, SolverMeasurementInfo,
 };
@@ -28,8 +30,6 @@ use simulation_lib::sph::boundary_handling::BoundaryHandling;
 use simulation_lib::sph::fluid::Fluid;
 use simulation_lib::sph::kernel::KernelFn;
 use simulation_lib::sph::setup::input::Parameters;
-use simulation_lib::sph::CurrentSystemProperties;
-use simulation_lib::sph::SystemParameters;
 
 // ─── SolverMeasurementInfo ─────────────────────────────────────────────
 
@@ -44,7 +44,7 @@ fn solver_measurement_info_default_is_all_zero() {
     assert_eq!(info.contact_friction_error, 0.0);
 }
 
-// ─── PressureSolverVariant: Deserialize contract ───────────────────────
+// ─── AccelerationSchemeVariant: Deserialize contract ─────────────────
 
 fn deserialize_variant(name: &str) -> Result<AccelerationSchemeVariant, ValueError> {
     let de: StrDeserializer<'_, ValueError> = name.into_deserializer();
@@ -78,7 +78,7 @@ fn acceleration_scheme_variant_deserializes_the_sequential_table_form() {
 }
 
 #[test]
-fn pressure_solver_variant_rejects_legacy_and_unknown_names() {
+fn acceleration_scheme_variant_rejects_legacy_and_unknown_names() {
     // The pre-rename flat names are no longer variants of the scheme enum;
     // they must be rejected, exactly like any unknown name.
     assert!(deserialize_variant("SESPH").is_err());
@@ -86,9 +86,9 @@ fn pressure_solver_variant_rejects_legacy_and_unknown_names() {
     assert!(deserialize_variant("NotARealSolver").is_err());
 }
 
-// ─── PressureSolver trait: default `measurement_info` ──────────────────
+// ─── AccelerationScheme trait: default `measurement_info` ─────────────
 
-/// Minimal trait implementer used purely to exercise `PressureSolver`'s
+/// Minimal trait implementer used purely to exercise `AccelerationScheme`'s
 /// default `measurement_info` method in isolation, without depending on
 /// any concrete solver's (unknown-to-this-test) internal logic.
 #[derive(Clone)]
@@ -112,7 +112,7 @@ impl AccelerationScheme for NoOpSolver {
 }
 
 #[test]
-fn pressure_solver_default_measurement_info_matches_solver_measurement_info_default() {
+fn acceleration_scheme_default_measurement_info_matches_solver_measurement_info_default() {
     let solver = NoOpSolver;
     let info = solver.measurement_info();
     let default_info = SolverMeasurementInfo::default();

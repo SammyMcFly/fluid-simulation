@@ -5,6 +5,7 @@ edition = "2024"
 
 [features]
 default = ["logging", "parallel"]
+# default = ["logging", "parallel", "cfl_time_step"]
 
 # Features
 logging = ["dep:tracing"]
@@ -42,9 +43,6 @@ gauss-quad = "0.3.1"
 
 # Faster hash map for uniform grid
 rustc-hash = "2.1.1"
-
-# for communication between threads
-crossbeam = "0.8.4"
 
 # parsing file content
 serde = { version = "1.0", features = ["derive"] }

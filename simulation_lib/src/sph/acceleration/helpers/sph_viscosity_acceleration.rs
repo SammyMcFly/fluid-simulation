@@ -205,7 +205,8 @@ mod tests {
     fn fluid_with_at_least(min_n: usize) -> Fluid {
         let mesh = cube_trimesh(4.0);
         let mut fluid = Fluid::new();
-        fluid.add_samples(&mesh, 0, 1000.0, 0.5)
+        fluid
+            .add_samples(&mesh, 0, 1000.0, 0.5)
             .expect("fixture samples a volume");
         assert!(
             fluid.len() >= min_n,
@@ -215,8 +216,8 @@ mod tests {
         fluid
     }
 
-    /// Mirrors what `System::new_boxed` does via `PressureSolver::POSITION_SLOTS`/
-    /// `VELOCITY_SLOTS` before any solver method runs on a `Fluid`.
+    /// Mirrors what `System::new_boxed` does via the active fluid solver's `position_slots()`/
+    /// `velocity_slots()` before any solver method runs on a `Fluid`.
     /// `SESPHwSplitting` declares `POSITION_SLOTS = 0`/`VELOCITY_SLOTS = 1` --
     /// only the predicted-velocity slot is used (by `calc_predicted_density`,
     /// and, via `set_pred_vel_by_applying_acc`, by `solve_and_add_acceleration`

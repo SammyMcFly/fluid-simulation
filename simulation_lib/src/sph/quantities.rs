@@ -1,5 +1,6 @@
 //! Volume calculation module
 use nalgebra::{Point3, Vector3};
+#[cfg(feature = "parallel")]
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 use crate::iteration::{FeatureIterMut, zip_enumerate_mut};

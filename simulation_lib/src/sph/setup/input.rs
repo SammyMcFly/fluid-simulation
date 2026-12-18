@@ -23,16 +23,16 @@
 
 use std::collections::HashMap;
 
-use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::Deserialize;
+use serde::de::{self, Deserializer, SeqAccess, Visitor};
 
 use crate::lcp_solver::LcpSolverVariant;
 use crate::neighbor_search::NeighborSearchVariant;
+use crate::sph::GravityMode;
 use crate::sph::acceleration::AccelerationSchemeVariant;
 use crate::sph::boundary_handling::{BoundaryHandlingVariant, VmParameters};
 use crate::sph::integration_schemes::IntegrationSchemeVariant;
 use crate::sph::kernel::KernelFnVariant;
-use crate::sph::GravityMode;
 
 /// Errors that can occur while loading and validating the parameter or scene
 /// configuration files.
@@ -95,7 +95,7 @@ impl ParameterFile {
 /// [procedures]
 /// kernel_function    = "CubicBSpline3D"
 /// integration_scheme = "EulerCromer"
-/// pressure_solver    = "IISPH"
+/// acceleration_scheme = "MonolithicLCPSPH"
 /// neighbor_search    = "SpatialHashing"
 /// boundary_handling  = "StaticSampleBoundary"
 /// ```
@@ -110,16 +110,18 @@ pub struct Procedures {
 
     /// Time integration scheme advancing particle velocities and positions.
     ///
-    /// Choose a scheme consistent with the selected [`Self::pressure_solver`]: solvers
+    /// Choose a scheme consistent with the selected [`Self::acceleration_scheme`]: solvers
     /// that already produce an integrated predicted state are meant to be paired with
     /// [`IntegrationSchemeVariant::TakePredicted`].
     pub integration_scheme: IntegrationSchemeVariant,
 
-    /// Acceleration scheme that determines how accelerations are
-    /// calculated and how contacts are resolved (pressure solver).
+    /// Acceleration scheme that determines how accelerations are calculated
+    /// and how contacts are resolved: either the `"MonolithicLCPSPH"` unit
+    /// variant or a `Sequential` combination of a fluid solver and a
+    /// boundary contact solver.
     ///
     /// State-equation solvers are governed by [`Parameters::stiffness`]; iterative
-    /// solvers by [`Parameters::target_density_error`],
+    /// solvers by [`Parameters::target_fluid_volume_error`],
     /// [`Parameters::relaxation_factor`] and [`Parameters::min_diagonal_element`].
     pub acceleration_scheme: AccelerationSchemeVariant,
 
@@ -140,25 +142,26 @@ pub struct Procedures {
     /// One of `"ProjectedJacobi"`, `"NncgClamp"`, `"NncgReset"`.
     /// Defaults to `NncgClamp` when omitted.
     #[serde(default)]
-    pub contact_solver: LcpSolverVariant,
+    pub contact_ncp_solver: LcpSolverVariant,
 
-    /// LCP solver variant for the fluid pressure solve (`LCPSPH`).
-    /// Ignored by all other pressure solvers.
+    /// LCP solver variant for the fluid pressure solve (`LCPSPH` fluid
+    /// solver). Ignored by fluid solvers that solve no LCP.
     ///
     /// Defaults to `NncgClamp` when omitted.
     #[serde(default)]
-    pub pressure_lcp_solver: LcpSolverVariant,
+    pub fluid_lcp_solver: LcpSolverVariant,
 }
 
 /// Numerical parameters, read from the `[parameters]` section of the parameter file.
 ///
-/// None of the fields have serde defaults: **every** field present in the current build
+/// Apart from the boundary discretization knobs carrying explicit serde defaults below,
+/// none of the fields have defaults: **every** field present in the current build
 /// must appear in the file. Which time-stepping fields exist depends on the
 /// `cfl_time_step` feature (see [`Self::time_increment`] versus
-/// [`Self::max_time_increment`] and [`Self::cfl_number`]).
+/// [`Self::max_time_increment`], [`Self::cfl_number`] and [`Self::cfl_number_rigid`]).
 ///
-/// Solver-specific fields must be supplied regardless of which solver
-/// [`Procedures::pressure_solver`] selects; unused ones are ignored at run time.
+/// Solver-specific fields must be supplied regardless of which acceleration scheme
+/// [`Procedures::acceleration_scheme`] selects; unused ones are ignored at run time.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parameters {

@@ -3,11 +3,11 @@
 //! `setup::new_boxed_system3d` — exactly as a real caller would. Private
 //! items (`SystemParameters`, `CurrentSystemProperties`, `SystemCheckpoint`'s
 //! fields) are covered separately in `sph`'s own internal test module.
+mod acceleration;
 mod boundary_handling;
 mod fluid;
 mod integration_schemes;
 mod kernel;
-mod pressure_solver;
 mod setup;
 
 use std::collections::HashMap;
@@ -155,8 +155,8 @@ fn default_procedures() -> Procedures {
         },
         neighbor_search: NeighborSearchVariant::SpatialHashing,
         boundary_handling: BoundaryHandlingVariant::VolumeMapBoundary,
-        contact_solver: LcpSolverVariant::NncgReset,
-        pressure_lcp_solver: LcpSolverVariant::NncgReset,
+        contact_ncp_solver: LcpSolverVariant::NncgReset,
+        fluid_lcp_solver: LcpSolverVariant::NncgReset,
     }
 }
 
@@ -301,8 +301,8 @@ fn take_measurement_reflects_the_configured_parameters() {
         "Sequential(SESPH, BoundaryContactLcpSolver)"
     );
     assert_eq!(measurement.boundary_handling, "VolumeMapBoundary");
-    assert_eq!(measurement.contact_solver, "NncgReset");
-    assert_eq!(measurement.pressure_lcp_solver, "NncgReset");
+    assert_eq!(measurement.contact_ncp_solver, "NncgReset");
+    assert_eq!(measurement.fluid_lcp_solver, "NncgReset");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

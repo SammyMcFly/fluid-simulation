@@ -103,11 +103,11 @@ pub struct MeasurementParameters {
     /// `Sequential(LCPSPH, BoundaryContactLcpSolver)`.
     pub acceleration_scheme: String,
     /// Name of the LCP solver variant of the fluid pressure solve
-    /// (`pressure_lcp_solver`).
-    pub pressure_lcp_solver: String,
+    /// (`fluid_lcp_solver`).
+    pub fluid_lcp_solver: String,
     /// Name of the LCP solver variant of the rigid contact solve
-    /// (`contact_solver`).
-    pub contact_solver: String,
+    /// (`contact_ncp_solver`).
+    pub contact_ncp_solver: String,
     /// Name of the boundary handling strategy (`boundary_handling`).
     pub boundary_handling: String,
     /// Name of the smoothing kernel (`kernel_function`).
@@ -133,8 +133,8 @@ impl MeasurementParameters {
                 .contact_handling_gauss_legendre_quadrature_degree,
             contact_cell_size_factor: params.contact_cell_size_factor,
             acceleration_scheme: procs.acceleration_scheme.to_string(),
-            pressure_lcp_solver: procs.pressure_lcp_solver.to_string(),
-            contact_solver: procs.contact_solver.to_string(),
+            fluid_lcp_solver: procs.fluid_lcp_solver.to_string(),
+            contact_ncp_solver: procs.contact_ncp_solver.to_string(),
             boundary_handling: procs.boundary_handling.to_string(),
             kernel_function: procs.kernel_function.to_string(),
             integration_scheme: procs.integration_scheme.to_string(),
@@ -172,6 +172,8 @@ pub struct Measurement {
     pub fluid_volume_error: f64,
     /// Average kinetic energy of the fluid in J.
     pub fluid_kinetic_energy: f64,
+    /// Average pressure of the fluid.
+    pub fluid_pressure: f64,
     /// Rest depth of the fluid column, from the scene-level `fluid_depth`
     /// definition on the boundary enclosing the fluid; `0` = unknown
     /// (no definition). Measured in length units, **not** in particles.
@@ -242,11 +244,11 @@ pub struct Measurement {
     /// sequential schemes (`acceleration_scheme`).
     pub acceleration_scheme: String,
     /// Name of the LCP solver variant of the fluid pressure solve
-    /// (`pressure_lcp_solver`).
-    pub pressure_lcp_solver: String,
+    /// (`fluid_lcp_solver`).
+    pub fluid_lcp_solver: String,
     /// Name of the LCP solver variant of the rigid contact solve
-    /// (`contact_solver`).
-    pub contact_solver: String,
+    /// (`contact_ncp_solver`).
+    pub contact_ncp_solver: String,
     /// Name of the boundary handling strategy (`boundary_handling`).
     pub boundary_handling: String,
     /// Name of the smoothing kernel (`kernel_function`).
