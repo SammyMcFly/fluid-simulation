@@ -9,13 +9,13 @@ use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 use crate::collision_detection::BoundingVolume;
 use crate::collision_detection::WorldAABB;
-use crate::iteration::{flat_collect, FeatureIter, FeatureIterMut};
+use crate::iteration::{FeatureIter, FeatureIterMut, flat_collect};
 use crate::sph::boundary_handling::volume_map_boundary::{
-    cubic_extension_fn, cubic_extension_fn_derivative, BoundaryType,
-    BOUNDARY_SIGNED_DISTANCE_MARGIN,
+    BOUNDARY_SIGNED_DISTANCE_MARGIN, BoundaryType, cubic_extension_fn,
+    cubic_extension_fn_derivative,
 };
 use crate::sph::boundary_handling::{Boundary, ContactLcpVariables};
-use crate::utilities::{filtered_mean_fischer_burmeister, masked_mean_fischer_burmeister, Outer};
+use crate::utilities::{Outer, filtered_mean_fischer_burmeister, masked_mean_fischer_burmeister};
 
 /// Scaling applied to the signed distances in the contact integrand:
 /// `s = γ*(CONTACT_SDF_SCALING · φ + kernel_support_radius)`. Shared between

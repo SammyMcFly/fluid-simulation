@@ -805,7 +805,6 @@ impl cosmic::Application for AppModel {
                         }
                         StagingResult::Uninitialized => {}
                     }
-
                 }
 
                 // 5. Rebuild scene if new frame
