@@ -8,7 +8,7 @@ use parry3d_f64::math::Vec3;
 use parry3d_f64::query::PointQuery;
 use parry3d_f64::shape::{TriMesh, TriMeshFlags};
 use simulation_lib::utilities::sampling::{
-    sample_triangle_mesh_surface, sample_volume_shifted, SamplingError,
+    SamplingError, sample_triangle_mesh_surface, sample_volume_shifted,
 };
 
 /// Axis-aligned cube of side length 2, centered at the origin, outward-facing winding.
@@ -62,8 +62,7 @@ fn sample_volume_shifted_returns_nonempty_for_reasonable_spacing() {
 #[test]
 fn sample_volume_shifted_all_points_are_inside_the_mesh() {
     let mesh = cube_trimesh();
-    let points =
-        sample_volume_shifted(&mesh, 0.4).expect("reasonable spacing samples the cube");
+    let points = sample_volume_shifted(&mesh, 0.4).expect("reasonable spacing samples the cube");
     assert!(!points.is_empty());
     for p in &points {
         assert!(
@@ -87,10 +86,8 @@ fn sample_volume_shifted_all_points_lie_within_mesh_aabb() {
 #[test]
 fn sample_volume_shifted_finer_spacing_yields_more_points() {
     let mesh = cube_trimesh();
-    let coarse =
-        sample_volume_shifted(&mesh, 0.6).expect("reasonable spacing samples the cube");
-    let fine =
-        sample_volume_shifted(&mesh, 0.2).expect("reasonable spacing samples the cube");
+    let coarse = sample_volume_shifted(&mesh, 0.6).expect("reasonable spacing samples the cube");
+    let fine = sample_volume_shifted(&mesh, 0.2).expect("reasonable spacing samples the cube");
     assert!(fine.len() > coarse.len());
 }
 

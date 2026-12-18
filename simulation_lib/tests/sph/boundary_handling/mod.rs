@@ -29,9 +29,9 @@ mod static_sample_boundary;
 mod volume_map_boundary;
 
 use nalgebra::{Point3, UnitQuaternion, Vector3};
-use serde::de::value::{Error as ValueError, StrDeserializer};
-use serde::de::IntoDeserializer;
 use serde::Deserialize;
+use serde::de::IntoDeserializer;
+use serde::de::value::{Error as ValueError, StrDeserializer};
 use simulation_lib::sph::boundary_handling::{
     Boundary, BoundaryCheckpoint, BoundaryHandlingVariant, ForceOntoBoundary, RequestMode,
     RigidBodyMotionCheckpoint, SerBoundaryCheckpoint, SerRigidBodyMotionCheckpoint,

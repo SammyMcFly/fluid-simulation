@@ -70,11 +70,13 @@ fn step_forward_in_time_on_empty_is_noop() {
 #[test]
 fn add_force_onto_boundary_on_empty_does_not_panic() {
     let mut vm: VolumeMapBoundary = VolumeMapBoundary::new();
-    vm.rigid_body_motion().unwrap().add_force(&ForceOntoBoundary {
-        id: 0,
-        force: Vector3::new(1., 0., 0.),
-        force_location: Point3::origin(),
-    });
+    vm.rigid_body_motion()
+        .unwrap()
+        .add_force(&ForceOntoBoundary {
+            id: 0,
+            force: Vector3::new(1., 0., 0.),
+            force_location: Point3::origin(),
+        });
 }
 
 #[test]
@@ -123,12 +125,13 @@ fn get_visualization_triangle_mesh_on_empty_returns_empty_meshes() {
 #[test]
 fn get_checkpoint_on_empty_has_no_dynamic_states() {
     let vm: VolumeMapBoundary = VolumeMapBoundary::new();
-    assert!(vm
-        .rigid_body_motion_ref()
-        .unwrap()
-        .get_checkpoint()
-        .dynamic_states
-        .is_empty());
+    assert!(
+        vm.rigid_body_motion_ref()
+            .unwrap()
+            .get_checkpoint()
+            .dynamic_states
+            .is_empty()
+    );
 }
 
 #[test]

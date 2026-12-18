@@ -15,7 +15,9 @@ pub enum SamplingError {
     /// on-surface epsilon test: only grid nodes lying *exactly* on the
     /// boundary would be accepted — and for spacings that are not
     /// exactly representable in binary, not a single one is.
-    #[error("mesh has no pseudo-normal data; build it with the production TriMeshFlags (cf. MeshContainer::try_trimesh)")]
+    #[error(
+        "mesh has no pseudo-normal data; build it with the production TriMeshFlags (cf. MeshContainer::try_trimesh)"
+    )]
     MeshWithoutPseudoNormals,
 
     /// No grid node fell inside the mesh (e.g. the spacing is coarser
