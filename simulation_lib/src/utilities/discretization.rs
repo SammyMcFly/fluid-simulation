@@ -547,9 +547,10 @@ impl CubicSerendipityDiscretization {
 
     /// Evaluate the gradient anywhere in the grid using central differences.
     pub fn gradient(&self, p: &Point3<f64>) -> Result<Vector3<f64>, EvaluationError> {
-        // Step size: half the internal node spacing (dx / 3) is a natural choice
-        // since that's the resolution of the underlying discretization.
-        let h = self.dx / 6.0;
+        // Step size: quarter of the internal node spacing (dx / 3)
+        let h = self.dx / 12.0;
+        // Step size: half the internal node spacing (dx / 3) -> 2h of central difference = node spacing
+        // let h = self.dx / 6.0;
 
         Ok(Vector3::new(
             self.directional_derivative(p, 0, h)?,
