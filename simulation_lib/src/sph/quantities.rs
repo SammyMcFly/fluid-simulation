@@ -20,6 +20,7 @@ pub fn get_volume<K: KernelFn>(
     boundary: &impl BoundaryHandling,
     params: &SystemParameters,
 ) {
+    let rest_vol = params.rest_density_grid_spacing.powi(3); // TODO: support inhomogeneous rest volumes
     zip_enumerate_mut!(
         mut [volume],
         ref [
@@ -57,7 +58,7 @@ pub fn get_volume<K: KernelFn>(
                         );
                 }
             }
-            *id_volume = rest_volume[id] / accu;
+            *id_volume = rest_vol / accu;
         }
     );
 }
@@ -513,7 +514,6 @@ pub fn get_signed_distance_gradient_azimuth(
 pub fn get_boundary_volume_contribution<K: KernelFn>(
     volume_contribution: &mut [f64],
     position_eval: &[Point3<f64>],
-    rest_volume: &[f64],
     boundary: &impl BoundaryHandling,
     params: &SystemParameters,
 ) {
@@ -530,7 +530,7 @@ pub fn get_boundary_volume_contribution<K: KernelFn>(
                         * K::kernel_function(&r_vec, params.kernel_support_radius);
                 }
             }
-            *id_vc = rest_volume[0] / accu; // TODO: support inhomogeneous rest volumes
+            *id_vc = accu;
         });
 }
 
