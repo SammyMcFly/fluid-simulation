@@ -322,6 +322,21 @@ pub struct Parameters {
     #[serde(default = "default_contact_cell_size_factor")]
     pub contact_cell_size_factor: f64,
 
+    /// Directory of the persistent volume-map field cache.
+    ///
+    /// Only consumed by `VolumeMapBoundary`: when set, the discretized
+    /// signed-distance fields and volume maps of all boundaries are stored
+    /// under this directory, content-addressed by mesh geometry and the
+    /// discretization parameters above, and reused by later simulations
+    /// with identical inputs instead of being rebuilt. Identical objects
+    /// within one scene share their fields regardless of this setting.
+    ///
+    /// Resolution is relative to the working directory the simulation was
+    /// started from. Omit the key (the default) to keep everything in
+    /// memory only.
+    #[serde(default)]
+    pub volume_map_cache: Option<String>,
+
     /// Fluid phases available in the simulation, given as `[[parameters.fluid]]`
     /// entries.
     ///

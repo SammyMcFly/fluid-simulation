@@ -61,6 +61,7 @@ fn make_parameters(rest_density_grid_spacing: f64, buffer_length_limit: usize) -
         gauss_legendre_quadrature_degree: 30,
         contact_handling_gauss_legendre_quadrature_degree: 4,
         contact_cell_size_factor: 0.5,
+        volume_map_cache: None,
     }
 }
 

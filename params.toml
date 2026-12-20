@@ -22,6 +22,10 @@ discretization_cell_size = 4.0      # in units of rest_density_grid_spacing
 gauss_legendre_quadrature_degree = 30                 # volume map + SDF quadrature degree
 contact_handling_gauss_legendre_quadrature_degree = 4 # contact cell quadrature degree
 contact_cell_size_factor = 0.5                        # edge length of contact cells, in units of kernel_support_radius
+# volume_map_cache = ".vm_field_cache"                 # persist discretized fields on disk, keyed by geometry + the
+#                                                     # discretization knobs above; omit to keep everything in memory.
+#                                                     # Path is resolved relative to the working directory.
+
 disable_particles_below = -50
 fluid_viscosity = 0.2
 boundary_friction_coefficient = 1.5

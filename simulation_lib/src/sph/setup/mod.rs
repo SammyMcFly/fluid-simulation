@@ -4,6 +4,7 @@
 pub mod input;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use input::{FluidDepthDef, Parameters, Procedures, Scene, StaticBoundaryDef};
 
@@ -346,6 +347,7 @@ impl<
                 volume_map_quadrature_degree: params.gauss_legendre_quadrature_degree,
                 contact_quadrature_degree: params.contact_handling_gauss_legendre_quadrature_degree,
                 contact_cell_size_factor: params.contact_cell_size_factor,
+                cache_dir: params.volume_map_cache.as_ref().map(PathBuf::from),
             });
             let mut progress_cb = progress_cb;
             for b in &scene.boundary.statics {
@@ -749,6 +751,7 @@ mod tests {
             gauss_legendre_quadrature_degree: 30,
             contact_handling_gauss_legendre_quadrature_degree: 4,
             contact_cell_size_factor: 0.5,
+            volume_map_cache: None,
         }
     }
 

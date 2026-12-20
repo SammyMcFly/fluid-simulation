@@ -106,6 +106,7 @@ fn make_parameters(fluids: Vec<FluidPhase>) -> Parameters {
         gauss_legendre_quadrature_degree: 30,
         contact_handling_gauss_legendre_quadrature_degree: 4,
         contact_cell_size_factor: 0.5,
+        volume_map_cache: None,
     }
 }
 
@@ -578,6 +579,111 @@ fn new_boxed_system3d_builds_with_an_actual_static_boundary_mesh() {
     let system = new_boxed_system3d(&procs, &params, &scene, None, None)
         .expect("expected construction with an actual boundary mesh to succeed");
     assert_eq!(system.time_steps_propagated(), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ─── Volume-map field cache: end-to-end through SystemConstructor::new ────
+
+/// Builds a system with a real static cube boundary and an enabled
+/// `volume_map_cache` directory, using a coarse quadrature degree so the
+/// discretization stays test-fast (`dx = 0.4`, quadrature degree `2`).
+///
+/// This exercises the full parameter plumbing (`volume_map_cache` TOML key →
+/// `VmParameters::cache_dir` → `VolumeMapBoundary`'s field cache) and the
+/// disk tier's write path. Bit-exactness of disk-loaded fields and in-memory
+/// `Arc` sharing are covered by the `field_cache` and `volume_map_boundary`
+/// unit tests, which can inspect the fields directly; the built `System`
+/// exposes no boundary-field access, so this test asserts on the cache
+/// directory instead.
+#[test]
+fn volume_map_cache_writes_entries_and_rebuilds_across_systems() {
+    use simulation_lib::sph::setup::input::{
+        BoundaryDefs, StaticBoundaryDef, VertexNormalRenderOption,
+    };
+
+    let dir = unique_temp_dir();
+    let cube_path = write_cube_obj(&dir, "container.obj");
+    let mut meshes = HashMap::new();
+    meshes.insert(
+        "container".to_string(),
+        cube_path.to_str().unwrap().to_string(),
+    );
+
+    let make_scene = || {
+        let mut scene = make_scene(meshes.clone(), vec![]);
+        scene.boundary = BoundaryDefs {
+            statics: vec![StaticBoundaryDef {
+                mesh: "container".to_string(),
+                boundary_id: 0,
+                translation: [0.0, 0.0, 0.0],
+                rotation_euler_deg: [0.0, 0.0, 0.0],
+                scale: [1.0, 1.0, 1.0],
+                render_vertex_normals: VertexNormalRenderOption::FaceNormals,
+                fluid_depth: None,
+            }],
+            dynamic: vec![],
+        };
+        scene
+    };
+
+    let cache_dir = dir.join("vm_field_cache");
+    let mut params = make_parameters(vec![]);
+    params.kernel_support_radius = 0.05; // same bound on quadrature cost as the heavy test
+    params.rest_density_grid_spacing = 0.1;
+    params.gauss_legendre_quadrature_degree = 2; // coarse, so the test stays fast
+    params.volume_map_cache = Some(cache_dir.to_string_lossy().into_owned());
+
+    let procs = Procedures {
+        kernel_function: KernelFnVariant::CubicBSpline3D,
+        integration_scheme: IntegrationSchemeVariant::EulerCromer,
+        acceleration_scheme: AccelerationSchemeVariant::Sequential {
+            fluid_solver: FluidSolverVariant::SESPH,
+            boundary_contact_solver: BoundaryContactSolverVariant::BoundaryContactLcpSolver,
+        },
+        neighbor_search: NeighborSearchVariant::SpatialHashing,
+        boundary_handling: BoundaryHandlingVariant::VolumeMapBoundary,
+        contact_ncp_solver: LcpSolverVariant::NncgReset,
+        fluid_lcp_solver: LcpSolverVariant::NncgReset,
+    };
+
+    // First (cold) build: discretizes the cube and stores the fields.
+    let cold = new_boxed_system3d(&procs, &params, &make_scene(), None, None)
+        .expect("cold build with an enabled field cache must succeed");
+
+    let entry_count = |dir: &std::path::Path| {
+        std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "vmfields"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    assert_eq!(
+        entry_count(&cache_dir),
+        1,
+        "cold build must have stored exactly one field-cache entry"
+    );
+    assert_eq!(cold.time_steps_propagated(), 0);
+
+    // Second (warm) build in a brand-new system: a fresh `VolumeMapBoundary`
+    // with an empty memory tier, so its fields can only come from disk.
+    let warm = new_boxed_system3d(&procs, &params, &make_scene(), None, None)
+        .expect("warm build loading from the field cache must succeed");
+    assert_eq!(warm.time_steps_propagated(), 0);
+
+    // A different `kernel_support_radius` is part of the cache key: it must
+    // produce a second, distinct entry rather than reusing the first.
+    params.kernel_support_radius = 0.1;
+    let _key_changed = new_boxed_system3d(&procs, &params, &make_scene(), None, None)
+        .expect("build with changed numerics must succeed");
+    assert_eq!(
+        entry_count(&cache_dir),
+        2,
+        "changed kernel support radius must create a separate cache entry"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

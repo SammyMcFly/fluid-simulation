@@ -69,7 +69,11 @@ generic types.
 
 Dynamic boundaries use `RigidBodyMotion` to store body state and accumulated
 forces and torques. `VolumeMapBoundary` provides SDF-based rigid-rigid contact
-handling.
+handling. Its discretized fields (signed-distance field and volume map per
+boundary) are content-addressed: identical objects in a scene share one field
+set, and with the optional `volume_map_cache` parameter they are additionally
+persisted on disk and reused by later simulations with unchanged geometry and
+discretization parameters (see `volume_map_boundary::field_cache`).
 
 ### Generic system composition
 

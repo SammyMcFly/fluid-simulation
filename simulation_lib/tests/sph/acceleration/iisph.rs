@@ -65,6 +65,7 @@ fn make_solver_params(
         gauss_legendre_quadrature_degree: 30,
         contact_handling_gauss_legendre_quadrature_degree: 4,
         contact_cell_size_factor: 0.5,
+        volume_map_cache: None,
     }
 }
 

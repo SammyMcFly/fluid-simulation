@@ -1,2 +1,4 @@
 target/
 *.bin
+.vm_field_cache/
+

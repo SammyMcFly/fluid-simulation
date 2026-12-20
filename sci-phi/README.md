@@ -245,6 +245,7 @@ discretization; each defaults to its previous hard-coded value.
 | `gauss_legendre_quadrature_degree` | integer | `30` | Degree of the volume map / SDF quadrature |
 | `contact_handling_gauss_legendre_quadrature_degree` | integer | `4` | Degree of the rigid-contact cell quadrature |
 | `contact_cell_size_factor` | float | `0.5` | Edge length of contact cells, in units of `kernel_support_radius` |
+| `volume_map_cache` | string | *(off)* | Directory for the persistent field cache (volume map / SDF); resolved relative to the working directory. Identical objects within a scene always share their fields; this key additionally persists and reuses them across simulations when geometry and the discretization knobs are unchanged. Remove the key to disable. |
 
 #### Complete example
 
@@ -283,6 +284,7 @@ min_diagonal_element          = 1e-12
 # gauss_legendre_quadrature_degree = 30
 # contact_handling_gauss_legendre_quadrature_degree = 4
 # contact_cell_size_factor = 0.5
+# volume_map_cache = ".vm_field_cache"   # persist volumes maps / SDFs on disk between runs
 
 [[parameters.fluid]]
 id = 0

@@ -398,7 +398,6 @@ impl<
                 get_boundary_volume_contribution::<K>(
                     &mut q,
                     positions,
-                    &self.fluid.rest_volume,
                     &self.boundary,
                     &self.parameters,
                 );

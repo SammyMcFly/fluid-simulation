@@ -5,6 +5,7 @@ use std::f64::consts::PI;
 
 use gauss_quad::GaussLegendre;
 use nalgebra::{Point3, Vector3};
+use bincode::{Decode, Encode};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use thiserror::Error as ThisError;
@@ -557,6 +558,97 @@ impl CubicSerendipityDiscretization {
             self.directional_derivative(p, 1, h)?,
             self.directional_derivative(p, 2, h)?,
         ))
+    }
+
+    /// Serializable snapshot of this discretization — see
+    /// [`CubicSerendipityDiscretizationSnapshot`].
+    ///
+    /// Only the data that cannot be cheaply recomputed is captured: the
+    /// `ref_nodes`/`offsets` lattice layout is deterministic derived data and
+    /// restored by [`Self::from_snapshot`] instead of being serialized. The
+    /// nodal values are sorted by lattice key so equal discretizations
+    /// serialize to byte-identical snapshots.
+    pub fn to_snapshot(&self) -> CubicSerendipityDiscretizationSnapshot {
+        let mut values: Vec<([usize; 3], f64)> =
+            self.values.iter().map(|(k, &v)| (*k, v)).collect();
+        values.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        CubicSerendipityDiscretizationSnapshot {
+            x_min: self.x_min.coords.into(),
+            x_max: self.x_max.coords.into(),
+            dx: self.dx,
+            n: self.n,
+            values,
+        }
+    }
+
+    /// Rebuilds a discretization from a snapshot taken with
+    /// [`Self::to_snapshot`], recomputing the deterministic `ref_nodes`/
+    /// `offsets` layout.
+    pub fn from_snapshot(snapshot: CubicSerendipityDiscretizationSnapshot) -> Self {
+        let mut values = HashMap::with_capacity(snapshot.values.len());
+        for (k, v) in snapshot.values {
+            values.insert(k, v);
+        }
+        Self {
+            x_min: Point3::from(snapshot.x_min),
+            x_max: Point3::from(snapshot.x_max),
+            dx: snapshot.dx,
+            n: snapshot.n,
+            ref_nodes: Self::reference_nodes(),
+            offsets: Self::reference_nodes()
+                .iter()
+                .map(|&p_ref| {
+                    [
+                        Self::to_offset(p_ref.x),
+                        Self::to_offset(p_ref.y),
+                        Self::to_offset(p_ref.z),
+                    ]
+                })
+                .collect(),
+            values,
+        }
+    }
+}
+
+/// Serializable snapshot of a [`CubicSerendipityDiscretization`], used to
+/// persist the signed-distance fields and volume maps of `VolumeMapBoundary`
+/// between simulations (see `volume_map_boundary::field_cache`).
+///
+/// The nodal values are stored as a flattened list rather than a map, so the
+/// encoding stays stable across hash-map implementations and iterations.
+#[derive(Debug, Clone, Encode, Decode)]
+pub struct CubicSerendipityDiscretizationSnapshot {
+    /// Lower corner of the discretization domain.
+    pub x_min: [f64; 3],
+    /// Upper corner of the discretization domain.
+    pub x_max: [f64; 3],
+    /// Cell edge length.
+    pub dx: f64,
+    /// Cell count per axis.
+    pub n: [usize; 3],
+    /// Sparse nodal values keyed by global lattice index.
+    pub values: Vec<([usize; 3], f64)>,
+}
+
+impl PartialEq for CubicSerendipityDiscretizationSnapshot {
+    /// `values` represents a sparse map whose `Vec` ordering is an artifact
+    /// of hash-map iteration, so equality compares it as a map: two snapshots
+    /// are equal iff they carry the same lattice keys with bitwise-equal
+    /// values (plus identical grid layout).
+    fn eq(&self, other: &Self) -> bool {
+        if self.x_min != other.x_min
+            || self.x_max != other.x_max
+            || self.dx != other.dx
+            || self.n != other.n
+            || self.values.len() != other.values.len()
+        {
+            return false;
+        }
+        let other_values: std::collections::HashMap<[usize; 3], f64> =
+            other.values.iter().copied().collect();
+        self.values
+            .iter()
+            .all(|(k, v)| other_values.get(k) == Some(v))
     }
 }
 

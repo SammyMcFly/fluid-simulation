@@ -44,6 +44,9 @@ gauss-quad = "0.3.1"
 # Faster hash map for uniform grid
 rustc-hash = "2.1.1"
 
+# Content hash for the volume-map/SDF field cache keys
+blake3 = "1.8"
+
 # parsing file content
 serde = { version = "1.0", features = ["derive"] }
 

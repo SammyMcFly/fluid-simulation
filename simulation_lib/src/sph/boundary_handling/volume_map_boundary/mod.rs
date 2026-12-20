@@ -1,9 +1,13 @@
 //! Implicit frictional boundary handling via volume maps
+mod field_cache;
 mod rigid_contact;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::slice::SliceIndex;
+use std::sync::Arc;
 
+use field_cache::FieldCache;
 use nalgebra::{Isometry3, Matrix3, Point3, Vector3};
 use parry3d_f64::mass_properties::MassProperties;
 use parry3d_f64::math::Pose;
@@ -45,7 +49,7 @@ use rigid_contact::ContactProblem;
 const BOUNDARY_SIGNED_DISTANCE_MARGIN: f64 = 3.1;
 
 /// Volume map parameters
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VmParameters {
     /// Cell size of cubic serendipity field discretization of
     /// signed distance field and volume map.
@@ -71,6 +75,21 @@ pub struct VmParameters {
     /// Smaller cells resolve the contact pressure distribution more finely
     /// at the cost of more contact unknowns per solve. Should be positive.
     pub contact_cell_size_factor: f64,
+
+    /// Optional directory for the persistent field cache
+    /// (`volume_map_cache` parameter key).
+    ///
+    /// When set, the discretized signed-distance fields and volume maps of
+    /// all boundaries are stored on disk, content-addressed, and reused by
+    /// later simulations with identical geometry and discretization
+    /// parameters — set it to skip the expensive Gauss–Legendre setup on
+    /// restarts. `None` (the default) keeps everything in memory only:
+    /// identical objects within a scene still share their fields, but
+    /// nothing persists between runs.
+    ///
+    /// The path is resolved relative to the working directory the
+    /// simulation is started from.
+    pub cache_dir: Option<PathBuf>,
 }
 
 impl Default for VmParameters {
@@ -80,6 +99,7 @@ impl Default for VmParameters {
             volume_map_quadrature_degree: 30,
             contact_quadrature_degree: 4,
             contact_cell_size_factor: 0.5,
+            cache_dir: None,
         }
     }
 }
@@ -95,6 +115,12 @@ pub struct VolumeMapBoundary<B: BroadPhaseCD = BvhBroadPhase> {
     /// reproduces the previously hard-coded values, so an unconfigured handling keeps
     /// its old behavior.
     numerics: VmParameters,
+    /// Content-addressed cache for the discretized fields: shares one set of
+    /// fields between identical objects of a scene (memory tier) and,
+    /// when [`VmParameters::cache_dir`] is set, persists them across
+    /// simulations (disk tier). See [`field_cache`] for the key definition
+    /// and the failure semantics.
+    field_cache: FieldCache,
     contact_problem: ContactProblem,
     /// Resolved scene-level fluid-depth model (the `fluid_depth` TOML key,
     /// `None` when no boundary declares it). See
@@ -185,7 +211,8 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
     }
 
     fn configure(&mut self, numerics: &VmParameters) {
-        self.numerics = *numerics;
+        self.numerics = numerics.clone();
+        self.field_cache.set_dir(numerics.cache_dir.clone());
     }
 
     fn is_empty(&self) -> bool {
@@ -241,20 +268,21 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
             );
         }
         let dx = rest_density_grid_spacing * self.numerics.cubic_serendipity_cell_size;
-        let fields = DiscretizedBoundaryFields::new(
-            trimesh,
-            dx,
-            kernel_support_radius,
-            self.numerics.volume_map_quadrature_degree,
-            progress_cb,
-        )
-        .map_err(|_| BoundaryConstructionError::Interrupted)?;
+        let fields = self
+            .field_cache
+            .get_or_build(
+                trimesh,
+                dx,
+                kernel_support_radius,
+                self.numerics.volume_map_quadrature_degree,
+                progress_cb,
+            )
+            .map_err(|_| BoundaryConstructionError::Interrupted)?;
 
         let bounding_box = LocalAABB::build(trimesh);
 
         let boundary = BoundaryType::StaticBoundary {
-            signed_distance_field: fields.signed_distance_field,
-            volume_map: fields.volume_map,
+            fields,
             render_mesh: mesh.render_mesh(boundary.render_vertex_normals).clone(),
             render_mesh_id: boundary.boundary_id,
             boundary_neighbor_list: NeighborList::default(),
@@ -657,20 +685,21 @@ impl<B: BroadPhaseCD> RigidBodyMotionHandling for VolumeMapBoundary<B> {
             + orientation.transform_vector(&local_com_vec);
         // discretize the mesh
         let dx = rest_density_grid_spacing * self.numerics.cubic_serendipity_cell_size;
-        let fields = DiscretizedBoundaryFields::new(
-            trimesh,
-            dx,
-            kernel_support_radius,
-            self.numerics.volume_map_quadrature_degree,
-            progress_cb,
-        )
-        .map_err(|_| BoundaryConstructionError::Interrupted)?;
+        let fields = self
+            .field_cache
+            .get_or_build(
+                trimesh,
+                dx,
+                kernel_support_radius,
+                self.numerics.volume_map_quadrature_degree,
+                progress_cb,
+            )
+            .map_err(|_| BoundaryConstructionError::Interrupted)?;
 
         let bounding_box = LocalAABB::build(trimesh);
 
         let boundary = BoundaryType::DynamicBoundary {
-            signed_distance_field: fields.signed_distance_field,
-            volume_map: fields.volume_map,
+            fields,
             render_mesh: mesh.render_mesh(boundary.render_vertex_normals).clone(),
             render_mesh_id: boundary.boundary_id,
             state: Box::new(RigidBodyMotion::new(
@@ -913,7 +942,15 @@ impl<B: BroadPhaseCD> ContactInspectable for VolumeMapBoundary<B> {
 
 // ─── Discretized boundary fields and helper structs ------------------------
 
-struct DiscretizedBoundaryFields {
+/// The two cubic serendipity fields of a boundary: its signed-distance field
+/// and its volume map.
+///
+/// Hidden behind an [`Arc`] inside [`BoundaryType`]: the fields are immutable
+/// after construction and content-addressed (see [`field_cache`]), so
+/// identical objects of a scene (and, with the disk tier enabled, identical
+/// geometries across simulations) share one allocation.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DiscretizedBoundaryFields {
     signed_distance_field: CubicSerendipityDiscretization,
     volume_map: CubicSerendipityDiscretization,
 }
@@ -1152,8 +1189,9 @@ fn cubic_extension_fn_derivative(signed_distance: f64, kernel_support_radius: f6
 pub enum BoundaryType {
     /// Static boundary
     StaticBoundary {
-        signed_distance_field: CubicSerendipityDiscretization,
-        volume_map: CubicSerendipityDiscretization,
+        /// Shared, immutable SDF and volume map of this boundary
+        /// (world-space discretization, see [`DiscretizedBoundaryFields`]).
+        fields: Arc<DiscretizedBoundaryFields>,
         render_mesh: RenderMesh,
         render_mesh_id: u32,
         boundary_neighbor_list: NeighborList,
@@ -1162,8 +1200,9 @@ pub enum BoundaryType {
     },
     /// Dynamic boundary: performs rigid-body motion with two-way coupling with fluid
     DynamicBoundary {
-        signed_distance_field: CubicSerendipityDiscretization,
-        volume_map: CubicSerendipityDiscretization,
+        /// Shared, immutable SDF and volume map of this boundary
+        /// (body-local discretization — pose lives in `state`).
+        fields: Arc<DiscretizedBoundaryFields>,
         render_mesh: RenderMesh,
         render_mesh_id: u32,
         state: Box<RigidBodyMotion>,
@@ -1357,17 +1396,10 @@ impl BoundaryType {
     /// Signed distance at a WORLD-space point.
     fn signed_distance(&self, p_world: &Point3<f64>) -> Result<f64, EvaluationError> {
         match self {
-            Self::StaticBoundary {
-                signed_distance_field,
-                ..
-            } => signed_distance_field.function(p_world),
-            Self::DynamicBoundary {
-                signed_distance_field,
-                state,
-                ..
-            } => {
+            Self::StaticBoundary { fields, .. } => fields.signed_distance_field.function(p_world),
+            Self::DynamicBoundary { fields, state, .. } => {
                 let p_local = state.world_to_local(p_world);
-                signed_distance_field.function(&p_local)
+                fields.signed_distance_field.function(&p_local)
             }
         }
     }
@@ -1378,17 +1410,10 @@ impl BoundaryType {
         p_world: &Point3<f64>,
     ) -> Result<Vector3<f64>, EvaluationError> {
         match self {
-            Self::StaticBoundary {
-                signed_distance_field,
-                ..
-            } => signed_distance_field.gradient(p_world),
-            Self::DynamicBoundary {
-                signed_distance_field,
-                state,
-                ..
-            } => {
+            Self::StaticBoundary { fields, .. } => fields.signed_distance_field.gradient(p_world),
+            Self::DynamicBoundary { fields, state, .. } => {
                 let p_local = state.world_to_local(p_world);
-                let grad_local = signed_distance_field.gradient(&p_local)?;
+                let grad_local = fields.signed_distance_field.gradient(&p_local)?;
                 Ok(state.local_to_world_vector(&grad_local))
             }
         }
@@ -1397,12 +1422,10 @@ impl BoundaryType {
     /// Volume-map value at a WORLD-space point.
     fn volume_map_value(&self, p_world: &Point3<f64>) -> Result<f64, EvaluationError> {
         match self {
-            Self::StaticBoundary { volume_map, .. } => volume_map.function(p_world),
-            Self::DynamicBoundary {
-                volume_map, state, ..
-            } => {
+            Self::StaticBoundary { fields, .. } => fields.volume_map.function(p_world),
+            Self::DynamicBoundary { fields, state, .. } => {
                 let p_local = state.world_to_local(p_world);
-                volume_map.function(&p_local)
+                fields.volume_map.function(&p_local)
             }
         }
     }
@@ -1410,12 +1433,10 @@ impl BoundaryType {
     /// Volume gradient at a WORLD-space point, returned in WORLD coords.
     fn volume_map_gradient(&self, p_world: &Point3<f64>) -> Result<Vector3<f64>, EvaluationError> {
         match self {
-            Self::StaticBoundary { volume_map, .. } => volume_map.gradient(p_world),
-            Self::DynamicBoundary {
-                volume_map, state, ..
-            } => {
+            Self::StaticBoundary { fields, .. } => fields.volume_map.gradient(p_world),
+            Self::DynamicBoundary { fields, state, .. } => {
                 let p_local = state.world_to_local(p_world);
-                let grad_local = volume_map.gradient(&p_local)?;
+                let grad_local = fields.volume_map.gradient(&p_local)?;
                 Ok(state.local_to_world_vector(&grad_local))
             }
         }
@@ -2267,6 +2288,7 @@ mod tests {
             volume_map_quadrature_degree: 12,
             contact_quadrature_degree: 2,
             contact_cell_size_factor: 0.25,
+            cache_dir: None,
         };
         let mut vm: VolumeMapBoundary = VolumeMapBoundary::default();
         vm.configure(&numerics);
@@ -2279,6 +2301,209 @@ mod tests {
         };
         vm.configure(&next);
         assert_eq!(vm.numerics, next);
+    }
+
+    // ─── field-cache wiring: identical objects share their fields ──────
+
+    /// `MeshContainer` holding an outward-facing cube of side 2 centered at
+    /// the origin — the raw-mesh counterpart of [`cube_trimesh`]. Fresh per
+    /// call, like the setup hands a fresh container clone to each boundary.
+    fn cube_mesh_container() -> MeshContainer {
+        use crate::utilities::triangle_mesh::LoadedMesh;
+
+        let positions = vec![
+            Point3::new(1., 1., 1.),
+            Point3::new(1., 1., -1.),
+            Point3::new(1., -1., 1.),
+            Point3::new(1., -1., -1.),
+            Point3::new(-1., 1., 1.),
+            Point3::new(-1., 1., -1.),
+            Point3::new(-1., -1., 1.),
+            Point3::new(-1., -1., -1.),
+        ];
+        let indices: Vec<[u32; 3]> = vec![
+            [4, 2, 0],
+            [2, 7, 3],
+            [6, 5, 7],
+            [1, 7, 5],
+            [0, 3, 1],
+            [4, 1, 5],
+            [4, 6, 2],
+            [2, 6, 7],
+            [6, 4, 5],
+            [1, 3, 7],
+            [0, 2, 3],
+            [4, 0, 1],
+        ];
+        MeshContainer::new(LoadedMesh {
+            positions,
+            normals: Vec::new(),
+            indices,
+        })
+    }
+
+    /// Spacing/h and numerics tuned for a fast but real discretization of
+    /// the side-2 cube: `dx = 0.3 * 3.0 = 0.9` → a 4³ cell domain.
+    const FIELD_TEST_SPACING: f64 = 0.3;
+    const FIELD_TEST_H: f64 = 0.2;
+
+    fn vm_with_field_test_numerics() -> VolumeMapBoundary {
+        let mut vm: VolumeMapBoundary = BoundaryHandling::new();
+        vm.configure(&VmParameters {
+            cubic_serendipity_cell_size: 3.0,
+            volume_map_quadrature_degree: 2,
+            contact_quadrature_degree: 2,
+            contact_cell_size_factor: 0.5,
+            cache_dir: None,
+        });
+        vm
+    }
+
+    fn dynamic_def(boundary_id: u32, density: f64, translation: [f64; 3]) -> DynamicBoundaryDef {
+        DynamicBoundaryDef {
+            mesh: "cube".into(),
+            boundary_id,
+            density,
+            translation,
+            rotation_euler_deg: [0., 0., 0.],
+            velocity: [0., 0., 0.],
+            angular_velocity: [0., 0., 0.],
+            scale: [1., 1., 1.],
+            render_vertex_normals: crate::sph::setup::input::VertexNormalRenderOption::FaceNormals,
+            fluid_depth: None,
+        }
+    }
+
+    fn static_def(boundary_id: u32, translation: [f64; 3]) -> StaticBoundaryDef {
+        use crate::sph::setup::input::VertexNormalRenderOption;
+
+        StaticBoundaryDef {
+            mesh: "cube".into(),
+            boundary_id,
+            translation,
+            rotation_euler_deg: [0., 0., 0.],
+            scale: [1., 1., 1.],
+            render_vertex_normals: VertexNormalRenderOption::FaceNormals,
+            fluid_depth: None,
+        }
+    }
+
+    fn boundary_fields(b: &BoundaryType) -> &Arc<DiscretizedBoundaryFields> {
+        let (fields, _) = match b {
+            BoundaryType::StaticBoundary { fields, .. } => (fields, ()),
+            BoundaryType::DynamicBoundary { fields, .. } => (fields, ()),
+        };
+        fields
+    }
+
+    #[test]
+    fn identical_dynamic_boundaries_share_fields() {
+        let mut vm = vm_with_field_test_numerics();
+        vm.add_dynamic_boundary(
+            &mut cube_mesh_container(),
+            &dynamic_def(0, 10.0, [1.0, 0.0, 0.0]),
+            FIELD_TEST_SPACING,
+            FIELD_TEST_H,
+            None,
+        )
+        .unwrap();
+        vm.add_dynamic_boundary(
+            &mut cube_mesh_container(),
+            &dynamic_def(1, 10.0, [9.0, 4.0, 2.0]),
+            FIELD_TEST_SPACING,
+            FIELD_TEST_H,
+            None,
+        )
+        .unwrap();
+
+        assert!(
+            Arc::ptr_eq(
+                boundary_fields(&vm.boundaries[0]),
+                boundary_fields(&vm.boundaries[1])
+            ),
+            "two identical dynamic bodies (same mesh/scale, different id/pose) \
+             must share one field allocation"
+        );
+    }
+
+    #[test]
+    fn identical_dynamic_boundaries_with_different_density_share_fields() {
+        // `local_com` of parry's mass properties is the geometric centroid
+        // (density-independent), so the COM-recentered trimesh — and with it
+        // the cache key — is identical regardless of density; only mass and
+        // inertia (rebuilt per boundary, cheap) differ. If this property
+        // ever breaks, density must join the cache key.
+        let mut vm = vm_with_field_test_numerics();
+        vm.add_dynamic_boundary(
+            &mut cube_mesh_container(),
+            &dynamic_def(0, 10.0, [0.0, 0.0, 0.0]),
+            FIELD_TEST_SPACING,
+            FIELD_TEST_H,
+            None,
+        )
+        .unwrap();
+        vm.add_dynamic_boundary(
+            &mut cube_mesh_container(),
+            &dynamic_def(1, 1000.0, [0.0, 0.0, 0.0]),
+            FIELD_TEST_SPACING,
+            FIELD_TEST_H,
+            None,
+        )
+        .unwrap();
+
+        assert!(
+            Arc::ptr_eq(
+                boundary_fields(&vm.boundaries[0]),
+                boundary_fields(&vm.boundaries[1])
+            ),
+            "identical geometry with different density must share fields \
+             (COM recentering is density-independent)"
+        );
+    }
+
+    #[test]
+    fn identical_statics_share_fields_only_for_identical_poses() {
+        let mut vm = vm_with_field_test_numerics();
+        vm.add_static_boundary(
+            &mut cube_mesh_container(),
+            &static_def(0, [0.0, 0.0, 0.0]),
+            FIELD_TEST_SPACING,
+            FIELD_TEST_H,
+            None,
+        )
+        .unwrap();
+        vm.add_static_boundary(
+            &mut cube_mesh_container(),
+            &static_def(0, [0.0, 0.0, 0.0]),
+            FIELD_TEST_SPACING,
+            FIELD_TEST_H,
+            None,
+        )
+        .unwrap();
+        vm.add_static_boundary(
+            &mut cube_mesh_container(),
+            &static_def(1, [4.0, 0.0, 0.0]),
+            FIELD_TEST_SPACING,
+            FIELD_TEST_H,
+            None,
+        )
+        .unwrap();
+
+        assert!(
+            Arc::ptr_eq(
+                boundary_fields(&vm.boundaries[0]),
+                boundary_fields(&vm.boundaries[1])
+            ),
+            "identical statics at identical poses must share one field set"
+        );
+        assert!(
+            !Arc::ptr_eq(
+                boundary_fields(&vm.boundaries[0]),
+                boundary_fields(&vm.boundaries[2])
+            ),
+            "statics at different poses bake their world transform into the \
+             fields and cannot share (documented limitation)"
+        );
     }
 
     // ─── ball_volume ────────────────────────────────────────────────
@@ -2528,8 +2753,10 @@ mod tests {
 
         let mut vm: VolumeMapBoundary = VolumeMapBoundary {
             boundaries: vec![BoundaryType::StaticBoundary {
-                signed_distance_field: sd_field,
-                volume_map,
+                fields: Arc::new(DiscretizedBoundaryFields {
+                    signed_distance_field: sd_field,
+                    volume_map,
+                }),
                 render_mesh: RenderMesh::default(), // ggf. anpassen, s. Hinweis unten
                 render_mesh_id: 0,
                 boundary_neighbor_list: NeighborList::default(),
@@ -2544,6 +2771,7 @@ mod tests {
             rest_density_grid_spacing: 0.0,
             kernel_support_radius: 0.2,
             numerics: VmParameters::default(),
+            field_cache: FieldCache::default(),
             contact_problem: ContactProblem::default(),
             fluid_depth: None,
         };
@@ -2654,8 +2882,10 @@ mod tests {
 
         let mut vm: VolumeMapBoundary = VolumeMapBoundary {
             boundaries: vec![BoundaryType::DynamicBoundary {
-                signed_distance_field: sd_field,
-                volume_map,
+                fields: Arc::new(DiscretizedBoundaryFields {
+                    signed_distance_field: sd_field,
+                    volume_map,
+                }),
                 render_mesh: RenderMesh::default(),
                 render_mesh_id: 0,
                 state: Box::new(state),
@@ -2671,6 +2901,7 @@ mod tests {
             rest_density_grid_spacing: 0.0,
             kernel_support_radius: 0.0,
             numerics: VmParameters::default(),
+            field_cache: FieldCache::default(),
             contact_problem: ContactProblem::default(),
             fluid_depth: None,
         };
