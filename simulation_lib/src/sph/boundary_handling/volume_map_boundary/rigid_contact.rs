@@ -22,7 +22,7 @@ use crate::utilities::{Outer, filtered_mean_fischer_burmeister, masked_mean_fisc
 /// the contact-cell quadrature in `ContactCell::build` and the pointwise
 /// debug evaluation in
 /// `VolumeMapBoundary::get_intersection_volume_density_at`.
-pub(super) const CONTACT_SDF_SCALING: f64 = 2.0;
+pub(super) const CONTACT_SDF_SCALING: f64 = 4.0;
 
 const MIN_DIAGONAL_ELEMENT: f64 = 1e-35;
 
