@@ -353,6 +353,7 @@ impl MonolithicLCPSPH {
                 grad_norm_sq_b_fric,
             ]);
 
+            // friction first: its cone uses the old p
             {
                 // scope for mut ref of contact
                 let contact = Self::contact_side(boundary, &mut empty);
@@ -389,6 +390,27 @@ impl MonolithicLCPSPH {
                 pressure_frozen,
                 |_, candidate| accept_contact_pressure(candidate),
             );
+            // friction last: its cone uses the new p
+            // {
+            //     // scope for mut ref of contact
+            //     let contact = Self::contact_side(boundary, &mut empty);
+            //     let p_old = &bound_it.contact_variables.pressure;
+            //     bound_it.block_friction.step(
+            //         &mut bound_it.contact_variables.friction,
+            //         &contact_vars_jacobi.friction,
+            //         &grad_b_fric,
+            //         beta,
+            //         false,
+            //         |i, candidate| {
+            //             contact.accept_contact_friction(
+            //                 i,
+            //                 p_old[i],
+            //                 candidate,
+            //                 self.boundary_friction_coefficient,
+            //             )
+            //         },
+            //     );
+            // }
 
             Self::contact_side(boundary, &mut empty).reset_extra_forces();
             fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);

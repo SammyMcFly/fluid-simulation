@@ -247,6 +247,25 @@ impl BoundaryContactLcpSolver {
                 contact_pressure_converged,
                 |_, candidate| accept_contact_pressure(candidate),
             );
+            // // friction last: its cone uses the new p
+            // {
+            //     let p_old = &bound_it.contact_variables.pressure;
+            //     bound_it.block_friction.step(
+            //         &mut bound_it.contact_variables.friction,
+            //         &contact_vars_jacobi.friction,
+            //         &grad_friction,
+            //         beta,
+            //         false,
+            //         |i, candidate| {
+            //             contact.accept_contact_friction(
+            //                 i,
+            //                 p_old[i],
+            //                 candidate,
+            //                 self.boundary_friction_coefficient,
+            //             )
+            //         },
+            //     );
+            // }
 
             contact.reset_extra_forces();
             contact.add_contact_forces(&bound_it.contact_variables);
