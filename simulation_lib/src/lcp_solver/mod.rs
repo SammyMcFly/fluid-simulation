@@ -1,4 +1,5 @@
 //! LCP solver trait
+mod nncg_accept;
 mod nncg_clamp;
 mod nncg_reset;
 mod projected_jacobi;
@@ -9,6 +10,7 @@ use std::{
 };
 
 use nalgebra::Vector3;
+pub use nncg_accept::NncgAccept;
 pub use nncg_clamp::NncgClamp;
 pub use nncg_reset::NncgReset;
 pub use projected_jacobi::ProjectedJacobi;
@@ -20,6 +22,8 @@ use crate::iteration::zip_enumerate_mut;
 pub enum LcpSolverVariant {
     /// Projected Jacobi without additional acceleration.
     ProjectedJacobi,
+    /// NNCG, beta = ratio. Accept beta > 1 as valid.
+    NncgAccept,
     /// NNCG, beta = clamp(ratio, 0, 1).
     NncgClamp,
     /// NNCG, beta = ratio. If beta > 1, fall back to Jacobi step.
@@ -33,6 +37,7 @@ impl std::fmt::Display for LcpSolverVariant {
         // TOML keys verbatim.
         match self {
             Self::ProjectedJacobi => write!(f, "ProjectedJacobi"),
+            Self::NncgAccept => write!(f, "NncgAccept"),
             Self::NncgClamp => write!(f, "NncgClamp"),
             Self::NncgReset => write!(f, "NncgReset"),
         }
@@ -111,6 +116,7 @@ impl BlockValue for Vector3<f64> {
 #[derive(Debug, Clone)]
 pub enum AnyLcpSolver<T> {
     ProjectedJacobi(ProjectedJacobi<T>),
+    NncgAccept(NncgAccept<T>),
     NncgClamp(NncgClamp<T>),
     NncgReset(NncgReset<T>),
 }
@@ -119,6 +125,7 @@ impl<T: BlockValue> AnyLcpSolver<T> {
     pub fn new(variant: LcpSolverVariant) -> Self {
         match variant {
             LcpSolverVariant::ProjectedJacobi => Self::ProjectedJacobi(Default::default()),
+            LcpSolverVariant::NncgAccept => Self::NncgAccept(Default::default()),
             LcpSolverVariant::NncgClamp => Self::NncgClamp(Default::default()),
             LcpSolverVariant::NncgReset => Self::NncgReset(Default::default()),
         }
@@ -135,6 +142,7 @@ impl<T: BlockValue> LcpSolver<T> for AnyLcpSolver<T> {
     fn reset(&mut self, len: usize) {
         match self {
             Self::ProjectedJacobi(s) => s.reset(len),
+            Self::NncgAccept(s) => s.reset(len),
             Self::NncgClamp(s) => s.reset(len),
             Self::NncgReset(s) => s.reset(len),
         }
@@ -142,6 +150,7 @@ impl<T: BlockValue> LcpSolver<T> for AnyLcpSolver<T> {
     fn start(&mut self, x: &mut [T], x_jacobi: &[T]) -> f64 {
         match self {
             Self::ProjectedJacobi(s) => s.start(x, x_jacobi),
+            Self::NncgAccept(s) => s.start(x, x_jacobi),
             Self::NncgClamp(s) => s.start(x, x_jacobi),
             Self::NncgReset(s) => s.start(x, x_jacobi),
         }
@@ -159,6 +168,7 @@ impl<T: BlockValue> LcpSolver<T> for AnyLcpSolver<T> {
     {
         match self {
             Self::ProjectedJacobi(s) => s.step(x, x_jacobi, grad, beta, frozen, accept),
+            Self::NncgAccept(s) => s.step(x, x_jacobi, grad, beta, frozen, accept),
             Self::NncgClamp(s) => s.step(x, x_jacobi, grad, beta, frozen, accept),
             Self::NncgReset(s) => s.step(x, x_jacobi, grad, beta, frozen, accept),
         }

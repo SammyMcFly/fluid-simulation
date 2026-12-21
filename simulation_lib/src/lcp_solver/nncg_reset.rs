@@ -1,9 +1,9 @@
-//! NNCG mit beta = ratio, reset if > 1.
+//! NNCG with beta = ratio, reset if > 1.
 use crate::lcp_solver::NncgBlock;
 
 use super::{BlockValue, LcpSolver};
 
-/// NNCG mit beta = ratio, reset if > 1.
+/// NNCG with beta = ratio, reset if > 1.
 #[derive(Debug, Clone, Default)]
 pub struct NncgReset<T>(NncgBlock<T>);
 

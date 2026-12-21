@@ -1,9 +1,9 @@
-//! NNCG mit beta = clamp(ratio, 0, 1).
+//! NNCG with beta = clamp(ratio, 0, 1).
 use crate::lcp_solver::NncgBlock;
 
 use super::{BlockValue, LcpSolver};
 
-/// NNCG mit beta = clamp(ratio, 0, 1).
+/// NNCG with beta = clamp(ratio, 0, 1).
 #[derive(Debug, Clone, Default)]
 pub struct NncgClamp<T>(NncgBlock<T>);
 
