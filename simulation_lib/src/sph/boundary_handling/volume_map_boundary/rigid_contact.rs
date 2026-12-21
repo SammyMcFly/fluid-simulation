@@ -235,25 +235,25 @@ impl ContactProblem {
         friction_coefficient: f64,
     ) -> (Vec<f64>, Vec<Vector3<f64>>) {
         let mut n_active = vec![0u32; self.n_bodies];
-        // n_active
-        //     .feature_iter_mut()
-        //     .enumerate()
-        //     .for_each(|(body, n)| {
-        //         *n = self
-        //             .body_cell_index
-        //             .entries_for(body)
-        //             .iter()
-        //             .filter(|&&(cell_idx, _)| {
-        //                 volume_error[cell_idx] < 0.0 || pressure[cell_idx] > 0.0
-        //             })
-        //             .count() as u32;
-        //     });
         n_active
             .feature_iter_mut()
             .enumerate()
             .for_each(|(body, n)| {
-                *n = self.body_cell_index.entries_for(body).len() as u32;
+                *n = self
+                    .body_cell_index
+                    .entries_for(body)
+                    .iter()
+                    .filter(|&&(cell_idx, _)| {
+                        volume_error[cell_idx] < 0.0 || pressure[cell_idx] > 0.0
+                    })
+                    .count() as u32;
             });
+        // n_active
+        //     .feature_iter_mut()
+        //     .enumerate()
+        //     .for_each(|(body, n)| {
+        //         *n = self.body_cell_index.entries_for(body).len() as u32;
+        //     });
 
         (
             self.cells
