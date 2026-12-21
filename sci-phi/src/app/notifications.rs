@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 use cosmic::iced::alignment::{Horizontal, Vertical};
 use cosmic::iced::core::Element;
-use cosmic::iced::{Alignment, Length};
+use cosmic::iced::widget::container::Style as ContainerStyle;
+use cosmic::iced::{Alignment, Background, Border, Length};
 use cosmic::style;
 use cosmic::widget::{self, icon};
 use cosmic::{Renderer, Theme, cosmic_theme, theme};
@@ -48,6 +49,20 @@ struct TransientCard {
     id: usize,
     message: String,
     expires_at: Instant,
+}
+
+/// Visual state encoded by the leading dot of a status card.
+#[derive(Clone, Copy)]
+enum StatusTone {
+    /// Waiting to start (yellow dot).
+    Queued,
+    /// Actively running (red dot).
+    Active,
+}
+
+struct StatusCard {
+    text: String,
+    tone: StatusTone,
 }
 
 impl Notifications {
@@ -82,9 +97,9 @@ impl Notifications {
     pub fn view<'a>(&'a self, info: &InfoData) -> Element<'a, Message, Theme, Renderer> {
         let spacing = theme::active().cosmic().spacing;
 
-        let status_texts = status_card_texts(info);
+        let status_cards = status_cards(info);
 
-        let mut column = widget::column::with_capacity(self.transient.len() + status_texts.len())
+        let mut column = widget::column::with_capacity(self.transient.len() + status_cards.len())
             .spacing(spacing.space_xxs);
 
         for card in &self.transient {
@@ -92,8 +107,8 @@ impl Notifications {
         }
         // The persistent status cards form a stable group pinned to the
         // very corner; transient cards stack upward above them.
-        for text in status_texts {
-            column = column.push(status_card(text, &spacing));
+        for card in status_cards {
+            column = column.push(status_card(card, &spacing));
         }
 
         widget::container(column)
@@ -132,14 +147,21 @@ fn transient_card<'a>(
         .into()
 }
 
-/// One persistent status card. No close button: it disappears on its own
-/// as soon as the state it reports no longer holds. Takes the text by
-/// value so the card owns it and borrows nothing from the caller.
+/// One persistent status card: colored state dot + text. No close button:
+/// it disappears on its own as soon as the state it reports no longer
+/// holds. Takes the card by value so it owns the text and borrows nothing
+/// from the caller.
 fn status_card<'a>(
-    text: String,
+    card: StatusCard,
     spacing: &cosmic_theme::Spacing,
 ) -> Element<'a, Message, Theme, Renderer> {
-    widget::container(widget::text::body(text))
+    let row = widget::row::with_capacity(2)
+        .push(status_dot(card.tone, spacing))
+        .push(widget::text::body(card.text))
+        .align_y(Alignment::Center)
+        .spacing(spacing.space_xxs);
+
+    widget::container(row)
         .padding([
             spacing.space_xxs,
             spacing.space_s,
@@ -150,28 +172,56 @@ fn status_card<'a>(
         .into()
 }
 
-/// Derive the persistent status card texts from the armed processes: one
-/// card per armed process while it is queued (`NotStarted`) or running
+/// Small round status indicator: yellow while queued, red while running.
+fn status_dot<'a>(
+    tone: StatusTone,
+    spacing: &cosmic_theme::Spacing,
+) -> Element<'a, Message, Theme, Renderer> {
+    let diameter = spacing.space_xxs as f32;
+
+    widget::container(widget::space())
+        .width(Length::Fixed(diameter))
+        .height(Length::Fixed(diameter))
+        .class(style::Container::custom(move |theme| {
+            let palette = &theme.cosmic().palette;
+            let color = match tone {
+                StatusTone::Queued => palette.accent_yellow,
+                StatusTone::Active => palette.accent_red,
+            };
+            ContainerStyle {
+                background: Some(Background::Color(color.into())),
+                border: Border {
+                    radius: (diameter / 2.0).into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        }))
+        .into()
+}
+
+/// Derive the persistent status cards from the armed processes: one card
+/// per armed process while it is queued (`NotStarted`) or running
 /// (`InProgress`); nothing once it is finished or not armed at all.
 ///
 /// Measurement and state-recording share `InfoData::recording_status` (they
 /// are started and finished together by the same start/finish times), so
 /// with both armed both cards show the same state -- legitimately, since
 /// both processes really are in that state.
-fn status_card_texts(info: &InfoData) -> Vec<String> {
-    let mut texts = Vec::new();
+fn status_cards(info: &InfoData) -> Vec<StatusCard> {
+    let mut cards = Vec::new();
 
     let mut push_for = |armed: bool, status: RecordingStatus, process: &str| {
         if armed {
             match status {
-                RecordingStatus::NotStarted => texts.push(format!(
-                    "{process} {}",
-                    fl!("notifications", "status-queued")
-                )),
-                RecordingStatus::InProgress => texts.push(format!(
-                    "{process} {}",
-                    fl!("notifications", "status-in-progress")
-                )),
+                RecordingStatus::NotStarted => cards.push(StatusCard {
+                    text: format!("{process} {}", fl!("notifications", "status-queued")),
+                    tone: StatusTone::Queued,
+                }),
+                RecordingStatus::InProgress => cards.push(StatusCard {
+                    text: format!("{process} {}", fl!("notifications", "status-in-progress")),
+                    tone: StatusTone::Active,
+                }),
                 RecordingStatus::None | RecordingStatus::Finished => {}
             }
         }
@@ -193,5 +243,5 @@ fn status_card_texts(info: &InfoData) -> Vec<String> {
         &fl!("notifications", "process-rendering"),
     );
 
-    texts
+    cards
 }
