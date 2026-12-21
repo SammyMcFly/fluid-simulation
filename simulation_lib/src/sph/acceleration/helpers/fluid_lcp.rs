@@ -59,8 +59,8 @@ impl FluidProblem {
     }
 
     pub fn accept_pressure(candidate: f64) -> Option<f64> {
-        // candidate.max(0.)
-        (candidate >= 0.0).then_some(candidate)
+        Some(candidate.max(0.))
+        // (candidate >= 0.0).then_some(candidate)
     }
 }
 
