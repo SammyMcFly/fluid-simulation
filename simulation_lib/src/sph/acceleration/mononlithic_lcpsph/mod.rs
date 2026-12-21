@@ -56,6 +56,9 @@ pub struct MonolithicLCPSPH {
 impl MonolithicLCPSPH {
     const VELOCITY_SLOTS: usize = 1; // live: written by `set_pred_vel_by_applying_acc`, read by `set_source_term_vp`/`set_diagonal_element`
     const ACCELERATION_SLOTS: usize = 1;
+    const FREEZE_PRESSURE_WHEN_CONVERGED: bool = true;
+    const USE_UPDATED_PRESSURE_FOR_FRICTION_CONE: bool = true;
+    const BETA_JOIN_RULE: BetaJoinRule = BetaJoinRule::Weighted;
 }
 
 impl AccelerationScheme for MonolithicLCPSPH {
@@ -94,8 +97,7 @@ impl AccelerationScheme for MonolithicLCPSPH {
         self.fluid_iterate.set_lcp_solver(variant);
         self.boundary_contact_iterate.set_lcp_solver(variant);
 
-        let rule = BetaJoinRule::Sum;
-        self.joint.rule = rule;
+        self.joint.rule = Self::BETA_JOIN_RULE;
     }
 
     fn set_acceleration<K: KernelFn>(
@@ -338,7 +340,9 @@ impl MonolithicLCPSPH {
                 &contact_vars_jacobi.friction,
             );
 
-            let pressure_frozen = fluid_pressure_converged && contact_pressure_converged;
+            let pressure_frozen = fluid_pressure_converged
+                && contact_pressure_converged
+                && Self::FREEZE_PRESSURE_WHEN_CONVERGED;
             let beta = self.joint.advance([
                 if pressure_frozen {
                     0.
@@ -354,7 +358,7 @@ impl MonolithicLCPSPH {
             ]);
 
             // friction first: its cone uses the old p
-            {
+            if !Self::USE_UPDATED_PRESSURE_FOR_FRICTION_CONE {
                 // scope for mut ref of contact
                 let contact = Self::contact_side(boundary, &mut empty);
                 let p_old = &bound_it.contact_variables.pressure;
@@ -391,26 +395,26 @@ impl MonolithicLCPSPH {
                 |_, candidate| accept_contact_pressure(candidate),
             );
             // friction last: its cone uses the new p
-            // {
-            //     // scope for mut ref of contact
-            //     let contact = Self::contact_side(boundary, &mut empty);
-            //     let p_old = &bound_it.contact_variables.pressure;
-            //     bound_it.block_friction.step(
-            //         &mut bound_it.contact_variables.friction,
-            //         &contact_vars_jacobi.friction,
-            //         &grad_b_fric,
-            //         beta,
-            //         false,
-            //         |i, candidate| {
-            //             contact.accept_contact_friction(
-            //                 i,
-            //                 p_old[i],
-            //                 candidate,
-            //                 self.boundary_friction_coefficient,
-            //             )
-            //         },
-            //     );
-            // }
+            if Self::USE_UPDATED_PRESSURE_FOR_FRICTION_CONE {
+                // scope for mut ref of contact
+                let contact = Self::contact_side(boundary, &mut empty);
+                let p_old = &bound_it.contact_variables.pressure;
+                bound_it.block_friction.step(
+                    &mut bound_it.contact_variables.friction,
+                    &contact_vars_jacobi.friction,
+                    &grad_b_fric,
+                    beta,
+                    false,
+                    |i, candidate| {
+                        contact.accept_contact_friction(
+                            i,
+                            p_old[i],
+                            candidate,
+                            self.boundary_friction_coefficient,
+                        )
+                    },
+                );
+            }
 
             Self::contact_side(boundary, &mut empty).reset_extra_forces();
             fluid_it.update_extra_force_and_pred_velocity::<K>(fluid, boundary, params);

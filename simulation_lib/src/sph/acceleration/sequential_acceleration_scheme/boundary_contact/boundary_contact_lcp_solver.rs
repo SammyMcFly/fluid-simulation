@@ -35,6 +35,12 @@ pub struct BoundaryContactLcpSolver {
     last_contact_friction_error: f64,
 }
 
+impl BoundaryContactLcpSolver {
+    const FREEZE_PRESSURE_WHEN_CONVERGED: bool = true;
+    const USE_UPDATED_PRESSURE_FOR_FRICTION_CONE: bool = true;
+    const BETA_JOIN_RULE: BetaJoinRule = BetaJoinRule::Weighted;
+}
+
 impl BoundaryContactSolver for BoundaryContactLcpSolver {
     fn new(params: &Parameters) -> Self {
         let mut solver = Self {
@@ -57,8 +63,7 @@ impl BoundaryContactSolver for BoundaryContactLcpSolver {
     fn set_lcp_solver(&mut self, variant: LcpSolverVariant) {
         self.boundary_contact_iterate.set_lcp_solver(variant);
 
-        let rule = BetaJoinRule::Sum;
-        self.joint.rule = rule;
+        self.joint.rule = Self::BETA_JOIN_RULE;
     }
 
     /// Compute and set all accelerations and set it as fluid samples'
@@ -218,8 +223,10 @@ impl BoundaryContactLcpSolver {
                 &contact_vars_jacobi.friction,
             );
 
+            let pressure_frozen =
+                contact_pressure_converged && Self::FREEZE_PRESSURE_WHEN_CONVERGED;
             let beta = self.joint.advance([
-                if contact_pressure_converged {
+                if pressure_frozen {
                     0.
                 } else {
                     norm_sq_pressure
@@ -228,7 +235,7 @@ impl BoundaryContactLcpSolver {
             ]);
 
             // friction first: its cone uses the old p
-            {
+            if !Self::USE_UPDATED_PRESSURE_FOR_FRICTION_CONE {
                 let p_old = &bound_it.contact_variables.pressure;
                 bound_it.block_friction.step(
                     &mut bound_it.contact_variables.friction,
@@ -251,28 +258,28 @@ impl BoundaryContactLcpSolver {
                 &contact_vars_jacobi.pressure,
                 &grad_pressure,
                 beta,
-                contact_pressure_converged,
+                pressure_frozen,
                 |_, candidate| accept_contact_pressure(candidate),
             );
-            // // friction last: its cone uses the new p
-            // {
-            //     let p_old = &bound_it.contact_variables.pressure;
-            //     bound_it.block_friction.step(
-            //         &mut bound_it.contact_variables.friction,
-            //         &contact_vars_jacobi.friction,
-            //         &grad_friction,
-            //         beta,
-            //         false,
-            //         |i, candidate| {
-            //             contact.accept_contact_friction(
-            //                 i,
-            //                 p_old[i],
-            //                 candidate,
-            //                 self.boundary_friction_coefficient,
-            //             )
-            //         },
-            //     );
-            // }
+            // friction last: its cone uses the new p
+            if Self::USE_UPDATED_PRESSURE_FOR_FRICTION_CONE {
+                let p_old = &bound_it.contact_variables.pressure;
+                bound_it.block_friction.step(
+                    &mut bound_it.contact_variables.friction,
+                    &contact_vars_jacobi.friction,
+                    &grad_friction,
+                    beta,
+                    false,
+                    |i, candidate| {
+                        contact.accept_contact_friction(
+                            i,
+                            p_old[i],
+                            candidate,
+                            self.boundary_friction_coefficient,
+                        )
+                    },
+                );
+            }
 
             contact.reset_extra_forces();
             contact.add_contact_forces(&bound_it.contact_variables);
