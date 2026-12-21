@@ -218,7 +218,14 @@ impl BoundaryContactLcpSolver {
                 &contact_vars_jacobi.friction,
             );
 
-            let beta = self.joint.advance([norm_sq_pressure, norm_sq_friction]);
+            let beta = self.joint.advance([
+                if contact_pressure_converged {
+                    0.
+                } else {
+                    norm_sq_pressure
+                },
+                norm_sq_friction,
+            ]);
 
             // friction first: its cone uses the old p
             {
