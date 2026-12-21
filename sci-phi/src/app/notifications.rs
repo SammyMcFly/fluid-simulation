@@ -141,7 +141,7 @@ fn transient_card<'a>(
             spacing.space_xxs,
             spacing.space_s,
             spacing.space_xxs,
-            spacing.space_m,
+            spacing.space_s,
         ])
         .class(style::Container::Tooltip)
         .into()
@@ -159,14 +159,14 @@ fn status_card<'a>(
         .push(status_dot(card.tone, spacing))
         .push(widget::text::body(card.text))
         .align_y(Alignment::Center)
-        .spacing(spacing.space_xxs);
+        .spacing(spacing.space_xs);
 
     widget::container(row)
         .padding([
             spacing.space_xxs,
             spacing.space_s,
             spacing.space_xxs,
-            spacing.space_m,
+            spacing.space_s,
         ])
         .class(style::Container::Tooltip)
         .into()
@@ -177,7 +177,7 @@ fn status_dot<'a>(
     tone: StatusTone,
     spacing: &cosmic_theme::Spacing,
 ) -> Element<'a, Message, Theme, Renderer> {
-    let diameter = spacing.space_xxs as f32;
+    let diameter = (spacing.space_m as f32) * 2. / 3.;
 
     widget::container(widget::space())
         .width(Length::Fixed(diameter))
@@ -186,7 +186,7 @@ fn status_dot<'a>(
             let palette = &theme.cosmic().palette;
             let color = match tone {
                 StatusTone::Queued => palette.accent_yellow,
-                StatusTone::Active => palette.accent_red,
+                StatusTone::Active => palette.bright_red,
             };
             ContainerStyle {
                 background: Some(Background::Color(color.into())),
