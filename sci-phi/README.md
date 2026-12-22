@@ -197,7 +197,7 @@ switching feature flags.
 |-----|------|-------------|
 | `kernel_support_radius` | float | Support radius of the smoothing kernel; also drives the neighbor-search cell size |
 | `rest_density_grid_spacing` | float | Grid spacing used when sampling geometry / computing rest volumes |
-| `cubic_serendipity_cell_size` | float | Cell size of the volume-map/SDF discretization, in units of `rest_density_grid_spacing` |
+| `cubic_serendipity_cell_size` | float | Cell size of the volume-map/SDF discretization, in units of `rest_density_grid_spacing`; default for every boundary that does not override it in the scene |
 | `disable_particles_below` | float | Particles falling below this height are deactivated |
 | `buffer_length_limit` | integer | Max number of time steps buffered between worker thread and frontend (backpressure) |
 
@@ -338,9 +338,14 @@ Two arrays, `static` and `dynamic` (WIP), sharing an identical field set:
 | `boundary_id` | integer | yes | Boundary identifier |
 | `translation`, `rotation_euler_deg`, `scale` | see above | no | |
 | `render_vertex_normals` | string | no (`FaceNormals`) | `FaceNormals` or `AngleWeightedPseudoNormals` |
+| `cubic_serendipity_cell_size` | float | no (global `[parameters]` value) | Per-boundary override of the volume-map/SDF cell size, in units of `rest_density_grid_spacing`; consumed by `VolumeMapBoundary` only, must be finite and positive |
 
 `render_vertex_normals` affects shading of the boundary mesh only — smooth surfaces benefit
 from `AngleWeightedPseudoNormals`, hard-edged geometry from `FaceNormals`.
+
+`cubic_serendipity_cell_size` is set on the individual `[[boundary.static]]` /
+`[[boundary.dynamic]]` entry, not keyed by `boundary_id`, because several entries may share
+one `boundary_id`. Omit it to use the global `[parameters]` value.
 
 #### Complete example
 

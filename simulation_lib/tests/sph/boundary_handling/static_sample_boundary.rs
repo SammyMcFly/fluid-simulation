@@ -65,6 +65,7 @@ fn static_def(boundary_id: u32) -> StaticBoundaryDef {
         scale: [1., 1., 1.],
         render_vertex_normals: VertexNormalRenderOption::AngleWeightedPseudoNormals,
         fluid_depth: None,
+        cubic_serendipity_cell_size: None,
     }
 }
 
@@ -80,6 +81,7 @@ fn dynamic_def(boundary_id: u32, translation: [f64; 3]) -> DynamicBoundaryDef {
         scale: [1., 1., 1.],
         render_vertex_normals: VertexNormalRenderOption::AngleWeightedPseudoNormals,
         fluid_depth: None,
+        cubic_serendipity_cell_size: None,
     }
 }
 
@@ -103,6 +105,7 @@ fn dynamic_def_moving(
         scale: [1., 1., 1.],
         render_vertex_normals: VertexNormalRenderOption::AngleWeightedPseudoNormals,
         fluid_depth: None,
+        cubic_serendipity_cell_size: None,
     }
 }
 

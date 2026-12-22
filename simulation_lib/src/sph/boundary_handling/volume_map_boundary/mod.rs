@@ -267,7 +267,10 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                  one-sided slab; expect leaks"
             );
         }
-        let dx = rest_density_grid_spacing * self.numerics.cubic_serendipity_cell_size;
+        let cell_size_factor = boundary
+            .cubic_serendipity_cell_size
+            .unwrap_or(self.numerics.cubic_serendipity_cell_size);
+        let dx = rest_density_grid_spacing * cell_size_factor;
         let fields = self
             .field_cache
             .get_or_build(
@@ -684,7 +687,10 @@ impl<B: BroadPhaseCD> RigidBodyMotionHandling for VolumeMapBoundary<B> {
         let global_center_of_mass = Point3::from(Vector3::from(boundary.translation))
             + orientation.transform_vector(&local_com_vec);
         // discretize the mesh
-        let dx = rest_density_grid_spacing * self.numerics.cubic_serendipity_cell_size;
+        let cell_size_factor = boundary
+            .cubic_serendipity_cell_size
+            .unwrap_or(self.numerics.cubic_serendipity_cell_size);
+        let dx = rest_density_grid_spacing * cell_size_factor;
         let fields = self
             .field_cache
             .get_or_build(
@@ -2371,6 +2377,7 @@ mod tests {
             scale: [1., 1., 1.],
             render_vertex_normals: crate::sph::setup::input::VertexNormalRenderOption::FaceNormals,
             fluid_depth: None,
+            cubic_serendipity_cell_size: None,
         }
     }
 
@@ -2385,6 +2392,7 @@ mod tests {
             scale: [1., 1., 1.],
             render_vertex_normals: VertexNormalRenderOption::FaceNormals,
             fluid_depth: None,
+            cubic_serendipity_cell_size: None,
         }
     }
 
@@ -2503,6 +2511,59 @@ mod tests {
             ),
             "statics at different poses bake their world transform into the \
              fields and cannot share (documented limitation)"
+        );
+    }
+
+    #[test]
+    fn per_boundary_cell_size_override_controls_discretization_step() {
+        // Global factor is 3.0 (see `vm_with_field_test_numerics`).
+        let mut vm = vm_with_field_test_numerics();
+
+        let mut overridden_static = static_def(0, [0.0, 0.0, 0.0]);
+        overridden_static.cubic_serendipity_cell_size = Some(1.5);
+        vm.add_static_boundary(
+            &mut cube_mesh_container(),
+            &overridden_static,
+            FIELD_TEST_SPACING,
+            FIELD_TEST_H,
+            None,
+        )
+        .unwrap();
+        vm.add_static_boundary(
+            &mut cube_mesh_container(),
+            &static_def(1, [0.0, 0.0, 0.0]),
+            FIELD_TEST_SPACING,
+            FIELD_TEST_H,
+            None,
+        )
+        .unwrap();
+
+        let mut overridden_dynamic = dynamic_def(2, 10.0, [0.0, 0.0, 0.0]);
+        overridden_dynamic.cubic_serendipity_cell_size = Some(2.0);
+        vm.add_dynamic_boundary(
+            &mut cube_mesh_container(),
+            &overridden_dynamic,
+            FIELD_TEST_SPACING,
+            FIELD_TEST_H,
+            None,
+        )
+        .unwrap();
+
+        let dx = |b: &BoundaryType| {
+            boundary_fields(b)
+                .signed_distance_field
+                .to_snapshot()
+                .dx
+        };
+        assert_eq!(dx(&vm.boundaries[0]), FIELD_TEST_SPACING * 1.5);
+        assert_eq!(dx(&vm.boundaries[1]), FIELD_TEST_SPACING * 3.0);
+        assert_eq!(dx(&vm.boundaries[2]), FIELD_TEST_SPACING * 2.0);
+        assert!(
+            !Arc::ptr_eq(
+                boundary_fields(&vm.boundaries[0]),
+                boundary_fields(&vm.boundaries[1])
+            ),
+            "different cell sizes must not share cached fields"
         );
     }
 

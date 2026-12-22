@@ -145,8 +145,43 @@ pub enum SetupError {
     #[error("invalid fluid_depth definition on boundary {boundary_id}: {message}")]
     InvalidFluidDepth { boundary_id: u32, message: String },
 
+    /// A boundary's per-boundary `cubic_serendipity_cell_size` override is
+    /// not a finite positive number.
+    #[error(
+        "invalid cubic_serendipity_cell_size override ({value}) on boundary {boundary_id}: \
+         must be a finite positive number"
+    )]
+    InvalidBoundaryCellSize { boundary_id: u32, value: f64 },
+
     #[error("Construction was interrupted via the progress callback.")]
     Interrupted(#[from] BoundaryConstructionError),
+}
+
+/// Validates every per-boundary `cubic_serendipity_cell_size` override in
+/// the scene before any mesh work: an override must be finite and positive.
+/// Pure (scene-only) so the validation can be tested without assembling
+/// meshes or a system.
+fn validate_boundary_cell_sizes(scene: &Scene) -> Result<(), SetupError> {
+    let overrides = scene
+        .boundary
+        .statics
+        .iter()
+        .map(|b| (b.boundary_id, b.cubic_serendipity_cell_size))
+        .chain(
+            scene
+                .boundary
+                .dynamic
+                .iter()
+                .map(|b| (b.boundary_id, b.cubic_serendipity_cell_size)),
+        );
+    for (boundary_id, override_value) in overrides {
+        if let Some(value) = override_value
+            && (!value.is_finite() || value <= 0.0)
+        {
+            return Err(SetupError::InvalidBoundaryCellSize { boundary_id, value });
+        }
+    }
+    Ok(())
 }
 
 /// Validates the scene's `fluid_depth` declaration and hands back the
@@ -324,9 +359,11 @@ impl<
         #[cfg(feature = "logging")]
         tracing::info!("Number of fluid samples present: {}", fluid.len());
 
-        // Validate the scene's fluid-depth declaration before any boundary
-        // mesh work: dynamic-boundary, gravity and uniqueness violations
-        // must fail fast, not after sampled/discretized meshes were built.
+        // Validate the scene's boundary-level overrides and fluid-depth
+        // declaration before any boundary mesh work: invalid values and
+        // dynamic-boundary/gravity/uniqueness violations must fail fast,
+        // not after sampled/discretized meshes were built.
+        validate_boundary_cell_sizes(scene)?;
         // The returned definer is not consumed here — the statics loop
         // below re-identifies the (unique) definer by the `fluid_depth`
         // key so it can resolve the model from the already transformed
@@ -939,6 +976,7 @@ mod tests {
             scale: [1., 1., 1.],
             render_vertex_normals: VertexNormalRenderOption::default(),
             fluid_depth: None,
+            cubic_serendipity_cell_size: None,
         });
         scene
     }
@@ -956,6 +994,7 @@ mod tests {
             scale: [1., 1., 1.],
             render_vertex_normals: VertexNormalRenderOption::default(),
             fluid_depth: None,
+            cubic_serendipity_cell_size: None,
         });
         scene
     }
@@ -1134,6 +1173,7 @@ mod tests {
             scale: [1., 1., 1.],
             render_vertex_normals: VertexNormalRenderOption::default(),
             fluid_depth: Some(fluid_depth),
+            cubic_serendipity_cell_size: None,
         }
     }
 
@@ -1170,6 +1210,7 @@ mod tests {
             scale: [1., 1., 1.],
             render_vertex_normals: VertexNormalRenderOption::default(),
             fluid_depth: Some(FluidDepthDef::Constant { depth: 1. }),
+            cubic_serendipity_cell_size: None,
         });
         scene.boundary.statics.push(static_def_with_fluid_depth(
             0,
@@ -1242,6 +1283,7 @@ mod tests {
             scale: [1., 1., 1.],
             render_vertex_normals: VertexNormalRenderOption::default(),
             fluid_depth: None,
+            cubic_serendipity_cell_size: None,
         });
 
         let (definer, def) = fluid_depth_definer(&scene)
@@ -1347,5 +1389,85 @@ mod tests {
             result,
             Err(SetupError::InvalidFluidDepth { boundary_id: 0, .. })
         ));
+    }
+
+    // ─── validate_boundary_cell_sizes ──────────────────────────────────
+
+    fn static_def_with_cell_size(boundary_id: u32, value: Option<f64>) -> StaticBoundaryDef {
+        StaticBoundaryDef {
+            mesh: "unused".into(),
+            boundary_id,
+            translation: [0., 0., 0.],
+            rotation_euler_deg: [0., 0., 0.],
+            scale: [1., 1., 1.],
+            render_vertex_normals: VertexNormalRenderOption::default(),
+            fluid_depth: None,
+            cubic_serendipity_cell_size: value,
+        }
+    }
+
+    fn dynamic_def_with_cell_size(boundary_id: u32, value: Option<f64>) -> DynamicBoundaryDef {
+        DynamicBoundaryDef {
+            mesh: "unused".into(),
+            boundary_id,
+            density: 1000.,
+            translation: [0., 0., 0.],
+            rotation_euler_deg: [0., 0., 0.],
+            velocity: [0., 0., 0.],
+            angular_velocity: [0., 0., 0.],
+            scale: [1., 1., 1.],
+            render_vertex_normals: VertexNormalRenderOption::default(),
+            fluid_depth: None,
+            cubic_serendipity_cell_size: value,
+        }
+    }
+
+    #[test]
+    fn valid_boundary_cell_size_overrides_are_accepted() {
+        let mut scene = empty_scene();
+        scene
+            .boundary
+            .statics
+            .push(static_def_with_cell_size(0, Some(1.5)));
+        scene
+            .boundary
+            .statics
+            .push(static_def_with_cell_size(0, None));
+        scene
+            .boundary
+            .dynamic
+            .push(dynamic_def_with_cell_size(1, Some(0.5)));
+        assert!(validate_boundary_cell_sizes(&scene).is_ok());
+    }
+
+    #[test]
+    fn invalid_boundary_cell_size_overrides_are_rejected() {
+        for value in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut static_scene = empty_scene();
+            static_scene
+                .boundary
+                .statics
+                .push(static_def_with_cell_size(3, Some(value)));
+            assert!(matches!(
+                validate_boundary_cell_sizes(&static_scene),
+                Err(SetupError::InvalidBoundaryCellSize {
+                    boundary_id: 3,
+                    ..
+                })
+            ));
+
+            let mut dynamic_scene = empty_scene();
+            dynamic_scene
+                .boundary
+                .dynamic
+                .push(dynamic_def_with_cell_size(7, Some(value)));
+            assert!(matches!(
+                validate_boundary_cell_sizes(&dynamic_scene),
+                Err(SetupError::InvalidBoundaryCellSize {
+                    boundary_id: 7,
+                    ..
+                })
+            ));
+        }
     }
 }

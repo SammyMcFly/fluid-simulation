@@ -205,6 +205,7 @@ fn add_static_boundary_builds_usable_signed_distance_and_volume_fields() {
         scale: [1., 1., 1.],
         render_vertex_normals: VertexNormalRenderOption::AngleWeightedPseudoNormals,
         fluid_depth: None,
+        cubic_serendipity_cell_size: None,
     };
 
     boundary.add_static_boundary(

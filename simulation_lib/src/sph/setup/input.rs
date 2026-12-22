@@ -213,6 +213,10 @@ pub struct Parameters {
 
     /// Volume Map cubic serendipity discretization cell size in
     /// units of rest_density_grid_spacing.
+    ///
+    /// Used for every boundary that does not override it via
+    /// [`StaticBoundaryDef::cubic_serendipity_cell_size`] or
+    /// [`DynamicBoundaryDef::cubic_serendipity_cell_size`].
     pub cubic_serendipity_cell_size: f64,
 
     /// Height threshold below which particles are deactivated.
@@ -543,6 +547,17 @@ pub struct StaticBoundaryDef {
     /// at construction). See [`FluidDepthDef`] for semantics and variants.
     #[serde(default)]
     pub fluid_depth: Option<FluidDepthDef>,
+
+    /// Per-boundary override of
+    /// [`Parameters::cubic_serendipity_cell_size`] for this boundary's
+    /// volume-map/SDF discretization, in units of `rest_density_grid_spacing`.
+    ///
+    /// Optional; when omitted, the global parameter applies. Only consumed
+    /// by `VolumeMapBoundary` (ignored by sampling-based handlings). Must be
+    /// finite and positive. Must be set on the scene entry rather than
+    /// keyed by `boundary_id`, since several entries may share one id.
+    #[serde(default)]
+    pub cubic_serendipity_cell_size: Option<f64>,
 }
 
 /// Dynamic boundary that acts as a rigid body, given as a `[[boundary.dynamic]]` entry.
@@ -605,6 +620,17 @@ pub struct DynamicBoundaryDef {
     /// pose-invariant under rigid motion. Declare it on a static boundary.
     #[serde(default)]
     pub fluid_depth: Option<FluidDepthDef>,
+
+    /// Per-boundary override of
+    /// [`Parameters::cubic_serendipity_cell_size`] for this boundary's
+    /// volume-map/SDF discretization, in units of `rest_density_grid_spacing`.
+    ///
+    /// Optional; when omitted, the global parameter applies. Only consumed
+    /// by `VolumeMapBoundary` (ignored by sampling-based handlings). Must be
+    /// finite and positive. Must be set on the scene entry rather than
+    /// keyed by `boundary_id`, since several entries may share one id.
+    #[serde(default)]
+    pub cubic_serendipity_cell_size: Option<f64>,
 }
 
 /// Method used to derive vertex normals of a boundary mesh for shading.
@@ -1160,5 +1186,31 @@ mod tests {
             default_contact_cell_size_factor(),
             defaults.contact_cell_size_factor
         );
+    }
+
+    // ─── per-boundary cubic_serendipity_cell_size override ──────────────
+
+    #[test]
+    fn boundary_cell_size_override_is_absent_by_default() {
+        let stat: StaticBoundaryDef = toml::from_str("mesh = \"cube\"\nboundary_id = 0").unwrap();
+        assert_eq!(stat.cubic_serendipity_cell_size, None);
+
+        let dyn_def: DynamicBoundaryDef =
+            toml::from_str("mesh = \"cube\"\nboundary_id = 1\ndensity = 900.0").unwrap();
+        assert_eq!(dyn_def.cubic_serendipity_cell_size, None);
+    }
+
+    #[test]
+    fn boundary_cell_size_override_is_parsed_on_static_and_dynamic_entries() {
+        let stat: StaticBoundaryDef =
+            toml::from_str("mesh = \"cube\"\nboundary_id = 0\ncubic_serendipity_cell_size = 1.5")
+                .unwrap();
+        assert_eq!(stat.cubic_serendipity_cell_size, Some(1.5));
+
+        let dyn_def: DynamicBoundaryDef = toml::from_str(
+            "mesh = \"cube\"\nboundary_id = 1\ndensity = 900.0\ncubic_serendipity_cell_size = 2.5",
+        )
+        .unwrap();
+        assert_eq!(dyn_def.cubic_serendipity_cell_size, Some(2.5));
     }
 }

@@ -349,6 +349,7 @@ fn system_constructor_rejects_iisphwost_with_a_dynamic_boundary() {
             scale: [1.0, 1.0, 1.0],
             render_vertex_normals: VertexNormalRenderOption::FaceNormals,
             fluid_depth: None,
+            cubic_serendipity_cell_size: None,
         }],
     };
     let params = make_parameters(vec![]);
@@ -555,6 +556,7 @@ fn new_boxed_system3d_builds_with_an_actual_static_boundary_mesh() {
             scale: [1.0, 1.0, 1.0],
             render_vertex_normals: VertexNormalRenderOption::FaceNormals,
             fluid_depth: None,
+            cubic_serendipity_cell_size: None,
         }],
         dynamic: vec![],
     };
@@ -621,6 +623,7 @@ fn volume_map_cache_writes_entries_and_rebuilds_across_systems() {
                 scale: [1.0, 1.0, 1.0],
                 render_vertex_normals: VertexNormalRenderOption::FaceNormals,
                 fluid_depth: None,
+                cubic_serendipity_cell_size: None,
             }],
             dynamic: vec![],
         };
