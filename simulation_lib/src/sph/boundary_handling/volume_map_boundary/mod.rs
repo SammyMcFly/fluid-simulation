@@ -139,8 +139,12 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
         // (signed_distance + depth * kernel_support_radius).max(0.5 * kernel_support_radius)
 
         // d3
-        let depth = 0.0;
-        let sd_shift = 0.25;
+        // let depth = 0.25; // can be unstable
+        let depth = 0.125; // can be unstable
+        // let depth = 0.;
+        // let sd_shift = 0.25; // can be unstable
+        let sd_shift = 0.125;
+        // let sd_shift = 0.0;
         ((signed_distance + sd_shift * kernel_support_radius)
             .max(0.)
             .powi(4)
@@ -162,8 +166,12 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
         // }
 
         // d3
-        let depth = 0.0;
-        let sd_shift = 0.25;
+        // let depth = 0.25; // can be unstable
+        let depth = 0.125; // can be unstable
+        // let depth = 0.;
+        // let sd_shift = 0.25; // can be unstable
+        let sd_shift = 0.125;
+        // let sd_shift = 0.0;
         (signed_distance + sd_shift * kernel_support_radius)
             .max(0.)
             .powi(3)
