@@ -58,7 +58,7 @@ impl MonolithicLCPSPH {
     const ACCELERATION_SLOTS: usize = 1;
     const FREEZE_PRESSURE_WHEN_CONVERGED: bool = true;
     const USE_UPDATED_PRESSURE_FOR_FRICTION_CONE: bool = true;
-    const BETA_JOIN_RULE: BetaJoinRule = BetaJoinRule::Mean;
+    const BETA_JOIN_RULE: BetaJoinRule = BetaJoinRule::Sum;
 }
 
 impl AccelerationScheme for MonolithicLCPSPH {
@@ -601,7 +601,8 @@ mod tests {
     fn fluid_cube_with_solver_slots() -> Fluid {
         let mesh = cube_trimesh(2.0);
         let mut fluid = Fluid::new();
-        fluid.add_samples(&mesh, 0, 1000.0, 0.5)
+        fluid
+            .add_samples(&mesh, 0, 1000.0, 0.5)
             .expect("fixture samples a volume");
         // `add_samples` leaves `volume` at 0 (live values are established
         // from kernel sums by the system each step); give every sample
