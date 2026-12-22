@@ -58,8 +58,12 @@ impl<F: FluidSolver, C: BoundaryContactSolver> AccelerationScheme
     }
 
     /// Selects the LCP solver variant. Solvers without an LCP solve ignore it.
-    fn set_lcp_solver(&mut self, variant: LcpSolverVariant) {
+    fn set_fluid_lcp_solver(&mut self, variant: LcpSolverVariant) {
         self.fluid_solver.set_lcp_solver(variant);
+    }
+
+    /// Selects the LCP solver variant. Solvers without an LCP solve ignore it.
+    fn set_contact_ncp_solver(&mut self, variant: LcpSolverVariant) {
         self.boundary_contact_solver.set_lcp_solver(variant);
     }
 

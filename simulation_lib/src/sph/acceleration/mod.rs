@@ -104,7 +104,8 @@ pub trait AccelerationScheme: Send + Sync + Clone {
     }
 
     /// Selects the LCP solver variant. Solvers without an LCP solve ignore it.
-    fn set_lcp_solver(&mut self, _variant: LcpSolverVariant) {}
+    fn set_fluid_lcp_solver(&mut self, _variant: LcpSolverVariant) {}
+    fn set_contact_ncp_solver(&mut self, _variant: LcpSolverVariant) {}
 
     /// Compute and set all accelerations.
     fn set_acceleration<K: KernelFn>(

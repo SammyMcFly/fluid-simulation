@@ -72,7 +72,9 @@ impl AccelerationScheme for MonolithicLCPSPH {
             min_diagonal_element: params.min_diagonal_element,
             ..Default::default()
         };
-        solver.set_lcp_solver(LcpSolverVariant::default());
+        solver.set_fluid_lcp_solver(LcpSolverVariant::default());
+        solver.set_contact_ncp_solver(LcpSolverVariant::default());
+        solver.joint.rule = Self::BETA_JOIN_RULE;
         solver
     }
 
@@ -93,11 +95,12 @@ impl AccelerationScheme for MonolithicLCPSPH {
         true
     }
 
-    fn set_lcp_solver(&mut self, variant: LcpSolverVariant) {
+    fn set_fluid_lcp_solver(&mut self, variant: LcpSolverVariant) {
         self.fluid_iterate.set_lcp_solver(variant);
-        self.boundary_contact_iterate.set_lcp_solver(variant);
+    }
 
-        self.joint.rule = Self::BETA_JOIN_RULE;
+    fn set_contact_ncp_solver(&mut self, variant: LcpSolverVariant) {
+        self.boundary_contact_iterate.set_lcp_solver(variant);
     }
 
     fn set_acceleration<K: KernelFn>(

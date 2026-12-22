@@ -299,7 +299,8 @@ impl<
     ) -> Result<Self, SetupError> {
         let integrator = I::default();
         let mut acceleration_scheme: A = A::new(params);
-        acceleration_scheme.set_lcp_solver(procs.fluid_lcp_solver);
+        acceleration_scheme.set_fluid_lcp_solver(procs.fluid_lcp_solver);
+        acceleration_scheme.set_contact_ncp_solver(procs.contact_ncp_solver);
         let mut neighbor_search = N::new(params.kernel_support_radius);
 
         // load triangle meshes
