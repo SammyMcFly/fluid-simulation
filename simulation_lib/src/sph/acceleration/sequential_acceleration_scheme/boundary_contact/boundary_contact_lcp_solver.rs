@@ -38,7 +38,7 @@ pub struct BoundaryContactLcpSolver {
 impl BoundaryContactLcpSolver {
     const FREEZE_PRESSURE_WHEN_CONVERGED: bool = true;
     const USE_UPDATED_PRESSURE_FOR_FRICTION_CONE: bool = true;
-    const BETA_JOIN_RULE: BetaJoinRule = BetaJoinRule::Weighted;
+    const BETA_JOIN_RULE: BetaJoinRule = BetaJoinRule::Mean;
 }
 
 impl BoundaryContactSolver for BoundaryContactLcpSolver {
