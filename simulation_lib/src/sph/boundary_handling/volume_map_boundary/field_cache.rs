@@ -8,6 +8,8 @@
 //!   [`DiscretizedBoundaryFields::new`] (which already bakes mesh content,
 //!   scale, and for static boundaries also translation/rotation, and for
 //!   dynamic boundaries the center-of-mass recentering),
+//! * whether the mesh faces inward (`faces_inward`, selecting the spatial
+//!   padding of the SDF domain),
 //! * the serendipity cell size `dx`,
 //! * the kernel support radius `h` (sizes both padding bands and the
 //!   extension function),
@@ -55,8 +57,9 @@ use super::DiscretizedBoundaryFields;
 /// * the serendipity shape functions, node layout or pruning in
 ///   `CubicSerendipityDiscretization::new`,
 /// * the padding/window constants of the field construction in
-///   `DiscretizedBoundaryFields::new` (`BOUNDARY_SIGNED_DISTANCE_MARGIN`, the
-///   `2.1 * h + dx / 6` volume-map padding),
+///   `DiscretizedBoundaryFields::new` (`BOUNDARY_SIGNED_DISTANCE_POSITIVE_MARGIN`,
+///   `BOUNDARY_SIGNED_DISTANCE_NEGATIVE_MARGIN`, the
+///   `BOUNDARY_SIGNED_DISTANCE_NEGATIVE_MARGIN * h + dx / 6` volume-map padding),
 /// * `cubic_extension_fn` / `SDFnWrapper::volume` (the integrand and its
 ///   early-outs) or the `CubicBSpline3D` kernel shape they use,
 /// * an upgrade of `parry3d-f64` (its exact signed distances feed the SDF),
@@ -66,7 +69,7 @@ use super::DiscretizedBoundaryFields;
 /// code change — but it would silently reuse entries a stricter discipline
 /// would have invalidated, so treat the list above as part of the change
 /// checklist for those code sites.
-const FIELD_CACHE_FORMAT_VERSION: u32 = 1;
+const FIELD_CACHE_FORMAT_VERSION: u32 = 2;
 
 /// Magic prefix of cache files, guards against reading unrelated files that
 /// happen to sit in the cache directory.
@@ -99,6 +102,7 @@ struct CacheEntry {
 /// byte order): a value drift below bit level can never reuse an entry.
 fn canonical_key(
     trimesh: &TriMesh,
+    faces_inward: bool,
     dx: f64,
     kernel_support_radius: f64,
     volume_map_quadrature_degree: usize,
@@ -106,6 +110,7 @@ fn canonical_key(
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&CACHE_FILE_MAGIC.to_le_bytes());
     bytes.extend_from_slice(&FIELD_CACHE_FORMAT_VERSION.to_le_bytes());
+    bytes.push(u8::from(faces_inward));
     bytes.extend_from_slice(&dx.to_bits().to_le_bytes());
     bytes.extend_from_slice(&kernel_support_radius.to_bits().to_le_bytes());
     bytes.extend_from_slice(&(volume_map_quadrature_degree as u64).to_le_bytes());
@@ -168,9 +173,10 @@ impl FieldCache {
         self.dir = dir;
     }
 
-    /// Returns the discretized fields for `(trimesh, dx, h, quadrature)`:
-    /// from the memory tier, else from the disk tier, else freshly built
-    /// (and then inserted into both tiers).
+    /// Returns the discretized fields for
+    /// `(trimesh, faces_inward, dx, h, quadrature)`: from the memory tier,
+    /// else from the disk tier, else freshly built (and then inserted into
+    /// both tiers).
     ///
     /// A cache hit reports progress `1.0` once so setup progress bars stay
     /// monotonic; a `false` return from the callback is honored as a
@@ -178,6 +184,7 @@ impl FieldCache {
     pub(crate) fn get_or_build(
         &mut self,
         trimesh: &TriMesh,
+        faces_inward: bool,
         dx: f64,
         kernel_support_radius: f64,
         volume_map_quadrature_degree: usize,
@@ -185,6 +192,7 @@ impl FieldCache {
     ) -> Result<Arc<DiscretizedBoundaryFields>, DiscretizationError> {
         let key = canonical_key(
             trimesh,
+            faces_inward,
             dx,
             kernel_support_radius,
             volume_map_quadrature_degree,
@@ -234,6 +242,7 @@ impl FieldCache {
         // Tier 3: fresh build.
         let fields = Arc::new(DiscretizedBoundaryFields::new(
             trimesh,
+            faces_inward,
             dx,
             kernel_support_radius,
             volume_map_quadrature_degree,
@@ -339,12 +348,10 @@ fn unique_tmp_path(dir: &Path, digest: &[u8; 32]) -> PathBuf {
 
 /// Lowercase hex of a 32-byte digest.
 fn hex_digest(digest: &[u8; 32]) -> String {
-    digest
-        .iter()
-        .fold(String::with_capacity(64), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
-            s
-        })
+    digest.iter().fold(String::with_capacity(64), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 #[cfg(test)]
@@ -370,9 +377,7 @@ mod tests {
             [-s, -s, -s],
         ]
         .iter()
-        .map(|&[x, y, z]| {
-            Vec3::new(x + offset[0], y + offset[1], z + offset[2])
-        })
+        .map(|&[x, y, z]| Vec3::new(x + offset[0], y + offset[1], z + offset[2]))
         .collect();
         let indices: Vec<[u32; 3]> = vec![
             [4, 2, 0],
@@ -399,10 +404,8 @@ mod tests {
     }
 
     fn unique_temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "vm_field_cache_{label}_{}",
-            nanosecond_suffix()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("vm_field_cache_{label}_{}", nanosecond_suffix()));
         std::fs::create_dir_all(&dir).expect("failed to create temp dir");
         dir
     }
@@ -430,15 +433,33 @@ mod tests {
     const TEST_QUAD: usize = 2;
 
     fn test_key() -> Vec<u8> {
-        canonical_key(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD)
+        canonical_key(
+            &cube_trimesh(2.0, [0.0; 3]),
+            false,
+            TEST_DX,
+            TEST_H,
+            TEST_QUAD,
+        )
     }
 
     // ─── canonical key ────────────────────────────────────────────
 
     #[test]
     fn canonical_key_is_stable_for_identical_input() {
-        let a = canonical_key(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD);
-        let b = canonical_key(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD);
+        let a = canonical_key(
+            &cube_trimesh(2.0, [0.0; 3]),
+            false,
+            TEST_DX,
+            TEST_H,
+            TEST_QUAD,
+        );
+        let b = canonical_key(
+            &cube_trimesh(2.0, [0.0; 3]),
+            false,
+            TEST_DX,
+            TEST_H,
+            TEST_QUAD,
+        );
         assert_eq!(a, b);
 
         let da = digest_of(&a);
@@ -448,29 +469,77 @@ mod tests {
 
     #[test]
     fn canonical_key_distinguishes_every_relevant_input() {
-        let base = canonical_key(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD);
+        let base = canonical_key(
+            &cube_trimesh(2.0, [0.0; 3]),
+            false,
+            TEST_DX,
+            TEST_H,
+            TEST_QUAD,
+        );
 
         // geometry
         assert_ne!(
-            canonical_key(&cube_trimesh(4.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD),
+            canonical_key(
+                &cube_trimesh(4.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD
+            ),
             base
         );
         assert_ne!(
-            canonical_key(&cube_trimesh(2.0, [1.0, 0.0, 0.0]), TEST_DX, TEST_H, TEST_QUAD),
+            canonical_key(
+                &cube_trimesh(2.0, [1.0, 0.0, 0.0]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD
+            ),
+            base
+        );
+
+        // orientation flag
+        assert_ne!(
+            canonical_key(
+                &cube_trimesh(2.0, [0.0; 3]),
+                true,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD
+            ),
             base
         );
 
         // numerics
         assert_ne!(
-            canonical_key(&cube_trimesh(2.0, [0.0; 3]), TEST_DX + f64::EPSILON, TEST_H, TEST_QUAD),
+            canonical_key(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX + f64::EPSILON,
+                TEST_H,
+                TEST_QUAD
+            ),
             base,
         );
         assert_ne!(
-            canonical_key(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H * 1.1, TEST_QUAD),
+            canonical_key(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H * 1.1,
+                TEST_QUAD
+            ),
             base
         );
         assert_ne!(
-            canonical_key(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD + 1),
+            canonical_key(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD + 1
+            ),
             base
         );
     }
@@ -481,10 +550,24 @@ mod tests {
     fn identical_meshes_share_one_arc_in_memory() {
         let mut cache = FieldCache::default();
         let fields = cache
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
         let fields_again = cache
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
         assert!(
             Arc::ptr_eq(&fields, &fields_again),
@@ -496,10 +579,24 @@ mod tests {
     fn differing_geometry_gets_its_own_entry() {
         let mut cache = FieldCache::default();
         let a = cache
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
         let b = cache
-            .get_or_build(&cube_trimesh(4.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(4.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
         assert!(!Arc::ptr_eq(&a, &b));
     }
@@ -510,7 +607,14 @@ mod tests {
     fn cache_hit_reports_full_progress_exactly_once() {
         let mut cache = FieldCache::default();
         cache
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
 
         let calls = std::cell::RefCell::new(Vec::new());
@@ -519,7 +623,14 @@ mod tests {
             true
         };
         cache
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, Some(&mut cb))
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                Some(&mut cb),
+            )
             .unwrap();
         assert_eq!(*calls.borrow(), vec![1.0f32]);
     }
@@ -528,12 +639,20 @@ mod tests {
     fn cache_hit_honors_cancellation() {
         let mut cache = FieldCache::default();
         cache
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
 
         let mut cb = |_p: f32| false;
         let result = cache.get_or_build(
             &cube_trimesh(2.0, [0.0; 3]),
+            false,
             TEST_DX,
             TEST_H,
             TEST_QUAD,
@@ -563,14 +682,28 @@ mod tests {
         let mut cold = FieldCache::default();
         cold.set_dir(Some(dir.clone()));
         let cold_fields = cold
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
 
         // Warm load in a fresh cache instance (empty memory tier).
         let mut warm = FieldCache::default();
         warm.set_dir(Some(dir.clone()));
         let warm_fields = warm
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
 
         for &p in &probe_points {
@@ -579,7 +712,10 @@ mod tests {
             assert_eq!(cold_sd, warm_sd, "SDF at {p:?} must be bit-identical");
             let cold_vm = cold_fields.volume_map.function(&p).unwrap();
             let warm_vm = warm_fields.volume_map.function(&p).unwrap();
-            assert_eq!(cold_vm, warm_vm, "volume map at {p:?} must be bit-identical");
+            assert_eq!(
+                cold_vm, warm_vm,
+                "volume map at {p:?} must be bit-identical"
+            );
         }
 
         // Structure equality of the snapshots too.
@@ -601,7 +737,14 @@ mod tests {
         let mut cache = FieldCache::default();
         cache.set_dir(Some(dir.clone()));
         let fields = cache
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
         let path = cache_file_path(&dir, &digest_of(&test_key()));
 
@@ -612,7 +755,14 @@ mod tests {
         let mut fresh = FieldCache::default();
         fresh.set_dir(Some(dir.clone()));
         let rebuilt = fresh
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
         // Rebuild yields the same content as the pre-corruption build.
         assert_eq!(
@@ -631,7 +781,14 @@ mod tests {
         let mut cache = FieldCache::default();
         cache.set_dir(Some(dir.clone()));
         let fields = cache
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
         let path = cache_file_path(&dir, &digest_of(&test_key()));
 
@@ -640,13 +797,23 @@ mod tests {
             bincode::decode_from_slice(&std::fs::read(&path).unwrap(), bincode::config::standard())
                 .unwrap();
         entry.version += 1;
-        std::fs::write(&path, bincode::encode_to_vec(&entry, bincode::config::standard()).unwrap())
-            .unwrap();
+        std::fs::write(
+            &path,
+            bincode::encode_to_vec(&entry, bincode::config::standard()).unwrap(),
+        )
+        .unwrap();
 
         let mut fresh = FieldCache::default();
         fresh.set_dir(Some(dir.clone()));
         let rebuilt = fresh
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
         assert_eq!(
             fields.signed_distance_field.to_snapshot(),
@@ -663,11 +830,25 @@ mod tests {
         let mut cache = FieldCache::default();
         cache.set_dir(Some(PathBuf::from("/dev/null/vm_field_cache")));
         let fields = cache
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
         // The memory tier still holds the built entry.
         let fields_again = cache
-            .get_or_build(&cube_trimesh(2.0, [0.0; 3]), TEST_DX, TEST_H, TEST_QUAD, None)
+            .get_or_build(
+                &cube_trimesh(2.0, [0.0; 3]),
+                false,
+                TEST_DX,
+                TEST_H,
+                TEST_QUAD,
+                None,
+            )
             .unwrap();
         assert!(Arc::ptr_eq(&fields, &fields_again));
     }
@@ -678,7 +859,7 @@ mod tests {
     fn snapshot_round_trip_preserves_evaluation_bit_exactly() {
         let mesh = cube_trimesh(2.0, [0.0; 3]);
         let fields =
-            DiscretizedBoundaryFields::new(&mesh, TEST_DX, TEST_H, TEST_QUAD, None).unwrap();
+            DiscretizedBoundaryFields::new(&mesh, false, TEST_DX, TEST_H, TEST_QUAD, None).unwrap();
         let restored = CubicSerendipityDiscretization::from_snapshot(
             fields.signed_distance_field.to_snapshot(),
         );

@@ -42,11 +42,22 @@ use crate::utilities::triangle_mesh::{MeshContainer, RenderMesh, count_topology_
 use crate::utilities::{ball_volume, euler_deg_to_quaternion, vector};
 use rigid_contact::ContactProblem;
 
-/// Margin (in units of the kernel support radius) by which a the signed
-/// distance field needs to be stored around the boundary's surface
-/// and also how much the inward facing
-/// boundary's AABB is inflated for contact generation.
-const BOUNDARY_SIGNED_DISTANCE_MARGIN: f64 = 3.1;
+/// Positive signed-distance margin (in units of the kernel support radius).
+///
+/// Volume-map quadrature at a center with signed distance just below `2h`
+/// reaches up to `3h` on the positive side, so the SDF is stored out to this
+/// value. It also determines the spatial padding for outward-facing meshes,
+/// whose solid lies inside the mesh AABB.
+const BOUNDARY_SIGNED_DISTANCE_POSITIVE_MARGIN: f64 = 3.1;
+
+/// Negative signed-distance margin magnitude (in units of the kernel support
+/// radius).
+///
+/// Volume-map quadrature at a center with signed distance just above `-h`
+/// reaches down to `-2h` on the negative side. It also determines the spatial
+/// padding for inward-facing meshes (whose solid lies outside the mesh AABB)
+/// and the AABB inflation for contact generation.
+const BOUNDARY_SIGNED_DISTANCE_NEGATIVE_MARGIN: f64 = 2.1;
 
 /// Volume map parameters
 #[derive(Debug, Clone, PartialEq)]
@@ -189,7 +200,7 @@ impl<B: BroadPhaseCD> VolumeMapBoundary<B> {
     /// are frozen for the entire Jacobi/NNCG solve of this time step) and
     /// caches everything needed to build the pressure LCP.
     fn generate_contact_cells(&mut self, time_increment: f64) {
-        let margin = BOUNDARY_SIGNED_DISTANCE_MARGIN * self.kernel_support_radius;
+        let margin = BOUNDARY_SIGNED_DISTANCE_NEGATIVE_MARGIN * self.kernel_support_radius;
         let proxies: Vec<BroadPhaseProxy<WorldAABB>> = self
             .boundaries
             .iter()
@@ -275,6 +286,8 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
                  one-sided slab; expect leaks"
             );
         }
+        let bounding_box = LocalAABB::build(trimesh);
+
         let cell_size_factor = boundary
             .cubic_serendipity_cell_size
             .unwrap_or(self.numerics.cubic_serendipity_cell_size);
@@ -283,14 +296,13 @@ impl<B: BroadPhaseCD> BoundaryHandling for VolumeMapBoundary<B> {
             .field_cache
             .get_or_build(
                 trimesh,
+                bounding_box.faces_inward,
                 dx,
                 kernel_support_radius,
                 self.numerics.volume_map_quadrature_degree,
                 progress_cb,
             )
             .map_err(|_| BoundaryConstructionError::Interrupted)?;
-
-        let bounding_box = LocalAABB::build(trimesh);
 
         let boundary = BoundaryType::StaticBoundary {
             fields,
@@ -685,6 +697,8 @@ impl<B: BroadPhaseCD> RigidBodyMotionHandling for VolumeMapBoundary<B> {
                 bad_edges,
             });
         }
+        let bounding_box = LocalAABB::build(trimesh);
+
         // calc position of the center of mass in the global coordinate system
         let orientation = euler_deg_to_quaternion(boundary.rotation_euler_deg);
         let local_com_vec = Vector3::new(
@@ -703,14 +717,13 @@ impl<B: BroadPhaseCD> RigidBodyMotionHandling for VolumeMapBoundary<B> {
             .field_cache
             .get_or_build(
                 trimesh,
+                bounding_box.faces_inward,
                 dx,
                 kernel_support_radius,
                 self.numerics.volume_map_quadrature_degree,
                 progress_cb,
             )
             .map_err(|_| BoundaryConstructionError::Interrupted)?;
-
-        let bounding_box = LocalAABB::build(trimesh);
 
         let boundary = BoundaryType::DynamicBoundary {
             fields,
@@ -898,7 +911,7 @@ impl<B: BroadPhaseCD> RigidBodyContactProtocol for VolumeMapBoundary<B> {
 
 impl<B: BroadPhaseCD> ContactInspectable for VolumeMapBoundary<B> {
     /// Pointwise evaluation of the contact integrand of `ContactCell::build`
-    /// (`s_a · s_b`, with `s = γ*(2·φ + kernel_support_radius)`), summed over
+    /// (`s_a · s_b`, with `s = γ*(CONTACT_SDF_SCALING·φ + kernel_support_radius)`), summed over
     /// all overlapping body pairs. Non-zero only inside the smooth transition
     /// band or interior common to both bodies of a pair.
     ///
@@ -988,13 +1001,13 @@ impl DiscretizedBoundaryFields {
     ///
     /// Pruning operates node-based (sampling the 32 serendipity nodes per
     /// cell), not analytically. For at least one node to fall inside the
-    /// relevant band (`±padding_sd`, or volume > 0), the node spacing
-    /// (`dx / 3`) must be significantly smaller than both the band width and
-    /// the smallest relevant object dimension. Otherwise, a cell that is
-    /// actually affected can be discarded entirely by mistake (see the
-    /// `is_empty()` check below for the runtime safeguard).
+    /// relevant band (`[-negative_margin, +positive_margin]`, or volume > 0),
+    /// the node spacing (`dx / 3`) must be significantly smaller than both
+    /// the band width and the smallest relevant object dimension. Otherwise,
+    /// a cell that is actually affected can be discarded entirely by mistake
+    /// (see the `is_empty()` check below for the runtime safeguard).
     ///
-    /// Concretely: if `dx` is too coarse relative to `padding_sd` (or
+    /// Concretely: if `dx` is too coarse relative to the SDF margin (or
     /// `padding_vm`) and the mesh's own size, every node of a cell can end up
     /// lying outside the padding band even though the surface geometrically
     /// passes right through that cell — causing the entire cell (and
@@ -1002,6 +1015,7 @@ impl DiscretizedBoundaryFields {
     /// boundary samples ever being produced from it.
     fn new(
         trimesh: &TriMesh,
+        faces_inward: bool,
         dx: f64,
         kernel_support_radius: f64,
         quadrature_degree: usize,
@@ -1014,18 +1028,32 @@ impl DiscretizedBoundaryFields {
         let aabb_min = Point3::new(aabb.mins.x, aabb.mins.y, aabb.mins.z);
         let aabb_max = Point3::new(aabb.maxs.x, aabb.maxs.y, aabb.maxs.z);
 
-        let padding_sd = BOUNDARY_SIGNED_DISTANCE_MARGIN * kernel_support_radius; // addition of dx / 6. for volume maps gradient is not necessary as the additionally necessary region has volume 0 and failed signed distance function evaluation will be treated as volume 0
+        let positive_margin_sd = BOUNDARY_SIGNED_DISTANCE_POSITIVE_MARGIN * kernel_support_radius;
+        let negative_margin_sd = BOUNDARY_SIGNED_DISTANCE_NEGATIVE_MARGIN * kernel_support_radius;
+        let upper_limit_sd = positive_margin_sd;
+        let lower_limit_sd = -negative_margin_sd;
+        let padding_vm = negative_margin_sd + dx / 6.0; // add dx / 6.0 so that the central difference can be evaluated with h = dx / 6.0
         let sd_field = TriangleMeshWrapper::new(trimesh);
 
         let center = Point3::from((aabb_min.coords + aabb_max.coords) * 0.5);
         let half_extents = (aabb_max - aabb_min) * 0.5;
-        let (x_min, x_max) = Self::symmetric_domain(center, half_extents, padding_sd, dx);
+        // Inward-facing meshes have their solid on the negative-SDF side
+        // outside the mesh AABB, so the field domain must extend outward on
+        // that side far enough to cover the volume-map grid. Outward-facing
+        // meshes need the full positive margin to cover the quadrature reach
+        // beyond the volume-map band.
+        let spatial_padding = if faces_inward {
+            padding_vm
+        } else {
+            positive_margin_sd
+        };
+        let (x_min, x_max) = Self::symmetric_domain(center, half_extents, spatial_padding, dx);
 
         let sdfn = CubicSerendipityDiscretization::new(
             x_min,
             x_max,
-            Some(-padding_sd),
-            Some(padding_sd),
+            Some(lower_limit_sd),
+            Some(upper_limit_sd),
             dx,
             &|p| sd_field.signed_distance(p),
             None,
@@ -1035,7 +1063,8 @@ impl DiscretizedBoundaryFields {
             let node_spacing = sdfn.node_spacing();
             panic!(
                 "Signed-distance field is completely empty after discretization: \
-                 no interpolation node fell inside the padding band ±{padding_sd} \
+                 no interpolation node fell inside the padding band \
+                 [{lower_limit_sd}, {upper_limit_sd}] \
                  around the mesh AABB [{aabb_min} .. {aabb_max}]. \
                  Grid: {nx}x{ny}x{nz} cell(s), dx = {dx}, node spacing = dx/3 = {node_spacing}. \
                  The node spacing must be small relative to the padding band width \
@@ -1050,8 +1079,6 @@ impl DiscretizedBoundaryFields {
         tracing::info!("Finished cubic serendipity discretization.");
         #[cfg(feature = "logging")]
         tracing::info!("Start volume integration.");
-
-        let padding_vm = 2.1 * kernel_support_radius + dx / 6.0; // add dx / 6.0 so that the central difference can be evaluated with h = dx / 6.0
 
         let center = Point3::from((aabb_min.coords + aabb_max.coords) * 0.5);
         let half_extents = (aabb_max - aabb_min) * 0.5;
@@ -2557,12 +2584,7 @@ mod tests {
         )
         .unwrap();
 
-        let dx = |b: &BoundaryType| {
-            boundary_fields(b)
-                .signed_distance_field
-                .to_snapshot()
-                .dx
-        };
+        let dx = |b: &BoundaryType| boundary_fields(b).signed_distance_field.to_snapshot().dx;
         assert_eq!(dx(&vm.boundaries[0]), FIELD_TEST_SPACING * 1.5);
         assert_eq!(dx(&vm.boundaries[1]), FIELD_TEST_SPACING * 3.0);
         assert_eq!(dx(&vm.boundaries[2]), FIELD_TEST_SPACING * 2.0);
@@ -3048,7 +3070,7 @@ mod tests {
     fn cube_contact_gradient_has_no_lateral_bias() {
         let mesh = cube_trimesh(); // side 2, centered at the origin
         let (dx, h) = (0.35, 0.2);
-        let f = DiscretizedBoundaryFields::new(&mesh, dx, h, 4, None).unwrap();
+        let f = DiscretizedBoundaryFields::new(&mesh, false, dx, h, 4, None).unwrap();
         let n = 41;
         let c = |t: usize| -1.3 + 2.6 * t as f64 / (n as f64 - 1.0); // symmetric about 0
         let (mut sx, mut sy, mut sabs) = (0.0, 0.0, 0.0);
@@ -3100,6 +3122,65 @@ mod tests {
     }
 
     #[test]
+    fn inward_facing_field_covers_margin_outside_aabb() {
+        let outward = cube_trimesh();
+        let positions: Vec<Vec3> = outward.vertices().to_vec();
+        let indices: Vec<[u32; 3]> = outward
+            .indices()
+            .iter()
+            .map(|t| [t[0], t[2], t[1]])
+            .collect();
+        let mesh = TriMesh::with_flags(
+            positions,
+            indices,
+            TriMeshFlags::ORIENTED
+                | TriMeshFlags::MERGE_DUPLICATE_VERTICES
+                | TriMeshFlags::FIX_INTERNAL_EDGES,
+        )
+        .unwrap();
+        let faces_inward = LocalAABB::detect_faces_inward(&mesh);
+        assert!(
+            faces_inward,
+            "flipped cube must be detected as inward-facing"
+        );
+
+        let (dx, h) = (0.35, 0.2);
+        let f = DiscretizedBoundaryFields::new(&mesh, faces_inward, dx, h, 4, None).unwrap();
+        let snapshot = f.signed_distance_field.to_snapshot();
+        let required_padding = BOUNDARY_SIGNED_DISTANCE_NEGATIVE_MARGIN * h;
+        for axis in 0..3 {
+            assert!(
+                snapshot.x_min[axis] <= -1.0 - required_padding,
+                "axis {axis}: domain min {} does not extend beyond the AABB by {required_padding}",
+                snapshot.x_min[axis]
+            );
+            assert!(
+                snapshot.x_max[axis] >= 1.0 + required_padding,
+                "axis {axis}: domain max {} does not extend beyond the AABB by {required_padding}",
+                snapshot.x_max[axis]
+            );
+        }
+
+        // Point 0.1 outside the wall: negative SDF (in the solid, which for
+        // an inward-facing container lies outside the AABB) and partial
+        // volume-map value because the kernel ball overlaps the cavity.
+        let p_out = Point3::new(-1.0 - 0.1, 0.0, 0.0);
+        let sd = f
+            .signed_distance_field
+            .function(&p_out)
+            .expect("SDF must cover the negative margin outside an inward-facing AABB");
+        assert!((sd + 0.1).abs() < 1e-3, "expected sd ≈ -0.1, got {sd}");
+        let vm = f
+            .volume_map
+            .function(&p_out)
+            .expect("volume map must cover the negative margin outside an inward-facing AABB");
+        assert!(
+            vm > 0.0 && vm < ball_volume(h),
+            "expected partial ball volume at the wall, got {vm}"
+        );
+    }
+
+    #[test]
     fn inward_cube_gradient_norm_wall_vs_ridge() {
         let outward = cube_trimesh(); // side 2, centered at the origin
         let positions: Vec<Vec3> = outward.vertices().to_vec();
@@ -3118,7 +3199,7 @@ mod tests {
         .unwrap();
 
         let (dx, h) = (0.35, 0.2);
-        let f = DiscretizedBoundaryFields::new(&mesh, dx, h, 4, None).unwrap();
+        let f = DiscretizedBoundaryFields::new(&mesh, true, dx, h, 4, None).unwrap();
         let exact = TriangleMeshWrapper::new(&mesh);
 
         for d in [0.1, 0.2, 0.3, 0.5] {

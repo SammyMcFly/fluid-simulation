@@ -9,13 +9,13 @@ use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 
 use crate::collision_detection::BoundingVolume;
 use crate::collision_detection::WorldAABB;
-use crate::iteration::{FeatureIter, FeatureIterMut, flat_collect};
+use crate::iteration::{flat_collect, FeatureIter, FeatureIterMut};
 use crate::sph::boundary_handling::volume_map_boundary::{
-    BOUNDARY_SIGNED_DISTANCE_MARGIN, BoundaryType, cubic_extension_fn,
-    cubic_extension_fn_derivative,
+    cubic_extension_fn, cubic_extension_fn_derivative, BoundaryType,
+    BOUNDARY_SIGNED_DISTANCE_NEGATIVE_MARGIN,
 };
 use crate::sph::boundary_handling::{Boundary, ContactLcpVariables};
-use crate::utilities::{Outer, filtered_mean_fischer_burmeister, masked_mean_fischer_burmeister};
+use crate::utilities::{filtered_mean_fischer_burmeister, masked_mean_fischer_burmeister, Outer};
 
 /// Scaling applied to the signed distances in the contact integrand:
 /// `s = γ*(CONTACT_SDF_SCALING · φ + kernel_support_radius)`. Shared between
@@ -74,7 +74,7 @@ impl ContactProblem {
             // No SDF evaluation happens yet, so sequential cost here is negligible.
             let mut tasks: Vec<(usize, usize, SubCell)> = Vec::new();
             for (body_a, body_b) in pairs {
-                let margin = BOUNDARY_SIGNED_DISTANCE_MARGIN * kernel_support_radius;
+                let margin = BOUNDARY_SIGNED_DISTANCE_NEGATIVE_MARGIN * kernel_support_radius;
                 let aabb_a = boundaries[*body_a].world_aabb(margin);
                 let aabb_b = boundaries[*body_b].world_aabb(margin);
                 let Some(overlap) = aabb_a.intersection(&aabb_b) else {
